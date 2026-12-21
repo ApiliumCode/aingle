@@ -10,7 +10,7 @@ use aingle_wal::WalEntryKind;
 use futures_util::StreamExt;
 use ineru::IneruMemory;
 use openraft::alias::LogIdOf;
-use openraft::entry::RaftPayload;
+use openraft::entry::RaftEntry;
 use openraft::storage::{EntryResponder, RaftStateMachine, Snapshot};
 use openraft::type_config::alias::{SnapshotMetaOf, SnapshotOf, StoredMembershipOf};
 use openraft::StoredMembership;
@@ -442,6 +442,7 @@ impl CortexStateMachine {
 // ============================================================================
 
 impl RaftStateMachine<C> for Arc<CortexStateMachine> {
+    type SnapshotData = Cursor<Vec<u8>>;
     type SnapshotBuilder = CortexSnapshotBuilder;
 
     async fn applied_state(&mut self) -> Result<(Option<LogId>, StoredMembershipOf<C>), io::Error> {
@@ -460,7 +461,7 @@ impl RaftStateMachine<C> for Arc<CortexStateMachine> {
             // Check for membership change
             if let Some(membership) = entry.get_membership() {
                 let mut lm = self.last_membership.write().await;
-                *lm = StoredMembership::new(Some(entry.log_id), membership.clone());
+                *lm = StoredMembership::new(Some(entry.log_id), membership);
             }
 
             // Apply the business logic
@@ -504,10 +505,6 @@ impl RaftStateMachine<C> for Arc<CortexStateMachine> {
             last_membership: membership.clone(),
             proof_provider: self.proof_provider.clone(),
         }
-    }
-
-    async fn begin_receiving_snapshot(&mut self) -> Result<Cursor<Vec<u8>>, io::Error> {
-        Ok(Cursor::new(Vec::new()))
     }
 
     async fn install_snapshot(
@@ -615,7 +612,9 @@ impl RaftStateMachine<C> for Arc<CortexStateMachine> {
         Ok(())
     }
 
-    async fn get_current_snapshot(&mut self) -> Result<Option<SnapshotOf<C>>, io::Error> {
+    async fn get_current_snapshot(
+        &mut self,
+    ) -> Result<Option<SnapshotOf<C, Self::SnapshotData>>, io::Error> {
         let snap = self.current_snapshot.read().await;
         match &*snap {
             Some((meta, data)) => Ok(Some(Snapshot {
@@ -954,7 +953,6 @@ mod tests {
                 10,
             )),
             last_membership: openraft::StoredMembership::default(),
-            snapshot_id: "test".to_string(),
         };
 
         let mut sm_mut = sm.clone();

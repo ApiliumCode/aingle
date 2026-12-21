@@ -142,13 +142,11 @@ pub async fn agenda(state: &crate::state::AppState, today: &str, horizon_days: i
 /// Add `days` to an ISO `YYYY-MM-DD` date, returning the ISO result. `None` if
 /// `today` is not a valid date.
 fn add_days(today: &str, days: i64) -> Option<String> {
-    let d = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d").ok()?;
-    let shifted = if days >= 0 {
-        d.checked_add_days(chrono::Days::new(days as u64))?
-    } else {
-        d.checked_sub_days(chrono::Days::new((-days) as u64))?
-    };
-    Some(shifted.format("%Y-%m-%d").to_string())
+    let midnight = format!("{today}T00:00:00Z")
+        .parse::<aingle_time::Timestamp>()
+        .ok()?;
+    let shift = aingle_time::Duration::seconds(days.checked_mul(86_400)?);
+    Some(midnight.checked_add(shift)?.date().to_string())
 }
 
 /// Assemble every `task:` node from its triples.

@@ -158,8 +158,8 @@ impl TripleWire {
 
         let mut meta = TripleMeta::new();
         if let Some(ref ts) = self.created_at {
-            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) {
-                meta.created_at = dt.with_timezone(&chrono::Utc);
+            if let Ok(dt) = aingle_time::Timestamp::parse_from_rfc3339(ts) {
+                meta.created_at = dt;
             }
         }
         if let Some(ref author) = self.author {

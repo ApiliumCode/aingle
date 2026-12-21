@@ -119,7 +119,7 @@ pub async fn record_git_provenance(
         .unwrap_or_else(|| aingle_graph::NodeId::named("node:local"));
     let seq = state.next_dag_seq(&author, Some(dag_store));
     let parents = dag_store.tips().unwrap_or_default();
-    let at = chrono::Utc::now();
+    let at = aingle_time::Timestamp::now();
     let summary = match &git_ref.branch {
         Some(b) => format!("ingest at {b}@{}", short(&git_ref.commit)),
         None => format!("ingest at detached {}", short(&git_ref.commit)),

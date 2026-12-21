@@ -91,7 +91,7 @@ fn generate_demo_dag() -> DagView {
     dag.add_node(
         DagNodeBuilder::new("genesis", NodeType::Genesis)
             .label("Genesis")
-            .timestamp(chrono::Utc::now().timestamp() - 3600)
+            .timestamp(aingle_time::Timestamp::now().timestamp() - 3600)
             .build(),
     );
 
@@ -101,7 +101,7 @@ fn generate_demo_dag() -> DagView {
         dag.add_node(
             DagNodeBuilder::new(format!("agent_{}", agent), NodeType::Agent)
                 .label(format!("Agent: {}", agent))
-                .timestamp(chrono::Utc::now().timestamp() - 3500 + (i as i64 * 100))
+                .timestamp(aingle_time::Timestamp::now().timestamp() - 3500 + (i as i64 * 100))
                 .build(),
         );
     }
@@ -118,7 +118,7 @@ fn generate_demo_dag() -> DagView {
             DagNodeBuilder::new(&entry_id, NodeType::Entry)
                 .label(format!("Entry #{}", i))
                 .author(format!("agent_{}", author))
-                .timestamp(chrono::Utc::now().timestamp() - 3000 + (i as i64 * 100))
+                .timestamp(aingle_time::Timestamp::now().timestamp() - 3000 + (i as i64 * 100))
                 .metadata("index", serde_json::json!(i))
                 .build(),
         );
@@ -128,7 +128,7 @@ fn generate_demo_dag() -> DagView {
             DagNodeBuilder::new(&action_id, NodeType::Action)
                 .label(format!("Create #{}", i))
                 .author(format!("agent_{}", author))
-                .timestamp(chrono::Utc::now().timestamp() - 3000 + (i as i64 * 100))
+                .timestamp(aingle_time::Timestamp::now().timestamp() - 3000 + (i as i64 * 100))
                 .build(),
         );
 
@@ -163,7 +163,7 @@ fn generate_demo_dag() -> DagView {
         dag.add_node(
             DagNodeBuilder::new(&link_id, NodeType::Link)
                 .label(format!("Link #{}", i))
-                .timestamp(chrono::Utc::now().timestamp() - 1000 + (i as i64 * 100))
+                .timestamp(aingle_time::Timestamp::now().timestamp() - 1000 + (i as i64 * 100))
                 .build(),
         );
 

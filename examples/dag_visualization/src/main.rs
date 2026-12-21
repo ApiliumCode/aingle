@@ -14,8 +14,8 @@
 //! cargo run --release -p dag_visualization
 //! ```
 
+use aingle_time::Timestamp;
 use aingle_viz::{DagEdge, DagNodeBuilder, DagView, EdgeType, NodeType, VizConfig, VizServer};
-use chrono::Utc;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("=== AIngle DAG Visualization Example ===\n");
@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// Creates a sample DAG representing multiple agents with source chains
 fn create_sample_dag() -> DagView {
     let mut dag = DagView::new();
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().timestamp();
 
     // Agent 1's genesis and entries
     let agent1_id = "agent_alice_abc123";

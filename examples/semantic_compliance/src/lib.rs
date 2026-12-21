@@ -27,8 +27,8 @@
 //!     # relationships: vec![],
 //!     # risk_score: 0.0,
 //!     # risk_level: RiskLevel::Low,
-//!     # last_checked: chrono::Utc::now(),
-//!     # created_at: chrono::Utc::now(),
+//!     # last_checked: aingle_time::Timestamp::now(),
+//!     # created_at: aingle_time::Timestamp::now(),
 //!     # metadata: std::collections::HashMap::new(),
 //! };
 //!
@@ -147,7 +147,7 @@ impl ComplianceSystem {
                 .collect::<std::collections::HashSet<_>>()
                 .into_iter()
                 .collect(),
-            timestamp: chrono::Utc::now(),
+            timestamp: aingle_time::Timestamp::now(),
         };
 
         self.audit_trail.record_check(entity_id, "system", result)?;
@@ -222,7 +222,7 @@ impl ComplianceSystem {
 
         alert.status = resolution.clone();
         alert.resolution_notes = Some(notes.to_string());
-        alert.resolved_at = Some(chrono::Utc::now());
+        alert.resolved_at = Some(aingle_time::Timestamp::now());
 
         // Record in audit trail
         self.audit_trail.record_alert_resolved(
@@ -272,7 +272,7 @@ impl ComplianceSystem {
     // ========================================================================
 
     fn create_alert(&mut self, entity: &Entity, match_info: &SanctionMatch) -> Result<()> {
-        let alert_id = format!("ALERT-{}-{}", chrono::Utc::now().timestamp(), uuid::Uuid::new_v4());
+        let alert_id = format!("ALERT-{}-{}", aingle_time::Timestamp::now().timestamp(), uuid::Uuid::new_v4());
 
         let severity = if match_info.confidence >= 0.95 {
             AlertSeverity::Critical
@@ -303,7 +303,7 @@ impl ComplianceSystem {
                 edit_distance: None,
                 context: HashMap::new(),
             },
-            created_at: chrono::Utc::now(),
+            created_at: aingle_time::Timestamp::now(),
             status: AlertStatus::New,
             assigned_to: None,
             resolution_notes: None,
@@ -466,8 +466,8 @@ mod tests {
             relationships: vec![],
             risk_score: 0.0,
             risk_level: RiskLevel::Low,
-            last_checked: chrono::Utc::now(),
-            created_at: chrono::Utc::now(),
+            last_checked: aingle_time::Timestamp::now(),
+            created_at: aingle_time::Timestamp::now(),
             metadata: HashMap::new(),
         };
 

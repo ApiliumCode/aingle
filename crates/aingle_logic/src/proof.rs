@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use aingle_graph::{Triple, Value};
-use chrono::{DateTime, Utc};
+use aingle_time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -30,7 +30,7 @@ pub struct LogicProof {
     /// The ordered sequence of derivation steps that form the proof.
     pub steps: Vec<ProofStep>,
     /// The UTC timestamp when this proof was generated.
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     /// A cryptographic hash of the proof's content, used for integrity verification.
     pub hash: String,
     /// Optional metadata associated with the proof.
@@ -51,7 +51,7 @@ impl LogicProof {
             id: id.clone(),
             conclusion,
             steps: Vec::new(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             hash: String::new(),
             metadata: HashMap::new(),
         }

@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "webrtc")]
 use async_tungstenite::tungstenite::Message as WsMessage;
 #[cfg(feature = "webrtc")]
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 #[cfg(feature = "webrtc")]
 use smol::channel::{Receiver, Sender};
 #[cfg(feature = "webrtc")]
@@ -835,7 +835,7 @@ impl SignalingServer {
                         continue;
                     }
                 };
-                if ws_sink.send(WsMessage::Text(json)).await.is_err() {
+                if ws_sink.send(WsMessage::Text(json.into())).await.is_err() {
                     break;
                 }
             }
@@ -1016,7 +1016,7 @@ impl SignalingClient {
 
         log::info!("Connecting to signaling server: {}", self.server_url);
 
-        let (ws_stream, _) = async_tungstenite::async_std::connect_async(&self.server_url)
+        let (ws_stream, _) = async_tungstenite::smol::connect_async(&self.server_url)
             .await
             .map_err(|e| Error::network(format!("Failed to connect to signaling server: {}", e)))?;
 
@@ -1029,7 +1029,7 @@ impl SignalingClient {
         let json =
             serde_json::to_string(&join_msg).map_err(|e| Error::Serialization(e.to_string()))?;
         ws_sink
-            .send(WsMessage::Text(json))
+            .send(WsMessage::Text(json.into()))
             .await
             .map_err(|e| Error::network(format!("Failed to send Join: {}", e)))?;
 
@@ -1047,7 +1047,7 @@ impl SignalingClient {
                     Ok(j) => j,
                     Err(_) => continue,
                 };
-                if ws_sink.send(WsMessage::Text(json)).await.is_err() {
+                if ws_sink.send(WsMessage::Text(json.into())).await.is_err() {
                     break;
                 }
             }
@@ -1120,6 +1120,39 @@ impl SignalingClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "webrtc")]
+    #[test]
+    fn signaling_client_joins_and_receives_over_smol() {
+        smol::block_on(smol::future::or(
+            async {
+                let listener = smol::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("ws://{}", listener.local_addr().unwrap());
+                let server = smol::spawn(async move {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut ws = async_tungstenite::accept_async(stream).await.unwrap();
+                    let frame = ws.next().await.unwrap().unwrap();
+                    let join: SignalingMessage =
+                        serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                    assert!(
+                        matches!(join, SignalingMessage::Join { peer_id } if peer_id == "peer")
+                    );
+                    ws.send(frame).await.unwrap();
+                });
+                let mut client = SignalingClient::new(&url, "peer");
+                client.connect().await.unwrap();
+                server.await;
+                let response = client.rx.as_ref().unwrap().recv().await.unwrap();
+                assert!(
+                    matches!(response, SignalingMessage::Join { peer_id } if peer_id == "peer")
+                );
+            },
+            async {
+                smol::Timer::after(Duration::from_secs(10)).await;
+                panic!("signaling handshake timed out");
+            },
+        ));
+    }
 
     #[test]
     fn test_webrtc_config_default() {

@@ -602,9 +602,9 @@ pub async fn init_cluster(
             },
         );
         if let Err(e) = raft.initialize(members).await {
-            use openraft::error::RaftError;
+            use openraft::errors::RaftError;
             match e {
-                RaftError::APIError(openraft::error::InitializeError::NotAllowed(_)) => {
+                RaftError::APIError(openraft::errors::InitializeError::NotAllowed(_)) => {
                     tracing::debug!("Raft already initialized: {e}");
                 }
                 other => {

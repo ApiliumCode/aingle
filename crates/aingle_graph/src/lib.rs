@@ -88,6 +88,7 @@ pub mod rdf;
 pub mod dag;
 
 // Re-exports
+pub use aingle_time::Timestamp;
 pub use error::{Error, Result};
 pub use index::{IndexType, TripleIndex};
 pub use node::NodeId;
@@ -415,7 +416,7 @@ impl GraphDB {
             parents,
             author,
             seq,
-            timestamp: chrono::Utc::now(),
+            timestamp: Timestamp::now(),
             payload: dag::DagPayload::TripleInsert {
                 triples: vec![dag::TripleInsertPayload {
                     subject: triple.subject.to_string(),
@@ -453,7 +454,7 @@ impl GraphDB {
             parents,
             author,
             seq,
-            timestamp: chrono::Utc::now(),
+            timestamp: Timestamp::now(),
             payload: dag::DagPayload::TripleDelete {
                 triple_ids: vec![*triple_id.as_bytes()],
                 subjects: vec![],
@@ -563,10 +564,7 @@ impl GraphDB {
 
     /// Reconstruct graph state at the latest action on or before a timestamp.
     #[cfg(feature = "dag")]
-    pub fn dag_at_timestamp(
-        &self,
-        ts: &chrono::DateTime<chrono::Utc>,
-    ) -> Result<(GraphDB, dag::TimeTravelSnapshot)> {
+    pub fn dag_at_timestamp(&self, ts: &Timestamp) -> Result<(GraphDB, dag::TimeTravelSnapshot)> {
         let dag_store = self
             .dag_store
             .as_ref()

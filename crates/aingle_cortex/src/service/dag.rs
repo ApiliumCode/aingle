@@ -280,7 +280,7 @@ mod tests {
             parents,
             author: aingle_graph::NodeId::named("node:1"),
             seq: 1,
-            timestamp: chrono::Utc::now(),
+            timestamp: aingle_time::Timestamp::now(),
             payload: aingle_graph::dag::DagPayload::TripleInsert {
                 triples: vec![aingle_graph::dag::TripleInsertPayload {
                     subject: subject.into(),
@@ -434,7 +434,7 @@ mod tests {
                 parents,
                 author: aingle_graph::NodeId::named("node:1"),
                 seq: 1,
-                timestamp: chrono::Utc::now(),
+                timestamp: aingle_time::Timestamp::now(),
                 payload: aingle_graph::dag::DagPayload::Noop,
                 signature: None,
             };

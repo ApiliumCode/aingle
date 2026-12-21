@@ -477,7 +477,7 @@ impl DagStore {
             parents: vec![],
             author: NodeId::named("aingle:system"),
             seq: 0,
-            timestamp: chrono::DateTime::from_timestamp(0, 0)
+            timestamp: aingle_time::Timestamp::from_timestamp(0, 0)
                 .expect("unix epoch is a valid timestamp"),
             payload: DagPayload::Genesis {
                 triple_count,
@@ -701,11 +701,11 @@ impl DagStore {
     /// Returns `None` if no actions exist before the given time.
     pub fn action_at_or_before(
         &self,
-        ts: &chrono::DateTime<chrono::Utc>,
+        ts: &aingle_time::Timestamp,
     ) -> crate::Result<Option<DagActionHash>> {
         let entries = self.backend.scan_prefix(ACTION_PREFIX)?;
 
-        let mut best: Option<(DagActionHash, chrono::DateTime<chrono::Utc>)> = None;
+        let mut best: Option<(DagActionHash, aingle_time::Timestamp)> = None;
 
         for (key, value) in &entries {
             if key.len() != 34 || !key.starts_with(ACTION_PREFIX) {
@@ -769,7 +769,7 @@ impl DagStore {
                 parents: tips,
                 author: NodeId::named("aingle:system"),
                 seq: 0,
-                timestamp: chrono::Utc::now(),
+                timestamp: aingle_time::Timestamp::now(),
                 payload: DagPayload::Compact {
                     pruned_count,
                     retained_count,
@@ -894,7 +894,13 @@ impl DagStore {
 
     /// Collect action hashes older than `seconds` ago (excluding tips).
     fn collect_older_than(&self, seconds: u64) -> crate::Result<HashSet<[u8; 32]>> {
-        let cutoff = chrono::Utc::now() - chrono::Duration::seconds(seconds as i64);
+        // A window extending beyond the supported calendar retains every action.
+        // Narrowing u64 to i64 would otherwise turn a large window into a future cutoff.
+        let Some(cutoff) = i64::try_from(seconds).ok().and_then(|secs| {
+            aingle_time::Timestamp::now().checked_add(aingle_time::Duration::seconds(-secs))
+        }) else {
+            return Ok(HashSet::new());
+        };
         let entries = self.backend.scan_prefix(ACTION_PREFIX)?;
         let tips = self
             .tips
@@ -940,7 +946,7 @@ impl DagStore {
         let tip_set: HashSet<[u8; 32]> = tips.current().iter().map(|h| h.0).collect();
 
         // Deserialize all non-tip actions with their timestamps
-        let mut candidates: Vec<([u8; 32], chrono::DateTime<chrono::Utc>)> = Vec::new();
+        let mut candidates: Vec<([u8; 32], aingle_time::Timestamp)> = Vec::new();
         for (key, value) in &entries {
             if key.len() != 34 || !key.starts_with(ACTION_PREFIX) {
                 continue;
@@ -1111,14 +1117,14 @@ pub(crate) fn json_to_graph_value(v: &serde_json::Value) -> crate::Value {
 mod tests {
     use super::*;
     use crate::NodeId;
-    use chrono::Utc;
+    use aingle_time::Timestamp;
 
     fn make_action(seq: u64, parents: Vec<DagActionHash>) -> DagAction {
         DagAction {
             parents,
             author: NodeId::named("node:1"),
             seq,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             payload: DagPayload::TripleInsert {
                 triples: vec![TripleInsertPayload {
                     subject: "alice".into(),
@@ -1314,7 +1320,7 @@ mod tests {
     fn make_action_at(
         seq: u64,
         parents: Vec<DagActionHash>,
-        ts: chrono::DateTime<Utc>,
+        ts: aingle_time::Timestamp,
     ) -> DagAction {
         DagAction {
             parents,
@@ -1348,17 +1354,17 @@ mod tests {
     fn test_prune_keep_last() {
         let store = DagStore::new();
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         // Build a linear chain: a1 -> a2 -> a3 -> a4 -> a5
-        let a1 = make_action_at(1, vec![], now - chrono::Duration::seconds(50));
+        let a1 = make_action_at(1, vec![], now - aingle_time::Duration::seconds(50));
         let h1 = store.put(&a1).unwrap();
-        let a2 = make_action_at(2, vec![h1], now - chrono::Duration::seconds(40));
+        let a2 = make_action_at(2, vec![h1], now - aingle_time::Duration::seconds(40));
         let h2 = store.put(&a2).unwrap();
-        let a3 = make_action_at(3, vec![h2], now - chrono::Duration::seconds(30));
+        let a3 = make_action_at(3, vec![h2], now - aingle_time::Duration::seconds(30));
         let h3 = store.put(&a3).unwrap();
-        let a4 = make_action_at(4, vec![h3], now - chrono::Duration::seconds(20));
+        let a4 = make_action_at(4, vec![h3], now - aingle_time::Duration::seconds(20));
         let h4 = store.put(&a4).unwrap();
-        let a5 = make_action_at(5, vec![h4], now - chrono::Duration::seconds(10));
+        let a5 = make_action_at(5, vec![h4], now - aingle_time::Duration::seconds(10));
         let h5 = store.put(&a5).unwrap();
         assert_eq!(store.action_count(), 5);
 
@@ -1381,19 +1387,34 @@ mod tests {
     }
 
     #[test]
+    fn oversized_retention_windows_keep_all_history() {
+        let store = DagStore::new();
+        let now = Timestamp::now();
+        let first = store.put(&make_action_at(1, vec![], now)).unwrap();
+        store.put(&make_action_at(2, vec![first], now)).unwrap();
+        for seconds in [u64::MAX, i64::MAX as u64] {
+            let result = store
+                .prune(&RetentionPolicy::KeepSince { seconds }, false)
+                .unwrap();
+            assert_eq!(result.pruned_count, 0);
+            assert!(store.get(&first).unwrap().is_some());
+        }
+    }
+
+    #[test]
     fn test_prune_keep_since() {
         let store = DagStore::new();
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         // Old actions (>100s ago)
-        let old1 = make_action_at(1, vec![], now - chrono::Duration::seconds(200));
+        let old1 = make_action_at(1, vec![], now - aingle_time::Duration::seconds(200));
         let h_old1 = store.put(&old1).unwrap();
-        let old2 = make_action_at(2, vec![h_old1], now - chrono::Duration::seconds(150));
+        let old2 = make_action_at(2, vec![h_old1], now - aingle_time::Duration::seconds(150));
         let h_old2 = store.put(&old2).unwrap();
         // Recent actions (<100s ago)
-        let new1 = make_action_at(3, vec![h_old2], now - chrono::Duration::seconds(50));
+        let new1 = make_action_at(3, vec![h_old2], now - aingle_time::Duration::seconds(50));
         let h_new1 = store.put(&new1).unwrap();
-        let new2 = make_action_at(4, vec![h_new1], now - chrono::Duration::seconds(10));
+        let new2 = make_action_at(4, vec![h_new1], now - aingle_time::Duration::seconds(10));
         let h_new2 = store.put(&new2).unwrap();
 
         // Keep actions from last 100 seconds
@@ -1437,9 +1458,17 @@ mod tests {
         let store = DagStore::new();
 
         // Two concurrent tips (branches)
-        let a1 = make_action_at(1, vec![], Utc::now() - chrono::Duration::seconds(1000));
+        let a1 = make_action_at(
+            1,
+            vec![],
+            Timestamp::now() - aingle_time::Duration::seconds(1000),
+        );
         let h1 = store.put(&a1).unwrap();
-        let a2 = make_action_at(2, vec![], Utc::now() - chrono::Duration::seconds(1000));
+        let a2 = make_action_at(
+            2,
+            vec![],
+            Timestamp::now() - aingle_time::Duration::seconds(1000),
+        );
         let h2 = store.put(&a2).unwrap();
 
         // Both are tips and very old — KeepLast(1) should still keep both
@@ -1453,10 +1482,10 @@ mod tests {
     fn test_prune_with_checkpoint() {
         let store = DagStore::new();
 
-        let now = Utc::now();
-        let a1 = make_action_at(1, vec![], now - chrono::Duration::seconds(200));
+        let now = Timestamp::now();
+        let a1 = make_action_at(1, vec![], now - aingle_time::Duration::seconds(200));
         let h1 = store.put(&a1).unwrap();
-        let a2 = make_action_at(2, vec![h1], now - chrono::Duration::seconds(10));
+        let a2 = make_action_at(2, vec![h1], now - aingle_time::Duration::seconds(10));
         store.put(&a2).unwrap();
         assert_eq!(store.action_count(), 2);
 
@@ -1480,10 +1509,10 @@ mod tests {
     fn test_prune_cleans_indexes() {
         let store = DagStore::new();
 
-        let now = Utc::now();
-        let a1 = make_action_at(1, vec![], now - chrono::Duration::seconds(200));
+        let now = Timestamp::now();
+        let a1 = make_action_at(1, vec![], now - aingle_time::Duration::seconds(200));
         let h1 = store.put(&a1).unwrap();
-        let a2 = make_action_at(2, vec![h1], now - chrono::Duration::seconds(10));
+        let a2 = make_action_at(2, vec![h1], now - aingle_time::Duration::seconds(10));
         store.put(&a2).unwrap();
 
         // Author chain has 2 entries before pruning
@@ -1651,10 +1680,10 @@ mod tests {
             let backend = SledDagBackend::open(path).unwrap();
             let store = DagStore::with_backend(Box::new(backend)).unwrap();
 
-            let now = chrono::Utc::now();
-            let a1 = make_action_at(1, vec![], now - chrono::Duration::seconds(200));
+            let now = aingle_time::Timestamp::now();
+            let a1 = make_action_at(1, vec![], now - aingle_time::Duration::seconds(200));
             let h1 = store.put(&a1).unwrap();
-            let a2 = make_action_at(2, vec![h1], now - chrono::Duration::seconds(10));
+            let a2 = make_action_at(2, vec![h1], now - aingle_time::Duration::seconds(10));
             store.put(&a2).unwrap();
 
             // Prune old actions

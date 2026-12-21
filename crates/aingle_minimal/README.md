@@ -39,7 +39,7 @@ Ultra-lightweight AIngle node for IoT devices with **< 1MB RAM** footprint. Supp
 | `sqlite` | SQLite storage | Edge devices |
 | `rocksdb` | RocksDB storage | High-performance |
 | `ble` | Bluetooth LE (Desktop) | macOS/Linux/Windows |
-| `ble-esp32` | Bluetooth LE (ESP32) | Embedded IoT |
+| `ble-esp32` | Portable BLE driver interface | ESP32 firmware |
 | `webrtc` | WebRTC transport | Browser nodes |
 | `hw_wallet` | Ledger/Trezor support | Secure signing |
 | `smart_agents` | Kaneru AI agents | Edge intelligence |
@@ -105,20 +105,39 @@ aingle-minimal run --rest-port 19080
 
 ## ESP32 Setup
 
-To compile for ESP32 with Bluetooth LE:
+The `ble-esp32` feature exposes `BleDriver` and `BleManager::with_driver`.
+The [firmware example](https://github.com/ApiliumCode/aingle/tree/main/examples/esp32_ble_node)
+owns the NimBLE implementation, ESP-IDF configuration and lockfile. Its
+`src/nimble.rs` connects the hardware to the manager as follows.
+
+```rust
+mod nimble;
+use aingle_minimal::{BleConfig, BleManager};
+
+async fn start_ble() -> aingle_minimal::Result<BleManager> {
+    let mut ble = BleManager::with_driver(BleConfig::default(), nimble::NimbleDriver::default());
+    ble.init().await?;
+    ble.start().await?;
+    Ok(ble)
+}
+```
+
+With only the firmware BLE feature enabled, `BleManager::new(...).init()`
+returns an error until the application supplies a driver. The example uses
+simulated DHT22 readings. Hardware operation remains unverified.
 
 ### 1. Install ESP Toolchain
 
 ```bash
 # Install espup (ESP Rust toolchain installer)
-cargo install espup
+cargo install espup ldproxy espflash
 espup install
 
 # Source the environment (add to .bashrc/.zshrc)
 . $HOME/export-esp.sh
 ```
 
-### 2. Create `sdkconfig.defaults`
+### 2. Check the firmware's `sdkconfig.defaults`
 
 ```ini
 # Required for BLE
@@ -134,20 +153,22 @@ CONFIG_BT_NIMBLE_NVS_PERSIST=y
 ### 3. Build
 
 ```bash
+cd examples/esp32_ble_node
+
 # For ESP32
-cargo build --target xtensa-esp32-espidf --features ble-esp32
+cargo +esp build --locked --release --target xtensa-esp32-espidf
 
 # For ESP32-C3 (RISC-V)
-cargo build --target riscv32imc-esp-espidf --features ble-esp32
+cargo +esp build --locked --release --target riscv32imc-esp-espidf
 
 # For ESP32-S3
-cargo build --target xtensa-esp32s3-espidf --features ble-esp32
+cargo +esp build --locked --release --target xtensa-esp32s3-espidf
 ```
 
 ### 4. Flash
 
 ```bash
-espflash flash target/xtensa-esp32-espidf/release/your-app
+espflash flash target/xtensa-esp32-espidf/release/esp32-ble-node
 ```
 
 ## Memory Budget

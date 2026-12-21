@@ -16,4 +16,4 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 smol = "2.0"
 rand = "0.9"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+aingle_time = { version = "0.11.0", path = "../../crates/aingle_time" }

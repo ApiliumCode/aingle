@@ -16,7 +16,7 @@
 
 use super::action::{DagAction, DagActionHash, DagPayload};
 use super::store::json_to_graph_value;
-use chrono::{DateTime, Utc};
+use aingle_time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Metadata about a time-travel snapshot reconstruction.
@@ -25,7 +25,7 @@ pub struct TimeTravelSnapshot {
     /// The target action hash that was reconstructed up to.
     pub target_hash: DagActionHash,
     /// The timestamp of the target action.
-    pub target_timestamp: DateTime<Utc>,
+    pub target_timestamp: Timestamp,
     /// Number of actions replayed to build this snapshot.
     pub actions_replayed: usize,
     /// Number of triples in the reconstructed state.
@@ -87,7 +87,7 @@ mod tests {
     use super::*;
     use crate::dag::{DagStore, TripleInsertPayload};
     use crate::{GraphDB, NodeId, Predicate, Triple, Value};
-    use chrono::Utc;
+    use aingle_time::Timestamp;
 
     fn insert_action(
         store: &DagStore,
@@ -100,7 +100,7 @@ mod tests {
             parents,
             author: NodeId::named("node:1"),
             seq,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             payload: DagPayload::TripleInsert {
                 triples: vec![TripleInsertPayload {
                     subject: subject.into(),
@@ -257,12 +257,12 @@ mod tests {
         let db = GraphDB::memory_with_dag().unwrap();
         let store = db.dag_store().unwrap();
 
-        let before = Utc::now();
+        let before = Timestamp::now();
         let h1 = insert_action(store, 1, "alice", "bob", vec![]);
         let _h2 = insert_action(store, 2, "bob", "charlie", vec![h1]);
 
         // At a timestamp before any actions: None
-        let result = db.dag_at_timestamp(&(before - chrono::Duration::seconds(10)));
+        let result = db.dag_at_timestamp(&(before - aingle_time::Duration::seconds(10)));
         assert!(
             result.is_err() || {
                 // Should fail or return empty
@@ -271,7 +271,7 @@ mod tests {
         );
 
         // At current time: should get state with both triples
-        let (snap, info) = db.dag_at_timestamp(&Utc::now()).unwrap();
+        let (snap, info) = db.dag_at_timestamp(&Timestamp::now()).unwrap();
         assert_eq!(info.triple_count, 2);
         assert_eq!(snap.count(), 2);
     }

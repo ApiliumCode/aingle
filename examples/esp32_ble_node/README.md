@@ -1,21 +1,23 @@
 # AIngle ESP32 BLE Node
 
-Complete example of an AIngle IoT node running on ESP32 with Bluetooth Low Energy (BLE) connectivity.
+This firmware connects `aingle_minimal` to ESP-IDF through the [NimBLE driver](src/nimble.rs).
+The application passes `NimbleDriver::default()` to `BleManager::with_driver`.
+The standalone firmware workspace pins ESP-IDF dependencies in its own lockfile.
 
 ## Features
 
 - **BLE Mesh Networking**: Discover and connect to other AIngle nodes
-- **Sensor Integration**: Read temperature, humidity, and other sensors
-- **Power Management**: Adaptive power profiles based on battery level
+- **Sensor data**: Publish simulated DHT22 temperature and humidity readings over BLE
+- **Power Management**: Sample every ten seconds using the low-power profile
 - **Over-the-Air Updates**: Secure firmware updates (planned)
 
 ## Supported Devices
 
 | Device | Target | Status |
 |--------|--------|--------|
-| ESP32 | `xtensa-esp32-espidf` | ✅ Tested |
-| ESP32-C3 | `riscv32imc-esp-espidf` | ✅ Supported |
-| ESP32-S3 | `xtensa-esp32s3-espidf` | ✅ Supported |
+| ESP32 | `xtensa-esp32-espidf` | Hardware unverified |
+| ESP32-C3 | `riscv32imc-esp-espidf` | Hardware unverified |
+| ESP32-S3 | `xtensa-esp32s3-espidf` | Hardware unverified |
 
 ## Prerequisites
 
@@ -35,7 +37,7 @@ espup install
 ### 2. Install Flash Tool
 
 ```bash
-cargo install espflash
+cargo install espflash ldproxy
 ```
 
 ### 3. Verify Installation
@@ -55,19 +57,19 @@ rustup show
 
 ```bash
 cd examples/esp32_ble_node
-cargo build --release --target xtensa-esp32-espidf
+cargo +esp build --locked --release --target xtensa-esp32-espidf
 ```
 
 ### For ESP32-C3 (RISC-V)
 
 ```bash
-cargo build --release --target riscv32imc-esp-espidf
+cargo +esp build --locked --release --target riscv32imc-esp-espidf
 ```
 
 ### For ESP32-S3 (Xtensa)
 
 ```bash
-cargo build --release --target xtensa-esp32s3-espidf
+cargo +esp build --locked --release --target xtensa-esp32s3-espidf
 ```
 
 ## Flashing
@@ -105,6 +107,8 @@ The `sdkconfig.defaults` file contains the ESP-IDF configuration:
 ## Hardware Connections
 
 ### Optional Sensors
+
+The example runs without external hardware. To use a physical sensor, replace the simulated DHT22 adapter with your board's driver.
 
 | Sensor | I2C Address | Pins |
 |--------|-------------|------|
@@ -163,15 +167,9 @@ AIngle Service: 6E400001-B5A3-F393-E0A9-E50E24DCCA9E
 
 ### Message Format
 
-Sensor data is transmitted as JSON:
-```json
-{
-  "type": "temperature",
-  "value": 23.5,
-  "unit": "°C",
-  "timestamp": 1703260800
-}
-```
+The node stores readings in memory and broadcasts a JSON-encoded `Message::RemoteCall`.
+The method is `sensor.Temperature` or `sensor.Humidity`. The payload contains the
+JSON bytes of a value and unit pair, such as `[23.5,"°C"]`.
 
 ## Memory Usage
 

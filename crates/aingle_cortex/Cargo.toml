@@ -1,6 +1,6 @@
 [package]
 name = "aingle_cortex"
-version = "0.10.1"
+version = "0.11.0"
 description = "Córtex API - REST/GraphQL/SPARQL interface for AIngle semantic graphs"
 license = "Apache-2.0 OR LicenseRef-Commercial"
 repository = "https://github.com/ApiliumCode/aingle"
@@ -14,7 +14,7 @@ rust-version.workspace = true
 [features]
 default = ["rest", "sparql", "auth", "dag"]
 rest = []
-graphql = ["dep:async-graphql", "dep:async-graphql-axum"]
+graphql = ["aingle_time/graphql", "dep:async-graphql", "dep:async-graphql-axum"]
 sparql = ["dep:bytemuck", "dep:memmap2", "dep:rayon", "dep:rustc-hash", "dep:spargebra", "dep:spareval", "dep:oxrdf", "aingle_graph/rdf"]
 auth = ["dep:jsonwebtoken", "dep:argon2"]
 p2p = ["dep:aingle_quic", "dep:quinn", "dep:rustls", "dep:ed25519-dalek", "dep:hex"]
@@ -35,11 +35,11 @@ path = "src/main.rs"
 
 [dependencies]
 # Core AIngle crates
-aingle_graph = { version = "0.10", path = "../aingle_graph", features = ["sled-backend"] }
-aingle_logic = { version = "0.10", path = "../aingle_logic" }
-aingle_zk = { version = "0.10", path = "../aingle_zk" }
-ineru = { version = "0.7.7", path = "../ineru" }
-aingle_ingest = { version = "0.10", path = "../aingle_ingest" }
+aingle_graph = { version = "0.11.0", path = "../aingle_graph", features = ["sled-backend"] }
+aingle_logic = { version = "0.11.0", path = "../aingle_logic" }
+aingle_zk = { version = "0.11.0", path = "../aingle_zk" }
+ineru = { version = "0.7.8", path = "../ineru" }
+aingle_ingest = { version = "0.11.0", path = "../aingle_ingest" }
 ignore = "0.4"
 
 # Web framework
@@ -48,7 +48,7 @@ tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "trace", "compression-gzip"] }
 
 # GraphQL (optional) — 8.0.0-rc for axum 0.8 compatibility
-async-graphql = { version = "8.0.0-rc", features = ["chrono", "uuid"], optional = true }
+async-graphql = { version = "8.0.0-rc", features = ["uuid"], optional = true }
 async-graphql-axum = { version = "8.0.0-rc", optional = true }
 
 # SPARQL (optional)
@@ -61,7 +61,7 @@ spareval = { version = "0.2.10", features = ["calendar-ext"], optional = true }
 oxrdf = { version = "0.3", optional = true }
 
 # MCP server (optional) — Model Context Protocol over stdio
-rmcp = { version = "3.9", features = ["server", "transport-io", "macros"], optional = true }
+rmcp = { version = "3.16", default-features = false, features = ["base64", "skill-digest", "server", "transport-io", "macros"], optional = true }
 schemars = { version = "1.0", optional = true }
 
 # Authentication (optional)
@@ -78,7 +78,7 @@ serde_json = "1.0"
 
 # Utilities
 uuid = { version = "1.21", features = ["v4", "serde"] }
-chrono = { version = "0.4", features = ["serde"] }
+aingle_time = { version = "0.11.0", path = "../aingle_time" }
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -98,9 +98,6 @@ sha2 = "0.10"
 # Streaming
 tokio-stream = { version = "0.1", features = ["sync"] }
 
-# Validation
-validator = { version = "0.20", features = ["derive"] }
-
 # Regular expressions (for SPARQL FILTER)
 regex = "1.12"
 
@@ -119,9 +116,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 ed25519-dalek = { version = "3", features = ["rand_core"], optional = true }
 hex = { version = "0.4", optional = true }
 # Clustering (optional)
-aingle_wal = { version = "0.7", path = "../aingle_wal", optional = true }
-aingle_raft = { version = "0.10", path = "../aingle_raft", optional = true }
-openraft = { version = "0.10.0-alpha.17", features = ["serde", "type-alias"], optional = true }
+aingle_wal = { version = "0.8.0", path = "../aingle_wal", optional = true }
+aingle_raft = { version = "0.11.0", path = "../aingle_raft", optional = true }
+openraft = { version = "0.10.2", features = ["serde", "type-alias"], optional = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"], optional = true }
 
 sled = "0.34"
@@ -137,7 +134,7 @@ reqwest = { version = "0.12", features = ["json"] }
 tokio-test = "0.4"
 # Enable the rmcp `client` feature for the in-process MCP integration test.
 # This is dev-only; the production `mcp` feature uses the server side only.
-rmcp = { version = "3.9", features = ["client", "transport-io"] }
+rmcp = { version = "3.16", default-features = false, features = ["base64", "skill-digest", "client", "transport-io"] }
 # OAuth integration test: derive a JWK from the test public key + base64url encode.
 rsa = "0.10"
 base64 = "0.22"

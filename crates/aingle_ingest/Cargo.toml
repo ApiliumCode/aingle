@@ -1,6 +1,6 @@
 [package]
 name = "aingle_ingest"
-version = "0.10.0"
+version = "0.11.0"
 description = "Structural extraction of triples and text chunks from markdown/code for AIngle"
 license = "Apache-2.0 OR LicenseRef-Commercial"
 repository = "https://github.com/ApiliumCode/aingle"
@@ -8,7 +8,7 @@ documentation = "https://docs.rs/aingle_ingest"
 edition = "2021"
 rust-version.workspace = true
 [dependencies]
-aingle_graph = { version = "0.10", path = "../aingle_graph", features = ["dag"] }
+aingle_graph = { version = "0.11.0", path = "../aingle_graph", features = ["dag"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 regex = "1.12"
