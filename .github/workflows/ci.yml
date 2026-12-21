@@ -9,6 +9,9 @@ on:
   # it is too late to learn something. Every PR gets the same gate.
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   # PINNED, not `stable`. On 2026-07-29 the runner moved to clippy 1.97, which
   # added `question_mark`, and the lint gate went red with no commit behind it —
@@ -192,6 +195,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-test-
 
+      - name: Test WebSocket event logging
+        run: node --test crates/aingle_viz/tests/websocket.test.cjs
+
       - name: Run tests
         run: cargo test -p aingle_minimal --features rest
         env:
@@ -251,7 +257,14 @@ jobs:
         run: cargo test --locked -p aingle_contracts --lib
 
       - name: Test authenticated Raft joins and replication
-        run: cargo test --locked -p aingle_cortex --test raft_tls --test cluster_integration_test
+        run: |
+          cargo test --locked -p aingle_cortex --lib rest::raft_rpc
+          cargo test --locked -p aingle_cortex --test raft_tls --test cluster_integration_test
+
+      - name: Test OAuth key transport
+        run: |
+          cargo test --locked -p aingle_cortex --features mcp-oauth --lib mcp::oauth
+          cargo test --locked -p aingle_cortex --features mcp-oauth --test mcp_oauth_integration
 
       - name: Test Córtex index registration and access
         run: cargo test --locked -p aingle_cortex --example dblp
