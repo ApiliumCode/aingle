@@ -298,12 +298,15 @@ mod tests {
     #[test]
     fn test_hash_commitment_deterministic() {
         let data = b"test data";
-        let salt = [1u8; 32];
+        let original = HashCommitment::commit(data);
 
-        let c1 = HashCommitment::commit_with_salt(data, salt);
-        let c2 = HashCommitment::commit_with_salt(data, salt);
+        let repeated = HashCommitment::commit_with_salt(data, original.salt);
+        assert_eq!(original, repeated);
 
-        assert_eq!(c1.hash, c2.hash);
+        let mut other_salt = original.salt;
+        other_salt[0] ^= 1;
+        let different = HashCommitment::commit_with_salt(data, other_salt);
+        assert_ne!(original.hash, different.hash);
     }
 
     #[test]

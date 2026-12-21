@@ -326,17 +326,18 @@ fn test_psk_utilities() {
     assert_eq!(psk.len(), 32);
 
     // Derive PSK from passphrase
-    let passphrase = "my-secret";
-    let salt = b"device-salt";
-    let derived1 = dtls::psk::derive_psk_from_passphrase(passphrase, salt, 1000);
+    let passphrase = hex::encode(psk);
+    let mut salt = dtls::psk::generate_psk(16);
+    let derived1 = dtls::psk::derive_psk_from_passphrase(&passphrase, &salt, 1000);
     assert_eq!(derived1.len(), 32);
 
     // Same inputs produce same output
-    let derived2 = dtls::psk::derive_psk_from_passphrase(passphrase, salt, 1000);
+    let derived2 = dtls::psk::derive_psk_from_passphrase(&passphrase, &salt, 1000);
     assert_eq!(derived1, derived2);
 
     // Different salt produces different output
-    let derived3 = dtls::psk::derive_psk_from_passphrase(passphrase, b"other-salt", 1000);
+    salt[0] ^= 1;
+    let derived3 = dtls::psk::derive_psk_from_passphrase(&passphrase, &salt, 1000);
     assert_ne!(derived1, derived3);
 
     // Create identity
