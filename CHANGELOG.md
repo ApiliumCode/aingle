@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1] - Unreleased
+
+### Security
+- Córtex validates Raft votes, log continuity and snapshot metadata before
+  handing requests to OpenRaft. Malformed RPCs return a generic client error.
+  Snapshot transfers share a bounded pool per server and accept identical
+  retries without overwriting previously received bytes.
+- MCP OAuth requires HTTPS for signing key discovery, including redirects.
+  Configure an HTTPS JWKS endpoint before upgrading an OAuth-enabled server.
+- CI and security workflows request read-only repository contents.
+- The visualization client logs event names as data. Ingestion tests keep
+  excluded paths out of failure messages. The compliance example keeps
+  account counts in the report and omits them from console output.
+- Authentication, DTLS and commitment tests generate fresh inputs per test
+  while retaining deterministic comparisons within each test.
+
 ## [0.10.0] - 2026-12-21
 
 **Signed RDF indexes and authenticated replication.** Córtex can serve

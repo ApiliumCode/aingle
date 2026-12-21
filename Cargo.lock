@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "aingle_cortex"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "aingle_graph",
  "aingle_ingest",
@@ -225,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "aingle_minimal"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "aingle_quic",
  "async-io",
@@ -298,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "aingle_viz"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "aingle_graph",
  "aingle_minimal",
@@ -332,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "aingle_zk"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "blake3",
  "criterion",
