@@ -5,7 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.10.0] - Unreleased
+## [0.10.0] - 2026-12-21
+
+**Signed RDF indexes and authenticated replication.** Córtex can serve
+an immutable RDF projection and record its identity in a single signed
+action in the semantic DAG. Readers can verify that receipt offline and
+reuse one HTTP connection across queries. Raft and QUIC peers now verify
+each other's certificates.
 
 ### Upgrade notes
 - Raft over HTTP now requires TLS outside loopback. Provide `--cluster-tls`,
@@ -28,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verify a specific value must keep the opening separately on the prover.
 
 ### Added
+- A folder ending in `-archived` or named `_out-of-scope` takes its whole
+  subtree out of search and retrieval. The files and signed history remain
+  intact. Rename the folder back to include its notes again.
 - Córtex can mount a read-only RDF projection by digest, record a signed
   registration in the semantic DAG and stream SELECT results over HTTP.
 - The graph index maintains subject multiplicities for unrestricted star
