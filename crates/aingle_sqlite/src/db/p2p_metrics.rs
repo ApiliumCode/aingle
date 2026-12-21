@@ -6,8 +6,8 @@ use crate::{
     sql::sql_p2p_metrics,
 };
 use aingle_zome_types::prelude::*;
-use kitsune_p2p::event::{MetricKind, MetricQuery, MetricQueryAnswer};
-use kitsune_p2p::*;
+use kitsune_p2p_types::bin_types::*;
+use kitsune_p2p_types::metric_query::{MetricKind, MetricQuery, MetricQueryAnswer};
 use rusqlite::*;
 use std::{
     num::TryFromIntError,

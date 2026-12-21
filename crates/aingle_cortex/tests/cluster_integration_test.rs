@@ -45,6 +45,7 @@ async fn boot_node(
         wal_dir: Some(wal_dir.to_string()),
         secret: Some(secret.to_string()),
         tls: false,
+        tls_ca: None,
         tls_cert: None,
         tls_key: None,
     };

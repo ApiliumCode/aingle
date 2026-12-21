@@ -81,7 +81,7 @@ impl TurtleParser {
 
             // Handle SPARQL-style PREFIX/BASE
             if c == 'P' || c == 'B' {
-                let word = peek_word(&mut chars);
+                let word = peek_word(&chars);
                 if word == "PREFIX" {
                     for _ in 0..6 {
                         chars.next();
@@ -119,7 +119,7 @@ impl TurtleParser {
             if current_predicate.is_none() {
                 // Check for 'a' shorthand (rdf:type)
                 if chars.peek() == Some(&'a') {
-                    let word = peek_word(&mut chars);
+                    let word = peek_word(&chars);
                     if word == "a"
                         && !word
                             .chars()
@@ -274,7 +274,7 @@ fn skip_ws_and_comments<I: Iterator<Item = char>>(
         skip_ws(chars);
         if chars.peek() == Some(&'#') {
             // Skip until end of line
-            while let Some(c) = chars.next() {
+            for c in chars.by_ref() {
                 if c == '\n' {
                     *line_num += 1;
                     break;
@@ -299,9 +299,9 @@ fn read_word<I: Iterator<Item = char>>(chars: &mut std::iter::Peekable<I>) -> St
     word
 }
 
-fn peek_word<I: Iterator<Item = char>>(chars: &std::iter::Peekable<I>) -> String
+fn peek_word<I>(chars: &std::iter::Peekable<I>) -> String
 where
-    I: Clone,
+    I: Iterator<Item = char> + Clone,
 {
     let mut peeker = chars.clone();
     let mut word = String::new();
@@ -351,7 +351,7 @@ fn read_iri<I: Iterator<Item = char>>(chars: &mut std::iter::Peekable<I>) -> Res
     }
 
     let mut iri = String::new();
-    while let Some(c) = chars.next() {
+    for c in chars.by_ref() {
         if c == '>' {
             return Ok(iri);
         }
@@ -465,7 +465,7 @@ fn parse_literal<I: Iterator<Item = char>>(chars: &mut std::iter::Peekable<I>) -
     let mut value = String::new();
     let mut escaped = false;
 
-    while let Some(c) = chars.next() {
+    for c in chars.by_ref() {
         if escaped {
             match c {
                 'n' => value.push('\n'),
@@ -525,7 +525,7 @@ fn parse_literal_single<I: Iterator<Item = char>>(
 
     let mut value = String::new();
 
-    while let Some(c) = chars.next() {
+    for c in chars.by_ref() {
         if c == '\'' {
             break;
         }

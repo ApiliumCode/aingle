@@ -1,9 +1,7 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
-//! Contract runtime and WASM execution
-//!
-//! Provides sandboxed execution environment for contracts.
+//! Native contract runtime. Stored WASM bytes are not executed.
 
 use std::collections::HashMap;
 use std::sync::Arc;

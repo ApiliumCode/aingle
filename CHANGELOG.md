@@ -5,6 +5,98 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-21
+
+**Signed RDF indexes and authenticated replication.** Córtex can serve
+an immutable RDF projection and record its identity in a single signed
+action in the semantic DAG. Readers can verify that receipt offline and
+reuse one HTTP connection across queries. Raft and QUIC peers now verify
+each other's certificates.
+
+### Upgrade notes
+- Raft over HTTP now requires TLS outside loopback. Provide `--cluster-tls`,
+  `--cluster-tls-ca`, `--cluster-tls-cert` and `--cluster-tls-key` on every
+  node. Use a private CA and a dual-purpose certificate with the advertised
+  IP in its SAN. The shared REST listener uses HTTPS. Only cluster RPCs
+  and membership changes require client certificates. Library callers
+  should set `ClusterConfig::tls_ca` and use `HttpRaftRpcSender::from_config`.
+- QUIC peers now require mutual TLS. Provision each node with PEM paths in
+  `AINGLE_QUIC_CA`, `AINGLE_QUIC_CERT` and `AINGLE_QUIC_KEY`. Use a private CA
+  and a leaf certificate valid for client and server authentication, with an
+  IP subject alternative name matching the destination. Upgrade all peers
+  together. Standalone REST deployments need no QUIC credentials.
+- The optional `bulletproofs` feature now uses Bulletproofs+ with AIngle's
+  Pedersen commitments. The prover must reissue legacy range proofs from
+  the original value and opening. Preserve historical DAG records and link
+  replacement proofs as new actions. The format marker is `AIBP+` version 1.
+- Keep previously exported range proofs private if they contain an opening.
+  Public proof verification works without it. Applications that need to
+  verify a specific value must keep the opening separately on the prover.
+
+### Added
+- A folder ending in `-archived` or named `_out-of-scope` takes its whole
+  subtree out of search and retrieval. The files and signed history remain
+  intact. Rename the folder back to include its notes again.
+- Córtex can mount a read-only RDF projection by digest, record a signed
+  registration in the semantic DAG and stream SELECT results over HTTP.
+- The graph index maintains subject multiplicities for unrestricted star
+  counts. Scoped queries retain input filtering before aggregation.
+- The native `IndexClient` verifies the signed DAG receipt and reuses pooled
+  HTTP connections. Each SELECT identifies the projection and DAG action.
+  The server exposes the receipt under `/api/v1/indexes/{digest}/provenance`.
+  Use `--verify-index-proof` to check it offline against a trusted public key.
+- The DBLP driver measures all 105 queries with persistent HTTP or a
+  connection-close control, checking headers, transfer counts and SHA-256.
+
+### Fixed
+- SPARQL evaluates joins, aggregates, ordering and graph construction against
+  the native graph. Unsupported dataset overrides fail explicitly.
+
+### Security
+- Raft and cluster joins validate server certificates and IPs against the
+  configured CA. Internal routes require a trusted client certificate in
+  TLS mode. Redirects to the leader preserve HTTPS. The server no longer
+  generates fallback identities.
+- Córtex P2P and Minimal QUIC require authenticated peers, a valid certificate
+  chain and a matching application protocol. Missing credentials fail startup.
+- Updated the MCP, JWT, TLS, QUIC and SQLite dependencies and the optional
+  machine learning stack. The standalone SQLite crate now imports storage
+  types without linking the networking stack. Removed the RSA audit exception.
+- WebRTC uses the smol driver and the ring provider. The range proof
+  library and the node use curve25519-dalek 5.1 (RUSTSEC-2026-0620).
+- Dropped the unused Wasmer compiler and its transitive ruzstd dependency
+  (RUSTSEC-2026-0344). Native contract execution and the runtime feature
+  remain available. Attached WASM bytes are stored as metadata.
+- Mounted projections use separate credentials and bounded streaming. The
+  node verifies the expected digest before registering or serving an index.
+- Range proofs keep the private opening local. Public JSON, binary records
+  and debug output omit the secret. Readers discard embedded openings.
+
+## [0.9.1] - 2026-08-01
+
+### Changed
+- **A grounded verdict now corroborates itself with the question's own words.**
+  `groundedness` tells a caller how much confidence a retrieval deserves, and it
+  earned that from semantic similarity alone. Similarity is a strong signal for
+  what a passage is *about* — it finds the note that answers a question phrased
+  in words the note never uses, which is most of the value of a semantic index —
+  but with sentence embedders the scores of same-corpus text sit in a narrow
+  band, so it ranks candidates well and separates populations poorly. A result is
+  now `grounded` when the passages are semantically close **and** at least 60% of
+  the question's content words are present in them. On a 24-question labelled
+  set the verdict goes from agreeing with retrieval quality about two thirds of
+  the time to agreeing nearly always. What no longer clears the higher bar
+  becomes `weak`: the same passages are returned and the evidence is reported as
+  thin, so nothing is withheld — only the confidence attached to it changes.
+  Terms split on Unicode alphanumerics, so accented and non-Latin questions keep
+  their words whole; matching is by substring, so an inflected form corroborates
+  without a per-language stemmer; a question made only of function words abstains
+  and leaves the decision to similarity alone.
+
+  A cross-encoder that scores whether a passage *answers* a question is the
+  stronger form of the same idea. This is the part of it that needs no model, no
+  download and no added latency.
+
 ## [0.8.0] - 2026-07-28
 
 ### Added

@@ -1,27 +1,12 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
-//! Range proofs using Bulletproofs
+//! Range proofs using Bulletproofs+.
 //!
-//! Prove that a committed value is within a specific range without revealing the actual value.
-//!
-//! This module implements optimized Bulletproofs for efficient range proofs:
-//! - Logarithmic proof size: O(log n) where n is the number of bits
-//! - Batch verification for multiple range proofs
-//! - No trusted setup required
-//!
-//! ## Cryptographic Primitives
-//!
-//! Bulletproofs use:
-//! - Pedersen commitments for hiding values
-//! - Inner product arguments for efficient proof generation
-//! - Fiat-Shamir heuristic for non-interactive proofs
-//!
-//! ## Security
-//!
-//! Security relies on:
-//! - Discrete logarithm problem hardness
-//! - Random oracle model (SHA-512 via Merlin transcripts)
+//! The optional `bulletproofs` feature uses the Tari implementation with
+//! AIngle's existing Pedersen commitments. Version 1 of the public proof
+//! carries a format marker. Legacy Bulletproofs records must be reissued by
+//! their prover. Neither verifier nor deserializer imports private openings.
 //!
 //! ## Example
 //!
@@ -40,26 +25,29 @@
 //!
 //! This module requires the `bulletproofs` feature.
 
-use bulletproofs::{BulletproofGens, PedersenGens, RangeProof as BPRangeProof};
-use merlin::Transcript;
-use rand::rngs::OsRng;
-use serde::{Deserialize, Serialize};
-
-// Note: bulletproofs uses curve25519-dalek-ng, we need to convert types
-use curve25519_dalek::scalar::Scalar;
-use curve25519_dalek_ng::ristretto::CompressedRistretto as CompressedRistrettoNG;
-use curve25519_dalek_ng::scalar::Scalar as ScalarNG;
-
-use crate::commitment::PedersenCommitment;
+use crate::commitment::{CommitmentOpening, PedersenCommitment};
 use crate::error::{Result, ZkError};
+use curve25519_dalek::{
+    constants::RISTRETTO_BASEPOINT_POINT, ristretto::RistrettoPoint, scalar::Scalar,
+};
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
+use serde::{Deserialize, Serialize};
+use tari_bulletproofs_plus::{
+    commitment_opening::CommitmentOpening as ProofOpening,
+    generators::pedersen_gens::ExtensionDegree, range_parameters::RangeParameters,
+    range_proof::VerifyAction, range_statement::RangeStatement, range_witness::RangeWitness,
+    ristretto::RistrettoRangeProof, PedersenGens, Transcript,
+};
 
-// Helper functions to convert between curve25519-dalek and curve25519-dalek-ng
-fn scalar_to_ng(s: &Scalar) -> ScalarNG {
-    ScalarNG::from_bytes_mod_order(s.to_bytes())
-}
+const FORMAT: &[u8] = b"AIBP+\x01";
+const DOMAIN: &[u8] = b"aingle/range/bulletproofs-plus/v1";
 
-fn scalar_from_ng(s: &ScalarNG) -> Scalar {
-    Scalar::from_bytes_mod_order(s.to_bytes())
+fn decode(bytes: &[u8]) -> Result<RistrettoRangeProof> {
+    let encoded = bytes.strip_prefix(FORMAT).ok_or_else(|| {
+        ZkError::InvalidProof("Unsupported range proof format, reissue with AIngle 0.10".into())
+    })?;
+    RistrettoRangeProof::from_bytes(encoded)
+        .map_err(|_| ZkError::InvalidProof("Invalid Bulletproofs+ encoding".into()))
 }
 
 /// Range proof generators (cached for efficiency)
@@ -67,10 +55,7 @@ fn scalar_from_ng(s: &ScalarNG) -> Scalar {
 /// Generators should be created once and reused for multiple proofs
 /// with the same bit range for best performance.
 pub struct RangeProofGenerator {
-    /// Bulletproof generators (precomputed elliptic curve points)
-    bp_gens: BulletproofGens,
-    /// Pedersen generators (G and H points)
-    pc_gens: PedersenGens,
+    parameters: Option<RangeParameters<RistrettoPoint>>,
     /// Number of bits for the range [0, 2^n_bits)
     n_bits: usize,
 }
@@ -100,14 +85,26 @@ impl RangeProofGenerator {
     /// let gen_64bit = RangeProofGenerator::new(64);
     /// ```
     pub fn new(n_bits: usize) -> Self {
-        let bp_gens = BulletproofGens::new(n_bits, 1);
-        let pc_gens = PedersenGens::default();
+        // The library calls the value base H and the opening base G.
+        let value = RISTRETTO_BASEPOINT_POINT;
+        let opening = PedersenCommitment::generator_h();
+        let gens = PedersenGens {
+            h_base: value,
+            h_base_compressed: value.compress(),
+            g_base_vec: vec![opening],
+            g_base_compressed_vec: vec![opening.compress()],
+            extension_degree: ExtensionDegree::DefaultPedersen,
+        };
+        let parameters = RangeParameters::init(n_bits, 1, gens).ok();
+        Self { parameters, n_bits }
+    }
 
-        Self {
-            bp_gens,
-            pc_gens,
-            n_bits,
-        }
+    fn statement(&self, commitment: RistrettoPoint) -> Result<RangeStatement<RistrettoPoint>> {
+        let parameters = self.parameters.as_ref().ok_or_else(|| {
+            ZkError::InvalidInput("Range width must be a power of two up to 64".into())
+        })?;
+        RangeStatement::init(parameters.clone(), vec![commitment], vec![None], None)
+            .map_err(|_| ZkError::InvalidProof("Invalid range statement".into()))
     }
 
     /// Get the number of bits this generator supports
@@ -146,78 +143,29 @@ impl RangeProofGenerator {
     /// assert!(generator.verify(&proof).unwrap());
     /// ```
     ///
-    /// # Proof Size
-    /// Bulletproof size is O(log n) where n is the number of bits:
-    /// - 8-bit: ~672 bytes
-    /// - 16-bit: ~736 bytes
-    /// - 32-bit: ~800 bytes
-    /// - 64-bit: ~864 bytes
     pub fn prove(&self, value: u64) -> Result<RangeProof> {
-        // Check value is in range
-        let max_value = if self.n_bits >= 64 {
-            u64::MAX
-        } else {
-            1u64 << self.n_bits
-        };
-
-        if value >= max_value {
-            return Err(ZkError::InvalidRange(0, max_value));
-        }
-
-        let mut rng = OsRng;
-        let blinding = Scalar::random(&mut rng);
-        let blinding_ng = scalar_to_ng(&blinding);
-
-        let mut transcript = Transcript::new(b"aingle_range_proof");
-
-        let (proof, commitment) = BPRangeProof::prove_single(
-            &self.bp_gens,
-            &self.pc_gens,
-            &mut transcript,
-            value,
-            &blinding_ng,
-            self.n_bits,
-        )
-        .map_err(|e| ZkError::CryptoError(format!("Range proof generation failed: {:?}", e)))?;
-
-        Ok(RangeProof {
-            proof_bytes: proof.to_bytes(),
-            commitment: commitment.to_bytes(),
-            n_bits: self.n_bits,
-            blinding: blinding.to_bytes(),
-        })
+        self.prove_with_blinding(value, &Scalar::random(&mut UnwrapErr(SysRng)))
     }
 
-    /// Create a range proof with a specific blinding factor
-    ///
-    /// Useful when you need to coordinate with other commitments
-    /// using the same blinding factor.
+    /// Create a proof using the opening of an existing AIngle commitment.
     pub fn prove_with_blinding(&self, value: u64, blinding: &Scalar) -> Result<RangeProof> {
-        let max_value = if self.n_bits >= 64 {
-            u64::MAX
-        } else {
-            1u64 << self.n_bits
-        };
-
-        if value >= max_value {
-            return Err(ZkError::InvalidRange(0, max_value));
+        if self.n_bits < 64 && value >= 1u64 << self.n_bits {
+            return Err(ZkError::InvalidRange(0, 1u64 << self.n_bits));
         }
-
-        let blinding_ng = scalar_to_ng(blinding);
-        let mut transcript = Transcript::new(b"aingle_range_proof");
-
-        let (proof, commitment) = BPRangeProof::prove_single(
-            &self.bp_gens,
-            &self.pc_gens,
-            &mut transcript,
-            value,
-            &blinding_ng,
-            self.n_bits,
-        )
-        .map_err(|e| ZkError::CryptoError(format!("Range proof generation failed: {:?}", e)))?;
-
+        let commitment = PedersenCommitment::commit_with_blinding(value, blinding);
+        let statement = self.statement(
+            commitment
+                .to_point()
+                .ok_or(ZkError::CommitmentVerificationFailed)?,
+        )?;
+        let witness = RangeWitness::init(vec![ProofOpening::new(value, vec![*blinding])])
+            .map_err(|_| ZkError::InvalidInput("Invalid range witness".into()))?;
+        let proof = RistrettoRangeProof::prove(&mut Transcript::new(DOMAIN), &statement, &witness)
+            .map_err(|_| ZkError::CryptoError("Range proof generation failed".into()))?;
+        let mut proof_bytes = FORMAT.to_vec();
+        proof_bytes.extend_from_slice(&proof.to_bytes());
         Ok(RangeProof {
-            proof_bytes: proof.to_bytes(),
+            proof_bytes,
             commitment: commitment.to_bytes(),
             n_bits: self.n_bits,
             blinding: blinding.to_bytes(),
@@ -256,99 +204,30 @@ impl RangeProofGenerator {
             )));
         }
 
-        let bp_proof = BPRangeProof::from_bytes(&proof.proof_bytes)
-            .map_err(|e| ZkError::InvalidProof(format!("Invalid proof bytes: {:?}", e)))?;
-
-        let commitment = CompressedRistrettoNG::from_slice(&proof.commitment);
-
-        let mut transcript = Transcript::new(b"aingle_range_proof");
-
-        let result = bp_proof.verify_single(
-            &self.bp_gens,
-            &self.pc_gens,
-            &mut transcript,
-            &commitment,
-            self.n_bits,
-        );
-
-        Ok(result.is_ok())
+        let parsed = decode(&proof.proof_bytes)?;
+        let point = proof
+            .to_pedersen()
+            .to_point()
+            .ok_or_else(|| ZkError::InvalidProof("Invalid range commitment".into()))?;
+        let statement = self.statement(point)?;
+        Ok(RistrettoRangeProof::verify_batch(
+            &mut [Transcript::new(DOMAIN)],
+            &[statement],
+            &[parsed],
+            VerifyAction::VerifyOnly,
+        )
+        .is_ok())
     }
 
-    /// Batch verify multiple range proofs
-    ///
-    /// More efficient than verifying each proof individually.
-    ///
-    /// # Performance
-    /// Batch verification is approximately 2-3x faster than individual
-    /// verification for batches of 10+ proofs.
+    /// Verify each public proof in parallel, retaining the caller's order.
     pub fn verify_batch(&self, proofs: &[RangeProof]) -> Result<Vec<bool>> {
-        // For small batches, individual verification might be faster
-        if proofs.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        // Verify all proofs have correct bit size
-        for proof in proofs {
-            if proof.n_bits != self.n_bits {
-                return Err(ZkError::InvalidProof(format!(
-                    "Bit size mismatch in batch: expected {}, got {}",
-                    self.n_bits, proof.n_bits
-                )));
-            }
-        }
-
-        // Parse all proofs and commitments
-        let mut bp_proofs = Vec::with_capacity(proofs.len());
-        let mut commitments = Vec::with_capacity(proofs.len());
-
-        for proof in proofs {
-            let bp_proof = BPRangeProof::from_bytes(&proof.proof_bytes)
-                .map_err(|e| ZkError::InvalidProof(format!("Invalid proof bytes: {:?}", e)))?;
-
-            let commitment = CompressedRistrettoNG::from_slice(&proof.commitment);
-
-            bp_proofs.push(bp_proof);
-            commitments.push(commitment);
-        }
-
-        // For bulletproofs, we verify individually but can do it in parallel
-        // The bulletproofs crate doesn't expose batch verification for single proofs
         use rayon::prelude::*;
-
-        let results: Vec<bool> = (0..proofs.len())
-            .into_par_iter()
-            .map(|i| {
-                let mut transcript = Transcript::new(b"aingle_range_proof");
-                bp_proofs[i]
-                    .verify_single(
-                        &self.bp_gens,
-                        &self.pc_gens,
-                        &mut transcript,
-                        &commitments[i],
-                        self.n_bits,
-                    )
-                    .is_ok()
-            })
-            .collect();
-
-        Ok(results)
+        proofs.par_iter().map(|proof| self.verify(proof)).collect()
     }
 }
 
-/// A range proof
-///
-/// Bulletproofs-style range proof proving that a committed value
-/// lies in the range [0, 2^n_bits).
-///
-/// # Size
-/// Proof size is logarithmic in the number of bits:
-/// - Approximately 32 * (log2(n_bits) + 13) bytes
-/// - For 32-bit: ~800 bytes
-/// - For 64-bit: ~864 bytes
-///
-/// # Serialization
-/// Proofs can be serialized to JSON or binary formats using serde.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A versioned Bulletproofs+ range proof and its public commitment.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct RangeProof {
     /// Serialized bulletproof (inner product proof)
     pub proof_bytes: Vec<u8>,
@@ -356,19 +235,18 @@ pub struct RangeProof {
     pub commitment: [u8; 32],
     /// Number of bits determining the range [0, 2^n_bits)
     pub n_bits: usize,
-    /// Blinding factor used in the commitment (for opening/verification)
-    /// This is optional and should only be included when needed for opening
-    #[serde(skip_serializing_if = "is_zero_bytes")]
-    #[serde(default = "default_blinding")]
+    /// Private opening retained by the prover. Public records omit it.
+    #[serde(skip)]
     pub blinding: [u8; 32],
 }
 
-fn is_zero_bytes(bytes: &[u8; 32]) -> bool {
-    bytes.iter().all(|&b| b == 0)
-}
-
-fn default_blinding() -> [u8; 32] {
-    [0u8; 32]
+impl std::fmt::Debug for RangeProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RangeProof")
+            .field("commitment", &self.commitment)
+            .field("n_bits", &self.n_bits)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RangeProof {
@@ -430,7 +308,7 @@ impl RangeProof {
     /// let generator = RangeProofGenerator::new(16);
     /// let proof = generator.prove(42).unwrap();
     ///
-    /// // The blinding is included in the proof
+    /// // The prover retains the opening in memory.
     /// assert!(proof.verify_value(42));
     /// assert!(!proof.verify_value(43));
     /// ```
@@ -439,12 +317,8 @@ impl RangeProof {
             return false; // No blinding available
         }
 
-        let blinding_ng = ScalarNG::from_bytes_mod_order(self.blinding);
-        let pc_gens = PedersenGens::default();
-
-        let value_ng = ScalarNG::from(value);
-        let expected = pc_gens.commit(value_ng, blinding_ng);
-        expected.compress().to_bytes() == self.commitment
+        self.to_pedersen()
+            .verify(value, &CommitmentOpening::from_bytes(self.blinding))
     }
 
     /// Serialize to compact binary format
@@ -459,8 +333,8 @@ impl RangeProof {
         // commitment (32 bytes)
         bytes.extend_from_slice(&self.commitment);
 
-        // blinding (32 bytes)
-        bytes.extend_from_slice(&self.blinding);
+        // Keep the legacy field width without disclosing the opening.
+        bytes.extend_from_slice(&[0; 32]);
 
         // proof_bytes length as u32 (4 bytes)
         bytes.extend_from_slice(&(self.proof_bytes.len() as u32).to_le_bytes());
@@ -489,10 +363,7 @@ impl RangeProof {
             .map_err(|_| ZkError::InvalidProof("Invalid commitment length".into()))?;
         offset += 32;
 
-        // Read blinding
-        let blinding: [u8; 32] = bytes[offset..offset + 32]
-            .try_into()
-            .map_err(|_| ZkError::InvalidProof("Invalid blinding length".into()))?;
+        // Never import an opening supplied by a wire record.
         offset += 32;
 
         // Read proof_bytes length
@@ -505,17 +376,18 @@ impl RangeProof {
         offset += 4;
 
         // Read proof_bytes
-        if bytes.len() < offset + proof_len {
-            return Err(ZkError::InvalidProof("Proof bytes truncated".into()));
+        if bytes.len() - offset != proof_len {
+            return Err(ZkError::InvalidProof("Invalid proof length".into()));
         }
 
-        let proof_bytes = bytes[offset..offset + proof_len].to_vec();
+        decode(&bytes[offset..])?;
+        let proof_bytes = bytes[offset..].to_vec();
 
         Ok(Self {
             proof_bytes,
             commitment,
             n_bits,
-            blinding,
+            blinding: [0; 32],
         })
     }
 }
@@ -605,6 +477,41 @@ mod tests {
     }
 
     #[test]
+    fn versioned_public_proofs_round_trip_and_verify_in_order() {
+        let generator = RangeProofGenerator::new(8);
+        let first = generator
+            .prove_with_blinding(21, &Scalar::from(77u64))
+            .unwrap();
+        let second = generator.prove(5).unwrap();
+        assert_eq!(
+            first.to_pedersen(),
+            PedersenCommitment::commit_with_blinding(21, &Scalar::from(77u64))
+        );
+        assert!(first.verify_value(21));
+        assert!(!first.verify_value(22));
+        assert!(first.proof_bytes.starts_with(b"AIBP+\x01"));
+        let mut public = RangeProof::from_bytes(&first.to_bytes()).unwrap();
+        assert!(generator.verify(&public).unwrap());
+        public.commitment = second.commitment;
+        assert_eq!(
+            generator.verify_batch(&[first, public, second]).unwrap(),
+            vec![true, false, true]
+        );
+        let full = RangeProofGenerator::new(64);
+        assert!(full.verify(&full.prove(u64::MAX).unwrap()).unwrap());
+    }
+
+    #[test]
+    fn unsupported_formats_do_not_fall_back_to_legacy_proofs() {
+        let generator = RangeProofGenerator::new(8);
+        let mut proof = generator.prove(12).unwrap();
+        proof.proof_bytes = vec![0; 640];
+        assert!(generator.verify(&proof).is_err());
+        assert!(RangeProof::from_bytes(&proof.to_bytes()).is_err());
+        assert!(RangeProofGenerator::new(7).prove(5).is_err());
+    }
+
+    #[test]
     fn test_range_proof_serialization() {
         let generator = RangeProofGenerator::new(16);
         let proof = generator.prove(42).unwrap();
@@ -614,5 +521,17 @@ mod tests {
 
         assert_eq!(proof.n_bits, deserialized.n_bits);
         assert_eq!(proof.commitment, deserialized.commitment);
+        assert!(generator.verify(&deserialized).unwrap());
+        assert!(!json.contains("blinding"));
+        assert!(!format!("{proof:?}").contains(&format!("{:?}", proof.blinding)));
+        assert_eq!(deserialized.blinding, [0; 32]);
+        let mut bytes = proof.to_bytes();
+        assert_eq!(bytes[34..66], [0; 32]);
+        // A legacy wire record may still contain the private opening.
+        bytes[34..66].copy_from_slice(&proof.blinding);
+        let restored = RangeProof::from_bytes(&bytes).unwrap();
+        assert_eq!(restored.blinding, [0; 32]);
+        assert!(generator.verify(&restored).unwrap());
+        assert!(!restored.verify_value(42));
     }
 }

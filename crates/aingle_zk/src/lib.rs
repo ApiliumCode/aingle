@@ -9,7 +9,7 @@
 //! ## Features
 //!
 //! - **Pedersen Commitments**: Hide values while allowing verification
-//! - **Range Proofs**: Prove a value is within a range without revealing it (Bulletproofs)
+//! - **Range Proofs**: Prove a value is within a range without revealing it (Bulletproofs+)
 //! - **Membership Proofs**: Prove inclusion in a set using Merkle trees
 //! - **Hash Commitments**: Simple commitment scheme using cryptographic hashes
 //! - **Batch Verification**: Efficiently verify multiple proofs at once (2-5x faster)
@@ -38,7 +38,7 @@
 //! use aingle_zk::{PedersenCommitment, HashCommitment, BatchVerifier};
 //! use aingle_zk::proof::SchnorrProof;
 //! use curve25519_dalek::{constants::RISTRETTO_BASEPOINT_POINT, scalar::Scalar};
-//! use rand::rngs::OsRng;
+//! use rand::{rand_core::UnwrapErr, rngs::SysRng};
 //!
 //! // 1. Hash commitment (simple)
 //! let commitment = HashCommitment::commit(b"secret value");
@@ -49,7 +49,7 @@
 //! assert!(commitment.verify(42u64, &opening));
 //!
 //! // 3. Schnorr proof of knowledge
-//! let secret = Scalar::random(&mut OsRng);
+//! let secret = Scalar::random(&mut UnwrapErr(SysRng));
 //! let public = RISTRETTO_BASEPOINT_POINT * secret;
 //! let proof = SchnorrProof::prove_knowledge(&secret, &public, b"message");
 //! assert!(proof.verify(&public, b"message").unwrap());
@@ -88,14 +88,15 @@
 //!
 //! ### Recommended Practices
 //!
-//! 1. Always use `OsRng` or a cryptographically secure RNG
+//! 1. Always use `UnwrapErr(SysRng)` or a cryptographically secure RNG
 //! 2. Never log or expose blinding factors or private keys
 //! 3. Use batch verification when validating multiple proofs
 //! 4. Include context/domain separation in all proof generation
 //!
 //! ## Feature Flags
 //!
-//! - `bulletproofs`: Enable Bulletproofs range proofs (adds dependencies)
+//! - `bulletproofs`: Enable Bulletproofs+ range proofs. From 0.10, the prover
+//!   must reissue older proofs. Public proof records omit private openings.
 //! - `default`: Includes all standard ZK primitives
 
 pub mod aggregation;

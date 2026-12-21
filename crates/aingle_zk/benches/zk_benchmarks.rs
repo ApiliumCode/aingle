@@ -10,7 +10,7 @@ use aingle_zk::{
 };
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use curve25519_dalek::{constants::RISTRETTO_BASEPOINT_POINT, scalar::Scalar};
-use rand::rngs::OsRng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
 fn benchmark_pedersen_commit(c: &mut Criterion) {
     c.bench_function("pedersen_commit", |b| {
@@ -81,7 +81,7 @@ fn benchmark_schnorr_individual(c: &mut Criterion) {
         // Generate proofs once
         let proofs: Vec<_> = (0..*size)
             .map(|i| {
-                let secret = Scalar::random(&mut OsRng);
+                let secret = Scalar::random(&mut UnwrapErr(SysRng));
                 let public = RISTRETTO_BASEPOINT_POINT * secret;
                 let message = format!("message {}", i).into_bytes();
                 let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -115,7 +115,7 @@ fn benchmark_batch_verifier_mixed(c: &mut Criterion) {
 
     // Schnorr proofs
     for i in 0..33 {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = format!("schnorr {}", i).into_bytes();
         let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -147,7 +147,7 @@ fn benchmark_batch_schnorr_sizes(c: &mut Criterion) {
     for size in [10, 50, 100, 200, 500].iter() {
         let proofs: Vec<_> = (0..*size)
             .map(|i| {
-                let secret = Scalar::random(&mut OsRng);
+                let secret = Scalar::random(&mut UnwrapErr(SysRng));
                 let public = RISTRETTO_BASEPOINT_POINT * secret;
                 let message = format!("msg {}", i).into_bytes();
                 let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);

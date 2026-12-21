@@ -12,15 +12,11 @@
 //! - `GET    /api/v1/cluster/wal/stats`  — WAL statistics
 //! - `POST   /api/v1/cluster/wal/verify` — Verify WAL hash chain integrity
 
-use axum::{
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    Json,
-};
+use axum::{extract::State, http::StatusCode, Json};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::rest::cluster_utils::validate_cluster_auth;
+use crate::rest::cluster_utils::ClusterAuth;
 use crate::state::AppState;
 
 #[cfg(feature = "cluster")]
@@ -170,11 +166,11 @@ pub async fn cluster_status(State(state): State<AppState>) -> Result<Json<Cluste
 /// POST /api/v1/cluster/join
 pub async fn cluster_join(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _auth: ClusterAuth,
     Json(req): Json<JoinRequest>,
 ) -> Result<(StatusCode, Json<JoinResponse>)> {
-    validate_cluster_auth(&headers, &state)?;
-
+    crate::cluster_init::peer_addr(&req.rest_addr, state.tls_server_config.is_some())
+        .map_err(Error::InvalidInput)?;
     tracing::info!(
         node_id = req.node_id,
         rest_addr = %req.rest_addr,
@@ -194,10 +190,11 @@ pub async fn cluster_join(
                     .map(|(_, node)| node.rest_addr.clone())
             });
             if let Some(ref addr) = leader_addr {
-                return Err(Error::Redirect(format!(
-                    "http://{}/api/v1/cluster/join",
-                    addr
-                )));
+                return Err(super::cluster_utils::leader_redirect(
+                    &state,
+                    addr,
+                    "/api/v1/cluster/join",
+                ));
             }
             return Ok((
                 StatusCode::CONFLICT,
@@ -292,9 +289,8 @@ pub async fn cluster_join(
 /// POST /api/v1/cluster/leave
 pub async fn cluster_leave(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _auth: ClusterAuth,
 ) -> Result<StatusCode> {
-    validate_cluster_auth(&headers, &state)?;
     tracing::info!("Cluster leave request received");
 
     #[cfg(feature = "cluster")]
@@ -310,10 +306,11 @@ pub async fn cluster_leave(
                     .map(|(_, node)| node.rest_addr.clone())
             });
             if let Some(ref addr) = leader_addr {
-                return Err(Error::Redirect(format!(
-                    "http://{}/api/v1/cluster/leave",
-                    addr
-                )));
+                return Err(super::cluster_utils::leader_redirect(
+                    &state,
+                    addr,
+                    "/api/v1/cluster/leave",
+                ));
             }
             return Err(Error::Internal("Not leader; leader unknown".to_string()));
         }

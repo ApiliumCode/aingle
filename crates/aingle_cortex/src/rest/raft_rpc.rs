@@ -13,15 +13,10 @@
 //! - `POST /internal/raft/vote` — Vote RPC
 //! - `POST /internal/raft/snapshot` — Install full snapshot
 
-use axum::{
-    body::Bytes,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    response::IntoResponse,
-};
+use axum::{body::Bytes, extract::State, http::StatusCode, response::IntoResponse};
 
 use crate::error::Error;
-use crate::rest::cluster_utils::validate_cluster_auth;
+use crate::rest::cluster_utils::ClusterAuth;
 use crate::state::AppState;
 
 type C = aingle_raft::CortexTypeConfig;
@@ -32,11 +27,9 @@ type C = aingle_raft::CortexTypeConfig;
 /// Raft instance, and returns the serialized response.
 pub async fn raft_append_entries(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _auth: ClusterAuth,
     body: Bytes,
 ) -> Result<impl IntoResponse, Error> {
-    validate_cluster_auth(&headers, &state)?;
-
     let raft = state
         .raft
         .as_ref()
@@ -62,11 +55,9 @@ pub async fn raft_append_entries(
 /// Raft instance, and returns the serialized response.
 pub async fn raft_vote(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _auth: ClusterAuth,
     body: Bytes,
 ) -> Result<impl IntoResponse, Error> {
-    validate_cluster_auth(&headers, &state)?;
-
     let raft = state
         .raft
         .as_ref()
@@ -92,11 +83,9 @@ pub async fn raft_vote(
 /// forwards to the local Raft instance via `install_full_snapshot`.
 pub async fn raft_snapshot(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _auth: ClusterAuth,
     body: Bytes,
 ) -> Result<impl IntoResponse, Error> {
-    validate_cluster_auth(&headers, &state)?;
-
     let raft = state
         .raft
         .as_ref()
@@ -173,11 +162,9 @@ fn evict_stale_buffers() {
 /// in memory and assembled when the final chunk arrives.
 pub async fn raft_snapshot_chunk(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _auth: ClusterAuth,
     body: Bytes,
 ) -> Result<impl IntoResponse, Error> {
-    validate_cluster_auth(&headers, &state)?;
-
     // Evict stale buffers on each request (cheap: DashMap::retain is O(n))
     evict_stale_buffers();
 

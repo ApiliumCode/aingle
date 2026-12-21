@@ -9,7 +9,7 @@ info:
 
     - **Triple Management**: CRUD operations for RDF triples
     - **Pattern Queries**: Flexible pattern matching queries
-    - **SPARQL**: Full SPARQL 1.1 query support
+    - **SPARQL**: Read the current semantic graph with SELECT, ASK, CONSTRUCT and DESCRIBE
     - **Proof System**: Zero-knowledge proof storage and verification
     - **Authentication**: JWT-based authentication with role-based access
     - **Rate Limiting**: Token bucket algorithm (100 req/min default)
@@ -511,27 +511,118 @@ paths:
 
   # === SPARQL ===
 
-  /api/v1/sparql:
+  /api/v1/indexes/{digest}/provenance:
+    get:
+      tags: [SPARQL]
+      summary: Return the signed registration of a mounted projection
+      description: |
+        Verify the Ed25519 signature with an independently trusted public key
+        and the expected BLAKE3 digest. The signature covers the registration.
+        Individual results and the external archive are outside its scope.
+      operationId: getNativeIndexProvenance
+      security:
+        - indexToken: []
+      parameters:
+        - in: path
+          name: digest
+          required: true
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses:
+        '200':
+          description: Signed rdf-index-v1 action read from the semantic DAG
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [digest, triples, predicates, public_key, action_hash, action]
+                properties:
+                  digest: { type: string, pattern: '^[0-9a-f]{64}$' }
+                  triples: { type: integer, minimum: 0 }
+                  predicates: { type: integer, minimum: 0 }
+                  public_key: { type: string, pattern: '^[0-9a-f]{64}$' }
+                  action_hash: { type: string, pattern: '^[0-9a-f]{64}$' }
+                  action:
+                    type: object
+                    required: [parents, author, seq, timestamp, payload, signature]
+        '401':
+          description: Missing or invalid index token
+        '404':
+          description: No matching index mounted
+        '409':
+          description: Missing or invalid DAG registration
+  /api/v1/indexes/{digest}/sparql:
     post:
       tags: [SPARQL]
-      summary: Execute SPARQL query
-      description: Run a SPARQL 1.1 SELECT query
-      operationId: executeSparql
+      summary: Stream a SELECT over the signed RDF projection
+      description: |
+        Available on standalone nodes with an explicitly mounted index.
+        The digest selects an immutable default graph. The node records its
+        registration in the semantic DAG. Queries never modify the live graph.
+        The dedicated token grants access to the entire projection.
+      operationId: selectNativeIndex
+      security:
+        - indexToken: []
+      parameters:
+        - in: path
+          name: digest
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{64}$'
       requestBody:
         required: true
         content:
           application/sparql-query:
             schema:
               type: string
-            example: |
-              PREFIX foaf: <http://xmlns.com/foaf/0.1/>
-              SELECT ?person ?name
-              WHERE {
-                ?person foaf:name ?name .
-              }
+              description: UTF-8 SELECT query up to 65536 bytes, without FROM or FROM NAMED
+      responses:
+        '200':
+          description: Streamed TSV bindings with a variable header
+          headers:
+            X-AIngle-Index-Digest:
+              schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+            X-AIngle-DAG-Action:
+              schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+            Link:
+              schema: { type: string }
+          content:
+            text/tab-separated-values:
+              schema:
+                type: string
+        '400':
+          description: Invalid query or unsupported dataset
+        '401':
+          description: Missing or invalid index token
+        '404':
+          description: No matching index mounted
+        '413':
+          description: Query exceeds the byte limit
+        '415':
+          description: Expected application/sparql-query
+        '422':
+          description: Query evaluation failed before streaming
+        '429':
+          description: Too many active requests
+
+  /api/v1/sparql:
+    post:
+      tags: [SPARQL]
+      summary: Execute SPARQL query
+      description: |
+        Query the current state of the native default graph without changing its
+        signed history. SELECT returns one flat binding per solution, ASK returns
+        a boolean, and CONSTRUCT and DESCRIBE return distinct triples.
+        FROM, FROM NAMED and dataset overrides are rejected. There are no named
+        graphs or remote SERVICE handlers. SPARQL Update is unavailable.
+      operationId: executeSparql
+      requestBody:
+        required: true
+        content:
           application/json:
             schema:
               type: object
+              required: [query]
               properties:
                 query:
                   type: string
@@ -546,7 +637,7 @@ paths:
         '200':
           description: Query results
           content:
-            application/sparql-results+json:
+            application/json:
               schema:
                 $ref: '#/components/schemas/SparqlResult'
         '400':
@@ -686,6 +777,10 @@ paths:
 
 components:
   securitySchemes:
+    indexToken:
+      type: apiKey
+      in: header
+      name: x-aingle-index-token
     bearerAuth:
       type: http
       scheme: bearer
@@ -866,28 +961,33 @@ components:
 
     SparqlResult:
       type: object
+      required: [result_type, execution_time_ms]
       properties:
-        head:
-          type: object
-          properties:
-            vars:
-              type: array
-              items:
-                type: string
-        results:
-          type: object
-          properties:
-            bindings:
-              type: array
-              items:
-                type: object
-                additionalProperties:
-                  type: object
-                  properties:
-                    type:
-                      type: string
-                    value:
-                      type: string
+        result_type:
+          type: string
+          enum: [bindings, boolean, graph]
+        variables:
+          type: array
+          description: SELECT projection in order, even when there are no solutions.
+          items:
+            type: string
+        bindings:
+          type: array
+          description: |
+            SELECT rows omit unbound variables. Graph rows have subject,
+            predicate and object keys. Values are strings, including numbers.
+          items:
+            type: object
+            additionalProperties:
+              type: string
+        boolean:
+          type: boolean
+        triple_count:
+          type: integer
+          minimum: 0
+        execution_time_ms:
+          type: integer
+          minimum: 0
 
     GraphStats:
       type: object

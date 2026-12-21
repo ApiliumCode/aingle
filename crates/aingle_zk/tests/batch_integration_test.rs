@@ -9,7 +9,7 @@ use aingle_zk::{
     proof::SchnorrProof,
 };
 use curve25519_dalek::{constants::RISTRETTO_BASEPOINT_POINT, scalar::Scalar};
-use rand::rngs::OsRng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
 #[test]
 fn test_batch_verification_correctness() {
@@ -17,7 +17,7 @@ fn test_batch_verification_correctness() {
     let mut proofs = Vec::new();
 
     for i in 0..20 {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = format!("message {}", i).into_bytes();
         let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -44,7 +44,7 @@ fn test_batch_detects_invalid_proofs() {
 
     // Add 3 valid proofs
     for i in 0..3 {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = format!("valid {}", i).into_bytes();
         let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -52,15 +52,15 @@ fn test_batch_detects_invalid_proofs() {
     }
 
     // Add 1 invalid proof
-    let secret = Scalar::random(&mut OsRng);
+    let secret = Scalar::random(&mut UnwrapErr(SysRng));
     let public = RISTRETTO_BASEPOINT_POINT * secret;
-    let wrong_public = RISTRETTO_BASEPOINT_POINT * Scalar::random(&mut OsRng);
+    let wrong_public = RISTRETTO_BASEPOINT_POINT * Scalar::random(&mut UnwrapErr(SysRng));
     let message = b"invalid";
     let proof = SchnorrProof::prove_knowledge(&secret, &public, message);
     verifier.add_schnorr(proof, wrong_public, message);
 
     // Add 1 more valid proof
-    let secret = Scalar::random(&mut OsRng);
+    let secret = Scalar::random(&mut UnwrapErr(SysRng));
     let public = RISTRETTO_BASEPOINT_POINT * secret;
     let message = b"valid 3";
     let proof = SchnorrProof::prove_knowledge(&secret, &public, message);
@@ -88,7 +88,7 @@ fn test_large_batch_schnorr() {
 
     // Generate 500 proofs
     for i in 0..500 {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = format!("tx {}", i).into_bytes();
         let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -143,7 +143,7 @@ fn test_batch_clear() {
 
     // Add some proofs
     for i in 0..10 {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = format!("msg {}", i).into_bytes();
         let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -168,7 +168,7 @@ fn test_mixed_proof_types() {
 
     // Add Schnorr proofs
     for i in 0..10 {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = format!("schnorr {}", i).into_bytes();
         let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -204,7 +204,7 @@ fn test_batch_result_timing() {
 
     // Add a few proofs
     for i in 0..5 {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = format!("msg {}", i).into_bytes();
         let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -221,7 +221,7 @@ fn test_batch_result_timing() {
 #[test]
 fn test_single_proof_optimization() {
     // Test that single proof uses optimized path
-    let secret = Scalar::random(&mut OsRng);
+    let secret = Scalar::random(&mut UnwrapErr(SysRng));
     let public = RISTRETTO_BASEPOINT_POINT * secret;
     let message = b"single message";
 
@@ -243,9 +243,9 @@ fn test_batch_with_all_invalid_schnorr() {
 
     // Generate 5 invalid proofs (all with wrong public keys)
     for i in 0..5 {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
-        let wrong_public = RISTRETTO_BASEPOINT_POINT * Scalar::random(&mut OsRng);
+        let wrong_public = RISTRETTO_BASEPOINT_POINT * Scalar::random(&mut UnwrapErr(SysRng));
         let message = format!("msg {}", i).into_bytes();
         let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
         proofs.push((proof, wrong_public, message));
@@ -260,7 +260,7 @@ fn test_batch_with_all_invalid_schnorr() {
 #[test]
 fn test_batch_with_challenge_mismatch() {
     // Create a proof with a tampered challenge
-    let secret = Scalar::random(&mut OsRng);
+    let secret = Scalar::random(&mut UnwrapErr(SysRng));
     let public = RISTRETTO_BASEPOINT_POINT * secret;
     let message = b"test message";
 

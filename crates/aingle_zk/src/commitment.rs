@@ -11,7 +11,7 @@ use curve25519_dalek::{
     ristretto::{CompressedRistretto, RistrettoPoint},
     scalar::Scalar,
 };
-use rand::rngs::OsRng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
 
@@ -54,7 +54,7 @@ pub struct PedersenCommitment {
 
 impl PedersenCommitment {
     /// Second generator H (derived from hashing G)
-    fn generator_h() -> RistrettoPoint {
+    pub(crate) fn generator_h() -> RistrettoPoint {
         let mut hasher = Sha512::new();
         hasher.update(RISTRETTO_BASEPOINT_POINT.compress().as_bytes());
         hasher.update(b"aingle_zk_pedersen_h");
@@ -65,7 +65,7 @@ impl PedersenCommitment {
     ///
     /// Returns the commitment and opening (blinding factor)
     pub fn commit(value: u64) -> (Self, CommitmentOpening) {
-        let mut rng = OsRng;
+        let mut rng = UnwrapErr(SysRng);
         let blinding = Scalar::random(&mut rng);
         let value_scalar = Scalar::from(value);
 
@@ -174,9 +174,9 @@ pub struct HashCommitment {
 impl HashCommitment {
     /// Create a commitment to arbitrary data
     pub fn commit(data: &[u8]) -> Self {
-        let mut rng = OsRng;
+        let mut rng = UnwrapErr(SysRng);
         let mut salt = [0u8; 32];
-        rand::RngCore::fill_bytes(&mut rng, &mut salt);
+        rand::Rng::fill_bytes(&mut rng, &mut salt);
 
         let mut hasher = Sha256::new();
         hasher.update(salt);

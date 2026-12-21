@@ -45,9 +45,11 @@ pub struct ClusterConfig {
     pub secret: Option<String>,
     /// Whether to use TLS for inter-node communication.
     pub tls: bool,
-    /// Path to TLS certificate PEM file (optional; auto-generated if absent).
+    /// PEM trust bundle for the private cluster.
+    pub tls_ca: Option<String>,
+    /// Leaf-first PEM certificate chain for client and server authentication.
     pub tls_cert: Option<String>,
-    /// Path to TLS private key PEM file (optional; auto-generated if absent).
+    /// Matching PEM private key.
     pub tls_key: Option<String>,
 }
 
@@ -62,6 +64,7 @@ impl ClusterConfig {
             wal_dir: None,
             secret: None,
             tls: false,
+            tls_ca: None,
             tls_cert: None,
             tls_key: None,
         };
@@ -97,15 +100,17 @@ impl ClusterConfig {
                     }
                 }
                 "--cluster-tls" => cfg.tls = true,
-                "--cluster-tls-cert" => {
-                    if i + 1 < args.len() {
-                        cfg.tls_cert = Some(args[i + 1].clone());
+                flag @ ("--cluster-tls-ca" | "--cluster-tls-cert" | "--cluster-tls-key") => {
+                    let path = args.get(i + 1).filter(|v| !v.starts_with("--"));
+                    if path.is_some() {
                         i += 1;
                     }
-                }
-                "--cluster-tls-key" if i + 1 < args.len() => {
-                    cfg.tls_key = Some(args[i + 1].clone());
-                    i += 1;
+                    let field = match flag {
+                        "--cluster-tls-ca" => &mut cfg.tls_ca,
+                        "--cluster-tls-cert" => &mut cfg.tls_cert,
+                        _ => &mut cfg.tls_key,
+                    };
+                    *field = Some(path.cloned().unwrap_or_default());
                 }
                 _ => {}
             }
@@ -116,6 +121,26 @@ impl ClusterConfig {
 
     /// Validate the cluster configuration. Returns an error message on failure.
     pub fn validate(&self) -> Result<(), String> {
+        let files = [&self.tls_ca, &self.tls_cert, &self.tls_key];
+        if !self.enabled && (self.tls || files.iter().any(|f| f.is_some())) {
+            return Err("cluster TLS settings require --cluster".into());
+        }
+        if self.tls
+            && !files
+                .iter()
+                .all(|f| f.as_deref().is_some_and(|path| !path.is_empty()))
+        {
+            return Err(
+                "--cluster-tls requires --cluster-tls-ca, --cluster-tls-cert and --cluster-tls-key"
+                    .into(),
+            );
+        }
+        if !self.tls && files.iter().any(|f| f.is_some()) {
+            return Err("cluster TLS files require --cluster-tls".into());
+        }
+        for peer in &self.peers {
+            peer_addr(peer, self.tls)?;
+        }
         if self.node_id == 0 {
             return Err("--cluster-node-id must be > 0".into());
         }
@@ -126,6 +151,19 @@ impl ClusterConfig {
         }
         Ok(())
     }
+}
+
+/// Raft addresses are socket addresses, never URLs with credentials or paths.
+/// Plaintext is reserved for local development.
+pub(crate) fn peer_addr(value: &str, tls: bool) -> Result<std::net::SocketAddr, String> {
+    let addr: std::net::SocketAddr = value.parse().map_err(|_| "expected a Raft peer IP:port")?;
+    if addr.port() == 0 || addr.ip().is_unspecified() {
+        return Err("Raft peers must advertise a concrete IP and port".into());
+    }
+    if !tls && !addr.ip().is_loopback() {
+        return Err("Raft outside loopback requires --cluster-tls".into());
+    }
+    Ok(addr)
 }
 
 /// HTTP-based Raft RPC sender with exponential backoff.
@@ -141,29 +179,87 @@ pub struct HttpRaftRpcSender {
 
 #[cfg(feature = "cluster")]
 impl HttpRaftRpcSender {
-    /// Create a new sender.
-    ///
-    /// When `use_tls` is true, URLs will use `https://` and the reqwest
-    /// client will accept self-signed certificates (TOFU model, matching
-    /// the P2P transport).
-    pub fn new(cluster_secret: Option<String>, use_tls: bool) -> Self {
-        let client = if use_tls {
-            reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(10))
-                .danger_accept_invalid_certs(true) // TOFU — same as P2P layer
-                .build()
-                .expect("Failed to create HTTPS client for Raft RPC")
+    /// Build both sides of the transport before starting Raft or touching its WAL.
+    pub fn from_config(
+        config: &ClusterConfig,
+    ) -> Result<(Self, Option<rustls::ServerConfig>), Error> {
+        config.validate().map_err(Error::Internal)?;
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .https_only(config.tls)
+            .timeout(std::time::Duration::from_secs(10));
+        let listener = if config.tls {
+            let read = |file: &Option<String>, label: &str| {
+                let path = file
+                    .as_deref()
+                    .ok_or_else(|| Error::Internal(format!("Missing {label}")))?;
+                std::fs::read(path).map_err(|e| Error::Internal(format!("Read {label}: {e}")))
+            };
+            let (inbound, outbound) = aingle_quic::Credentials::from_pem(
+                &read(&config.tls_ca, "cluster CA")?,
+                &read(&config.tls_cert, "cluster certificate")?,
+                &read(&config.tls_key, "cluster key")?,
+            )
+            .and_then(|identity| identity.raft_http_configs())
+            .map_err(|e| Error::Internal(format!("Cluster TLS: {e}")))?;
+            builder = builder.use_preconfigured_tls(outbound);
+            Some(inbound)
         } else {
-            reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(10))
-                .build()
-                .expect("Failed to create HTTP client for Raft RPC")
+            None
         };
-        Self {
-            client,
-            cluster_secret,
-            use_tls,
+        let client = builder
+            .build()
+            .map_err(|e| Error::Internal(format!("Build Raft HTTP client: {e}")))?;
+        Ok((
+            Self {
+                client,
+                cluster_secret: config.secret.clone(),
+                use_tls: config.tls,
+            },
+            listener,
+        ))
+    }
+
+    fn post(&self, url: &str) -> reqwest::RequestBuilder {
+        let request = self.client.post(url);
+        if let Some(secret) = &self.cluster_secret {
+            request.header("x-cluster-secret", secret)
+        } else {
+            request
         }
+    }
+
+    /// Follow at most one authenticated leader hint. Rebuild the destination
+    /// from a checked socket address and never forward a secret to an arbitrary URL.
+    async fn join(
+        &self,
+        peer: &str,
+        body: &serde_json::Value,
+    ) -> Result<reqwest::Response, String> {
+        const PATH: &str = "/api/v1/cluster/join";
+        let scheme = self.scheme();
+        let addr = peer_addr(peer, self.use_tls)?;
+        let send = |addr: std::net::SocketAddr| {
+            self.post(&format!("{scheme}://{addr}{PATH}"))
+                .timeout(std::time::Duration::from_secs(5))
+                .json(body)
+                .send()
+        };
+        let response = send(addr).await.map_err(|e| e.to_string())?;
+        if self.use_tls && response.status() == reqwest::StatusCode::TEMPORARY_REDIRECT {
+            let leader = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("https://"))
+                .and_then(|v| v.strip_suffix(PATH))
+                .ok_or("invalid Raft leader redirect")?;
+            return send(peer_addr(leader, true)?)
+                .await
+                .map_err(|e| e.to_string());
+        }
+        Ok(response)
     }
 
     fn scheme(&self) -> &str {
@@ -209,6 +305,7 @@ impl aingle_raft::network::RaftRpcSender for HttpRaftRpcSender {
                 }
             };
 
+            peer_addr(&addr.to_string(), self.use_tls)?;
             let url = format!("{}://{}/internal/raft/{}", self.scheme(), addr, path);
 
             // Exponential backoff: 3 attempts with delays 0ms, 100ms, 400ms
@@ -220,19 +317,14 @@ impl aingle_raft::network::RaftRpcSender for HttpRaftRpcSender {
                     tokio::time::sleep(std::time::Duration::from_millis(*delay_ms)).await;
                 }
 
-                let mut req = self
-                    .client
+                let req = self
                     .post(&url)
                     .header("content-type", "application/octet-stream")
                     .body(payload.clone());
 
-                if let Some(ref secret) = self.cluster_secret {
-                    req = req.header("x-cluster-secret", secret.as_str());
-                }
-
                 match req.send().await {
                     Ok(resp) => {
-                        if resp.status().is_client_error() {
+                        if resp.status().is_client_error() || resp.status().is_redirection() {
                             let status = resp.status();
                             let body = resp.text().await.unwrap_or_default();
                             return Err(format!("Raft RPC {url} returned {status}: {body}"));
@@ -300,57 +392,6 @@ impl aingle_raft::network::RaftRpcSender for HttpRaftRpcSender {
             Err(last_err)
         })
     }
-}
-
-/// Build a `rustls::ServerConfig` for the Raft RPC listener.
-///
-/// If `cert_path` and `key_path` are provided, loads PEM files from disk.
-/// Otherwise, generates a self-signed certificate using `rcgen` (TOFU model).
-pub fn build_tls_server_config(
-    cert_path: Option<&str>,
-    key_path: Option<&str>,
-) -> Result<rustls::ServerConfig, Error> {
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-
-    let (cert_der, key_der): (CertificateDer<'static>, PrivateKeyDer<'static>) =
-        match (cert_path, key_path) {
-            (Some(cp), Some(kp)) => {
-                let cert_pem = std::fs::read(cp)
-                    .map_err(|e| Error::Internal(format!("Read TLS cert {cp}: {e}")))?;
-                let key_pem = std::fs::read(kp)
-                    .map_err(|e| Error::Internal(format!("Read TLS key {kp}: {e}")))?;
-
-                let cert = rustls_pemfile::certs(&mut &cert_pem[..])
-                    .next()
-                    .ok_or_else(|| Error::Internal("No certificate found in PEM file".into()))?
-                    .map_err(|e| Error::Internal(format!("Parse TLS cert: {e}")))?;
-
-                let key = rustls_pemfile::private_key(&mut &key_pem[..])
-                    .map_err(|e| Error::Internal(format!("Parse TLS key: {e}")))?
-                    .ok_or_else(|| Error::Internal("No private key found in PEM file".into()))?;
-
-                (cert, key)
-            }
-            _ => {
-                // Auto-generate self-signed cert (TOFU model, matching P2P transport)
-                let generated = rcgen::generate_simple_self_signed(vec![
-                    "localhost".to_string(),
-                    "127.0.0.1".to_string(),
-                ])
-                .map_err(|e| Error::Internal(format!("Generate self-signed cert: {e}")))?;
-
-                let key = PrivatePkcs8KeyDer::from(generated.key_pair.serialize_der());
-                let cert = CertificateDer::from(generated.cert);
-                (cert, key.into())
-            }
-        };
-
-    let config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert_der], key_der)
-        .map_err(|e| Error::Internal(format!("TLS server config: {e}")))?;
-
-    Ok(config)
 }
 
 /// Ensure the Semantic DAG is enabled and ready for *signed* writes.
@@ -478,7 +519,7 @@ pub async fn ensure_dag_ready(state: &mut crate::state::AppState, db_path: Optio
     }
     state.dag_signing_key = key.map(std::sync::Arc::new);
 
-    tracing::info!("Semantic DAG v0.6.0 enabled");
+    tracing::info!("Semantic DAG enabled");
 }
 
 /// Initialize the Raft cluster on a `CortexServer`.
@@ -494,7 +535,20 @@ pub async fn init_cluster(
     bind_addr: &str,
     p2p_addr: &str,
 ) -> Result<(), Error> {
-    config.validate().map_err(Error::Internal)?;
+    peer_addr(bind_addr, config.tls).map_err(Error::Internal)?;
+    if !config.tls
+        && !server
+            .config()
+            .host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    {
+        return Err(Error::Internal(
+            "Raft outside loopback requires --cluster-tls".into(),
+        ));
+    }
+    let (sender, tls_config) = HttpRaftRpcSender::from_config(config)?;
+    let rpc_sender = std::sync::Arc::new(sender);
 
     let wal_dir = config.wal_dir.as_deref().unwrap_or("wal");
     let wal_path = std::path::Path::new(wal_dir);
@@ -518,8 +572,7 @@ pub async fn init_cluster(
 
     let node_id = config.node_id;
 
-    let rpc_sender = std::sync::Arc::new(HttpRaftRpcSender::new(config.secret.clone(), config.tls));
-    let network = aingle_raft::network::CortexNetworkFactory::new(rpc_sender);
+    let network = aingle_raft::network::CortexNetworkFactory::new(rpc_sender.clone());
 
     let raft_config = openraft::Config {
         heartbeat_interval: 500,
@@ -566,16 +619,8 @@ pub async fn init_cluster(
         let peers = config.peers.clone();
         let join_rest_addr = bind_addr.to_string();
         let join_p2p_addr = p2p_addr.to_string();
-        let join_secret = config.secret.clone();
-        let use_tls = config.tls;
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-
-            let join_client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(5))
-                .danger_accept_invalid_certs(use_tls) // TOFU for TLS
-                .build()
-                .unwrap();
 
             let join_body = serde_json::json!({
                 "node_id": node_id,
@@ -583,7 +628,6 @@ pub async fn init_cluster(
                 "p2p_addr": join_p2p_addr,
             });
 
-            let scheme = if use_tls { "https" } else { "http" };
             let mut attempt = 0u32;
             let max_attempts = 10;
             loop {
@@ -591,16 +635,8 @@ pub async fn init_cluster(
                 let mut joined = false;
 
                 for peer in &peers {
-                    let url = format!("{scheme}://{peer}/api/v1/cluster/join");
-                    tracing::info!(url = %url, attempt, "Attempting to join cluster");
-
-                    let mut req_builder = join_client.post(&url).json(&join_body);
-
-                    if let Some(ref secret) = join_secret {
-                        req_builder = req_builder.header("x-cluster-secret", secret.as_str());
-                    }
-
-                    match req_builder.send().await {
+                    tracing::info!(%peer, attempt, "Attempting to join cluster");
+                    match rpc_sender.join(peer, &join_body).await {
                         Ok(resp) => {
                             let status = resp.status();
                             let text = resp.text().await.unwrap_or_default();
@@ -647,14 +683,7 @@ pub async fn init_cluster(
         });
     }
 
-    // Set up TLS server config if cluster TLS is enabled
-    if config.tls {
-        let tls_config =
-            build_tls_server_config(config.tls_cert.as_deref(), config.tls_key.as_deref())?;
-        server.state_mut().tls_server_config = Some(std::sync::Arc::new(tls_config));
-        tracing::info!("Cluster TLS enabled for inter-node communication");
-    }
-
+    server.state_mut().tls_server_config = tls_config.map(std::sync::Arc::new);
     server.state_mut().raft = Some(raft);
     server.state_mut().cluster_node_id = Some(node_id);
     tracing::info!(node_id, "Raft consensus initialized");

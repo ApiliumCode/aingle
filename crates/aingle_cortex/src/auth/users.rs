@@ -4,7 +4,7 @@
 //! User management and credential validation
 
 use argon2::{
-    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
 use std::collections::HashMap;
@@ -83,7 +83,12 @@ impl UserStore {
 
     /// Hash password using argon2
     fn hash_password(&self, password: &str) -> Result<String, String> {
-        let salt = SaltString::generate(&mut OsRng);
+        use rand::TryRngCore;
+        let mut bytes = [0u8; 16];
+        rand::rngs::OsRng
+            .try_fill_bytes(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        let salt = SaltString::encode_b64(&bytes).map_err(|e| e.to_string())?;
         let argon2 = Argon2::default();
         let password_hash = argon2
             .hash_password(password.as_bytes(), &salt)

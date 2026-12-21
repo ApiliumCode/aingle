@@ -212,11 +212,35 @@ action in the ledger.
 
 ---
 
+## Signed RDF projections
+
+Córtex can register an immutable PSO/POS index as one signed action in the
+semantic DAG. Its SELECT endpoint streams TSV and identifies the registration
+on every response. The [DBLP guide](crates/aingle_cortex/examples/dblp/README.md)
+covers the 105-query run, HTTP connection reuse and offline proof verification.
+
+## QUIC in 0.10.0
+
+For Córtex `--p2p` and Minimal with the `quic` feature, provision a separate
+identity for each node. Set `AINGLE_QUIC_CA` to a PEM trust bundle for the
+private network, `AINGLE_QUIC_CERT` to a leaf-first PEM certificate chain
+and `AINGLE_QUIC_KEY` to the matching unencrypted PEM key. Restrict key file
+permissions to the service account. Certificates must allow TLS client and
+server authentication. Include the IP used by dialing peers as an IP SAN.
+Use a dedicated CA for each trust domain. A trusted peer can supply its own
+application node ID. The seed remains a network selector.
+
+Roll out certificates to every peer before upgrading. Restart nodes after
+rotating credentials. Both transports reject missing credentials, anonymous
+clients and untrusted issuers. Córtex and Minimal use separate application
+protocols. Standalone REST and the Raft HTTP transport are independent of
+these QUIC settings.
+
 ## Clustering
 
 AIngle supports multi-node clustering via Raft consensus for high availability and horizontal scalability. Writes are replicated to all nodes; reads can be served from any node with optional quorum consistency.
 
-### Quick Start (3-node cluster)
+### Local development (three loopback nodes)
 
 ```bash
 # Node 1 — bootstrap leader
@@ -224,7 +248,7 @@ aingle-cortex --port 8081 \
   --cluster --cluster-node-id 1 \
   --cluster-secret "your-secret-at-least-16-chars" \
   --cluster-wal-dir ./data/node1/wal \
-  --db-path ./data/node1/graph.sled
+  --db ./data/node1/graph.sled
 
 # Node 2 — joins via node 1
 aingle-cortex --port 8082 \
@@ -232,7 +256,7 @@ aingle-cortex --port 8082 \
   --cluster-peers 127.0.0.1:8081 \
   --cluster-secret "your-secret-at-least-16-chars" \
   --cluster-wal-dir ./data/node2/wal \
-  --db-path ./data/node2/graph.sled
+  --db ./data/node2/graph.sled
 
 # Node 3 — joins via node 1
 aingle-cortex --port 8083 \
@@ -240,22 +264,43 @@ aingle-cortex --port 8083 \
   --cluster-peers 127.0.0.1:8081 \
   --cluster-secret "your-secret-at-least-16-chars" \
   --cluster-wal-dir ./data/node3/wal \
-  --db-path ./data/node3/graph.sled
+  --db ./data/node3/graph.sled
 ```
 
-### With TLS encryption
+### Raft over HTTPS
+
+Raft requires TLS outside loopback. Provision each node with its own
+unencrypted PEM key, leaf-first certificate chain and the private cluster CA
+bundle. Allow both client and server authentication in the leaf certificate.
+Include the advertised IP in its subject alternative names. Use a dedicated
+CA because any valid client identity under it can act as a peer. If a
+cluster secret is configured, peers must also present that secret.
 
 ```bash
-# Auto-generated self-signed certs (development)
-aingle-cortex --port 8081 --cluster --cluster-node-id 1 \
-  --cluster-secret "your-secret" --cluster-tls
+# Bootstrap on the first host.
+aingle-cortex --host 10.0.0.1 --port 8081 --cluster --cluster-node-id 1 \
+  --cluster-tls --cluster-tls-ca /etc/aingle/cluster-ca.pem \
+  --cluster-tls-cert /etc/aingle/node1-chain.pem \
+  --cluster-tls-key /etc/aingle/node1.key \
+  --cluster-wal-dir ./data/wal --db ./data/graph.sled
 
-# Custom certificates (production)
-aingle-cortex --port 8081 --cluster --cluster-node-id 1 \
-  --cluster-secret "your-secret" --cluster-tls \
-  --cluster-tls-cert /path/to/cert.pem \
-  --cluster-tls-key /path/to/key.pem
+# Join from the second host with its own identity.
+aingle-cortex --host 10.0.0.2 --port 8081 --cluster --cluster-node-id 2 \
+  --cluster-peers 10.0.0.1:8081 --cluster-tls \
+  --cluster-tls-ca /etc/aingle/cluster-ca.pem \
+  --cluster-tls-cert /etc/aingle/node2-chain.pem \
+  --cluster-tls-key /etc/aingle/node2.key \
+  --cluster-wal-dir ./data/wal --db ./data/graph.sled
 ```
+
+All nodes must use the same transport mode. Use concrete IP addresses in
+`--host` and `--cluster-peers`. Restrict access to private keys and restart
+after rotation. The REST listener also switches to HTTPS. Ordinary REST
+clients need to trust the server CA. Raft RPCs, joins and departures also
+require a verified client certificate. The join client accepts a single
+HTTPS leader redirect to the join endpoint and verifies the new peer.
+Provision every member before upgrading a cluster that used generated
+certificates. QUIC identities are configured separately.
 
 ### Cluster endpoints
 
@@ -273,7 +318,7 @@ aingle-cortex --port 8081 --cluster --cluster-node-id 1 \
 - **Raft consensus** — automatic leader election, log replication, and membership changes
 - **Streaming snapshots** — 512KB chunked transfer with per-chunk ACK for large datasets
 - **Write-Ahead Log** — crash-safe durability with segment rotation and integrity verification
-- **TLS encryption** — optional TLS for inter-node communication (self-signed or custom certs)
+- **Mutual TLS** — authenticated Raft RPCs and membership changes outside loopback
 - **Constant-time auth** — cluster secret verified with timing-safe comparison
 - **Quorum reads** — optional strong consistency for read operations
 

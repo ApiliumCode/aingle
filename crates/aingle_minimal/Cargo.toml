@@ -1,6 +1,6 @@
 [package]
 name = "aingle_minimal"
-version = "0.7.2"
+version = "0.10.0"
 description = "Ultra-light AIngle node for IoT devices (<1MB RAM)"
 license = "Apache-2.0 OR LicenseRef-Commercial"
 repository = "https://github.com/ApiliumCode/aingle"
@@ -33,7 +33,7 @@ wifi_direct = []
 # Enable WebRTC transport (for browser support)
 webrtc = ["dep:webrtc", "dep:bytes", "dep:async-tungstenite", "dep:futures-util"]
 # Enable QUIC transport (reliable, encrypted UDP)
-quic = ["dep:quinn", "dep:rustls", "dep:rcgen"]
+quic = ["dep:aingle_quic", "dep:quinn"]
 # Minimal crypto (ed25519 only)
 minimal_crypto = []
 # Embedded HAL support for real hardware sensors
@@ -63,7 +63,7 @@ serde_json = "1.0"
 # Crypto - minimal set
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 rand = { version = "0.9", default-features = false, features = ["std", "thread_rng"] }
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 hex = "0.4"
 
 # Networking - CoAP for IoT (lightweight UDP-based protocol)
@@ -74,7 +74,7 @@ async-io = "2.3"
 
 # Database backends (choose via features)
 # SQLite - lightweight, good for IoT edge devices
-rusqlite = { version = "0.32", default-features = false, features = ["bundled"], optional = true }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache", "fallible_uint"], optional = true }
 # RocksDB - high-performance LSM tree, production-ready
 rocksdb = { version = "0.24", optional = true }
 
@@ -83,16 +83,15 @@ mdns-sd = { version = "0.18", optional = true }
 if-addrs = { version = "0.13", optional = true }
 
 # WebRTC for browser support
-webrtc = { version = "0.17", optional = true }
+webrtc = { version = "0.21.4", default-features = false, features = ["runtime-smol", "crypto-ring"], optional = true }
 bytes = { version = "1.11", optional = true }
 # WebSocket signaling server for WebRTC
 async-tungstenite = { version = "0.27", features = ["async-std-runtime"], optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["sink"], optional = true }
 
 # QUIC transport (reliable encrypted UDP)
-quinn = { version = "0.11", optional = true }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
-rcgen = { version = "0.13", optional = true }
+aingle_quic = { version = "0.10", path = "../aingle_quic", optional = true }
+quinn = { version = "0.11", default-features = false, features = ["runtime-smol", "rustls-ring", "bloom"], optional = true }
 
 # Bluetooth LE for IoT mesh
 btleplug = { version = "0.11", optional = true }
@@ -123,7 +122,7 @@ embedded-hal = { version = "1.0", optional = true }
 embedded-hal-async = { version = "1.0", optional = true }
 
 # AI Memory (Ineru)
-ineru = { version = "0.7", path = "../ineru", optional = true }
+ineru = { version = "0.7.7", path = "../ineru", optional = true }
 
 # Kaneru (AI Agent Framework)
 kaneru = { version = "0.7", path = "../kaneru", optional = true }
@@ -132,6 +131,7 @@ kaneru = { version = "0.7", path = "../kaneru", optional = true }
 tiny_http = { version = "0.12", optional = true }
 
 [dev-dependencies]
+rcgen = "0.13"
 # Testing
 criterion = "0.5"
 

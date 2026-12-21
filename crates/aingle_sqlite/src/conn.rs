@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
 use crate::prelude::*;
-use chashmap::CHashMap;
 use once_cell::sync::Lazy;
+use parking_lot::Mutex;
 use rusqlite::*;
 use scheduled_thread_pool::ScheduledThreadPool;
+use std::collections::HashMap;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -16,7 +17,7 @@ mod singleton_conn;
 
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(crate) static DATABASE_HANDLES: Lazy<CHashMap<PathBuf, DbWrite>> = Lazy::new(|| {
+pub(crate) static DATABASE_HANDLES: Lazy<Mutex<HashMap<PathBuf, DbWrite>>> = Lazy::new(|| {
     // This is just a convenient place that we know gets initialized
     // both in the final binary aingle && in all relevant tests
     //
@@ -38,7 +39,7 @@ pub(crate) static DATABASE_HANDLES: Lazy<CHashMap<PathBuf, DbWrite>> = Lazy::new
         // std::process::abort();
     }));
 
-    CHashMap::new()
+    Mutex::new(HashMap::new())
 });
 
 static R2D2_THREADPOOL: Lazy<Arc<ScheduledThreadPool>> = Lazy::new(|| {

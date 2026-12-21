@@ -20,13 +20,13 @@
 //! use aingle_zk::batch::BatchVerifier;
 //! use aingle_zk::proof::SchnorrProof;
 //! use curve25519_dalek::{constants::RISTRETTO_BASEPOINT_POINT, scalar::Scalar};
-//! use rand::rngs::OsRng;
+//! use rand::{rand_core::UnwrapErr, rngs::SysRng};
 //!
 //! let mut verifier = BatchVerifier::new();
 //!
 //! // Add multiple Schnorr proofs
 //! for _ in 0..100 {
-//!     let secret = Scalar::random(&mut OsRng);
+//!     let secret = Scalar::random(&mut UnwrapErr(SysRng));
 //!     let public = RISTRETTO_BASEPOINT_POINT * secret;
 //!     let message = b"test message";
 //!     let proof = SchnorrProof::prove_knowledge(&secret, &public, message);
@@ -47,7 +47,7 @@ use curve25519_dalek::{
     scalar::Scalar,
     traits::MultiscalarMul,
 };
-use rand::{rngs::OsRng, Rng};
+use rand::{rand_core::UnwrapErr, rngs::SysRng, RngExt};
 use rayon::prelude::*;
 #[cfg(test)]
 use sha2::Sha512;
@@ -224,7 +224,7 @@ impl BatchVerifier {
 
         // Generate random coefficients z_i for linear combination
         // These must be cryptographically secure random values
-        let mut rng = OsRng;
+        let mut rng = UnwrapErr(SysRng);
         let random_coefficients: Vec<Scalar> = (0..parsed_proofs.len())
             .map(|_| {
                 let mut bytes = [0u8; 64];
@@ -420,7 +420,7 @@ mod tests {
 
     #[test]
     fn test_single_schnorr_proof() {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = b"test message";
 
@@ -441,7 +441,7 @@ mod tests {
 
         // Generate 100 valid Schnorr proofs
         for i in 0..100 {
-            let secret = Scalar::random(&mut OsRng);
+            let secret = Scalar::random(&mut UnwrapErr(SysRng));
             let public = RISTRETTO_BASEPOINT_POINT * secret;
             let message = format!("message {}", i);
 
@@ -463,7 +463,7 @@ mod tests {
 
         // Add valid proofs
         for i in 0..5 {
-            let secret = Scalar::random(&mut OsRng);
+            let secret = Scalar::random(&mut UnwrapErr(SysRng));
             let public = RISTRETTO_BASEPOINT_POINT * secret;
             let message = format!("message {}", i);
 
@@ -472,9 +472,9 @@ mod tests {
         }
 
         // Add an invalid proof (wrong public key)
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
-        let wrong_public = RISTRETTO_BASEPOINT_POINT * Scalar::random(&mut OsRng);
+        let wrong_public = RISTRETTO_BASEPOINT_POINT * Scalar::random(&mut UnwrapErr(SysRng));
         let message = b"invalid message";
 
         let proof = SchnorrProof::prove_knowledge(&secret, &public, message);
@@ -519,7 +519,7 @@ mod tests {
 
         // Add Schnorr proofs
         for i in 0..10 {
-            let secret = Scalar::random(&mut OsRng);
+            let secret = Scalar::random(&mut UnwrapErr(SysRng));
             let public = RISTRETTO_BASEPOINT_POINT * secret;
             let message = format!("schnorr {}", i);
 
@@ -531,8 +531,8 @@ mod tests {
         let h = generator_h();
         for i in 0..10 {
             let value = 42u64 + i;
-            let r1 = Scalar::random(&mut OsRng);
-            let r2 = Scalar::random(&mut OsRng);
+            let r1 = Scalar::random(&mut UnwrapErr(SysRng));
+            let r2 = Scalar::random(&mut UnwrapErr(SysRng));
 
             let g = RISTRETTO_BASEPOINT_POINT;
             let v = Scalar::from(value);
@@ -572,7 +572,7 @@ mod tests {
         // Test verify_schnorr_batch
         let mut schnorr_proofs = Vec::new();
         for i in 0..10 {
-            let secret = Scalar::random(&mut OsRng);
+            let secret = Scalar::random(&mut UnwrapErr(SysRng));
             let public = RISTRETTO_BASEPOINT_POINT * secret;
             let message = format!("message {}", i).into_bytes();
 
@@ -609,7 +609,7 @@ mod tests {
     fn test_batch_clear() {
         let mut verifier = BatchVerifier::new();
 
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = b"test";
 
@@ -629,7 +629,7 @@ mod tests {
 
         // Add 3 Schnorr proofs (2 valid, 1 invalid)
         for i in 0..2 {
-            let secret = Scalar::random(&mut OsRng);
+            let secret = Scalar::random(&mut UnwrapErr(SysRng));
             let public = RISTRETTO_BASEPOINT_POINT * secret;
             let message = format!("message {}", i);
 
@@ -638,9 +638,9 @@ mod tests {
         }
 
         // Add invalid proof
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
-        let wrong_public = RISTRETTO_BASEPOINT_POINT * Scalar::random(&mut OsRng);
+        let wrong_public = RISTRETTO_BASEPOINT_POINT * Scalar::random(&mut UnwrapErr(SysRng));
         let message = b"invalid";
 
         let proof = SchnorrProof::prove_knowledge(&secret, &public, message);
@@ -663,7 +663,7 @@ mod tests {
 
         // Generate 50 proofs
         for i in 0..50 {
-            let secret = Scalar::random(&mut OsRng);
+            let secret = Scalar::random(&mut UnwrapErr(SysRng));
             let public = RISTRETTO_BASEPOINT_POINT * secret;
             let message = format!("message {}", i);
 
@@ -689,8 +689,8 @@ mod tests {
         // Add 10 equality proofs
         for i in 0..10 {
             let value = 100u64 + i;
-            let r1 = Scalar::random(&mut OsRng);
-            let r2 = Scalar::random(&mut OsRng);
+            let r1 = Scalar::random(&mut UnwrapErr(SysRng));
+            let r2 = Scalar::random(&mut UnwrapErr(SysRng));
 
             let g = RISTRETTO_BASEPOINT_POINT;
             let v = Scalar::from(value);
@@ -715,8 +715,8 @@ mod tests {
 
         for i in 0..10 {
             let value = 100u64 + i;
-            let r1 = Scalar::random(&mut OsRng);
-            let r2 = Scalar::random(&mut OsRng);
+            let r1 = Scalar::random(&mut UnwrapErr(SysRng));
+            let r2 = Scalar::random(&mut UnwrapErr(SysRng));
 
             let g = RISTRETTO_BASEPOINT_POINT;
             let v = Scalar::from(value);

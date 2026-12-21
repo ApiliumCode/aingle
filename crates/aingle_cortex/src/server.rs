@@ -338,7 +338,11 @@ impl CortexServer {
                 inner: tcp_listener,
                 acceptor: tls_acceptor,
             };
-            axum::serve(tls_listener, router.into_make_service()).await?;
+            axum::serve(
+                tls_listener,
+                router.into_make_service_with_connect_info::<ClusterPeer>(),
+            )
+            .await?;
             return Ok(());
         }
 
@@ -383,9 +387,12 @@ impl CortexServer {
                 inner: tcp_listener,
                 acceptor: tls_acceptor,
             };
-            axum::serve(tls_listener, router.into_make_service())
-                .with_graceful_shutdown(shutdown_signal)
-                .await?;
+            axum::serve(
+                tls_listener,
+                router.into_make_service_with_connect_info::<ClusterPeer>(),
+            )
+            .with_graceful_shutdown(shutdown_signal)
+            .await?;
 
             info!("Córtex API server stopped");
             return Ok(());
@@ -427,6 +434,30 @@ fn resolve_db_path(db_path: &Option<String>) -> String {
 // ---------------------------------------------------------------------------
 // TLS Listener for cluster mode
 // ---------------------------------------------------------------------------
+
+/// Set only by the TLS listener after rustls has verified the presented chain.
+/// Ordinary REST clients can connect without a cluster certificate.
+#[cfg(feature = "cluster")]
+#[derive(Clone, Copy)]
+pub(crate) struct ClusterPeer {
+    pub(crate) verified: bool,
+}
+
+#[cfg(feature = "cluster")]
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, TlsListener>>
+    for ClusterPeer
+{
+    fn connect_info(stream: axum::serve::IncomingStream<'_, TlsListener>) -> Self {
+        Self {
+            verified: stream
+                .io()
+                .get_ref()
+                .1
+                .peer_certificates()
+                .is_some_and(|certs| !certs.is_empty()),
+        }
+    }
+}
 
 /// A TLS-wrapping listener that implements `axum::serve::Listener`.
 ///

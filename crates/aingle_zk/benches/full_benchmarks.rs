@@ -21,7 +21,7 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use curve25519_dalek::{
     constants::RISTRETTO_BASEPOINT_POINT, ristretto::RistrettoPoint, scalar::Scalar,
 };
-use rand::rngs::OsRng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
 #[cfg(feature = "bulletproofs")]
 use aingle_zk::RangeProofGenerator;
@@ -73,7 +73,7 @@ fn benchmark_commitments(c: &mut Criterion) {
 fn benchmark_schnorr_proofs(c: &mut Criterion) {
     let mut group = c.benchmark_group("schnorr");
 
-    let secret = Scalar::random(&mut OsRng);
+    let secret = Scalar::random(&mut UnwrapErr(SysRng));
     let public = RISTRETTO_BASEPOINT_POINT * secret;
     let message = b"test message";
 
@@ -108,8 +108,8 @@ fn benchmark_equality_proofs(c: &mut Criterion) {
     let mut group = c.benchmark_group("equality");
 
     let value = 42u64;
-    let r1 = Scalar::random(&mut OsRng);
-    let r2 = Scalar::random(&mut OsRng);
+    let r1 = Scalar::random(&mut UnwrapErr(SysRng));
+    let r2 = Scalar::random(&mut UnwrapErr(SysRng));
 
     let g = RISTRETTO_BASEPOINT_POINT;
     let h = generator_h();
@@ -254,7 +254,7 @@ fn benchmark_batch_verification(c: &mut Criterion) {
         // Generate Schnorr proofs
         let proofs: Vec<_> = (0..*size)
             .map(|i| {
-                let secret = Scalar::random(&mut OsRng);
+                let secret = Scalar::random(&mut UnwrapErr(SysRng));
                 let public = RISTRETTO_BASEPOINT_POINT * secret;
                 let message = format!("message {}", i).into_bytes();
                 let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -306,7 +306,7 @@ fn benchmark_mixed_batch(c: &mut Criterion) {
 
         // Add Schnorr proofs
         for i in 0..schnorr_count {
-            let secret = Scalar::random(&mut OsRng);
+            let secret = Scalar::random(&mut UnwrapErr(SysRng));
             let public = RISTRETTO_BASEPOINT_POINT * secret;
             let message = format!("schnorr {}", i).into_bytes();
             let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -317,8 +317,8 @@ fn benchmark_mixed_batch(c: &mut Criterion) {
         let h = generator_h();
         for i in 0..equality_count {
             let value = 100u64 + i as u64;
-            let r1 = Scalar::random(&mut OsRng);
-            let r2 = Scalar::random(&mut OsRng);
+            let r1 = Scalar::random(&mut UnwrapErr(SysRng));
+            let r2 = Scalar::random(&mut UnwrapErr(SysRng));
             let g = RISTRETTO_BASEPOINT_POINT;
             let v = Scalar::from(value);
             let c1 = g * v + h * r1;
@@ -446,7 +446,7 @@ fn benchmark_memory(c: &mut Criterion) {
     let group = c.benchmark_group("memory");
 
     // Measure proof sizes
-    let secret = Scalar::random(&mut OsRng);
+    let secret = Scalar::random(&mut UnwrapErr(SysRng));
     let public = RISTRETTO_BASEPOINT_POINT * secret;
     // Argument order follows `prove_knowledge(secret, public_point, message)`.
     // It was called with the last two swapped, so this benchmark had not
