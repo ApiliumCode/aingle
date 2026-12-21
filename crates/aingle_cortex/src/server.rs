@@ -55,7 +55,7 @@ pub struct CortexConfig {
     pub mcp_oauth_issuer: Option<String>,
     /// OAuth protected-resource id = expected JWT audience (e.g. https://mcp.example/mcp).
     pub mcp_oauth_resource: Option<String>,
-    /// Optional explicit JWKS URL; if None, derived from the issuer (Keycloak certs path).
+    /// Optional HTTPS JWKS URL. Defaults to the issuer's Keycloak certs path.
     pub mcp_oauth_jwks_url: Option<String>,
     /// Optional directory containing a neural embedding model. Selects the neural
     /// embedder when set and cortex is built with `neural-embeddings`; otherwise
@@ -90,6 +90,31 @@ impl Default for CortexConfig {
 }
 
 impl CortexConfig {
+    #[cfg(feature = "mcp-oauth")]
+    fn oauth_config(&self) -> Option<crate::mcp::oauth::OAuthConfig> {
+        let issuer = self.mcp_oauth_issuer.as_ref()?;
+        let resource = self.mcp_oauth_resource.as_ref()?;
+        let jwks_url = self.mcp_oauth_jwks_url.clone().unwrap_or_else(|| {
+            format!(
+                "{}/protocol/openid-connect/certs",
+                issuer.trim_end_matches('/')
+            )
+        });
+        Some(crate::mcp::oauth::OAuthConfig {
+            issuer: issuer.clone(),
+            resource: resource.clone(),
+            jwks_url,
+        })
+    }
+
+    #[cfg(feature = "mcp-oauth")]
+    fn validate_oauth(&self) -> Result<()> {
+        if let Some(cfg) = self.oauth_config() {
+            crate::mcp::oauth::parse_jwks_url(&cfg.jwks_url)?;
+        }
+        Ok(())
+    }
+
     /// Returns a configuration that binds to all network interfaces.
     pub fn public() -> Self {
         Self {
@@ -128,6 +153,8 @@ impl CortexServer {
     /// - `Some(path)` — Sled-backed persistent storage at the given path.
     /// - `None` — Sled-backed persistent storage at `~/.aingle/cortex/graph.sled`.
     pub fn new(config: CortexConfig) -> Result<Self> {
+        #[cfg(feature = "mcp-oauth")]
+        config.validate_oauth()?;
         let db_path = resolve_db_path(&config.db_path);
         let embedder = crate::embedder::build_embedder(config.embed_model.as_deref());
         let state =
@@ -203,33 +230,10 @@ impl CortexServer {
 
             // Build the OAuth resource-server validator when issuer + resource are set.
             #[cfg(feature = "mcp-oauth")]
-            let oauth_validator = match (
-                self.config.mcp_oauth_issuer.clone(),
-                self.config.mcp_oauth_resource.clone(),
-            ) {
-                (Some(issuer), Some(resource)) => {
-                    let jwks_url = self.config.mcp_oauth_jwks_url.clone().unwrap_or_else(|| {
-                        format!(
-                            "{}/protocol/openid-connect/certs",
-                            issuer.trim_end_matches('/')
-                        )
-                    });
-                    if jwks_url.starts_with("http://")
-                        && !jwks_url.contains("127.0.0.1")
-                        && !jwks_url.contains("localhost")
-                        && !jwks_url.contains("[::1]")
-                    {
-                        tracing::warn!(jwks_url = %jwks_url, "OAuth JWKS URL is not HTTPS — keys could be MITM'd; use https in production");
-                    }
-                    let cfg = crate::mcp::oauth::OAuthConfig {
-                        issuer,
-                        resource,
-                        jwks_url: jwks_url.clone(),
-                    };
-                    Some((cfg, crate::mcp::oauth::JwksCache::new(jwks_url)))
-                }
-                _ => None,
-            };
+            let oauth_validator = self.config.oauth_config().map(|cfg| {
+                let cache = crate::mcp::oauth::JwksCache::new(&cfg.jwks_url);
+                (cfg, cache)
+            });
 
             // RFC 9728 protected-resource metadata.
             #[cfg(feature = "mcp-oauth")]
@@ -322,6 +326,8 @@ impl CortexServer {
 
     /// Runs the server indefinitely.
     pub async fn run(self) -> Result<()> {
+        #[cfg(feature = "mcp-oauth")]
+        self.config.validate_oauth()?;
         let addr: SocketAddr = format!("{}:{}", self.config.host, self.config.port)
             .parse()
             .map_err(|e| crate::error::Error::Internal(format!("Invalid address: {}", e)))?;
@@ -371,6 +377,8 @@ impl CortexServer {
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
+        #[cfg(feature = "mcp-oauth")]
+        self.config.validate_oauth()?;
         let addr: SocketAddr = format!("{}:{}", self.config.host, self.config.port)
             .parse()
             .map_err(|e| crate::error::Error::Internal(format!("Invalid address: {}", e)))?;
