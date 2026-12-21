@@ -207,8 +207,12 @@ async fn authenticated_join_and_replication_preserve_https_on_leader_redirects()
         .peers
         .push(first.trim_start_matches("https://").to_owned());
     let (second, h2) = start(&follower).await;
+    // A heartbeat can identify the leader before the follower has received
+    // the membership entry containing its REST address. Both are required
+    // to redirect a join or leave request without guessing the destination.
+    let leader_addr = first.strip_prefix("https://").unwrap();
     wait_for(&rest, &format!("{second}/api/v1/cluster/status"), |v| {
-        v["leader_id"] == 1
+        v["leader_id"] == 1 && v["leader_addr"] == leader_addr
     })
     .await;
     let peer = ca.client(Some(&ca));
