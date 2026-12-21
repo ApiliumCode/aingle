@@ -100,8 +100,8 @@ async fn check_previous_timestamp() {
     let mut header = fixt!(CreateLink);
     let mut prev_header = fixt!(CreateLink);
     header.timestamp = timestamp::now().into();
-    let before = chrono::Utc::now() - chrono::Duration::weeks(1);
-    let after = chrono::Utc::now() + chrono::Duration::weeks(1);
+    let before = time::OffsetDateTime::now_utc() - time::Duration::weeks(1);
+    let after = time::OffsetDateTime::now_utc() + time::Duration::weeks(1);
 
     prev_header.timestamp = Timestamp::from(before).into();
     let r = check_prev_timestamp(&header.clone().into(), &prev_header.clone().into());

@@ -45,16 +45,9 @@ use btleplug::api::{
 };
 #[cfg(feature = "ble")]
 use btleplug::platform::{Adapter, Manager, Peripheral};
-#[cfg(feature = "ble")]
 use smol::channel::{Receiver, Sender};
 #[cfg(feature = "ble")]
 use uuid::Uuid;
-
-// ESP32 BLE (esp32-nimble) - ESP32, ESP32-C3, ESP32-S3
-#[cfg(feature = "ble-esp32")]
-use esp32_nimble::{uuid128, BLEAdvertisedDevice, BLEClient, BLEDevice, BLEScan};
-#[cfg(feature = "ble-esp32")]
-use std::sync::Arc;
 
 /// AIngle BLE Service UUID (Nordic UART Service compatible)
 pub const AINGLE_SERVICE_UUID: &str = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
@@ -222,13 +215,39 @@ pub struct BleStats {
     pub avg_rssi: i16,
 }
 
+/// Asynchronous work on the firmware executor. BLE callbacks can be tied to one thread.
+#[cfg(feature = "ble-esp32")]
+pub type BleFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + 'a>>;
+
+/// Pass incoming GATT writes and notifications to the manager with `try_send`.
+#[cfg(feature = "ble-esp32")]
+pub type BleNotifications = Sender<(String, Vec<u8>)>;
+
+/// Hardware operations supplied by firmware through [`BleManager::with_driver`].
+///
+/// The manager owns peer state, serialization and statistics. See the implementation
+/// in `examples/esp32_ble_node/src/nimble.rs` for ESP-IDF.
+#[cfg(feature = "ble-esp32")]
+pub trait BleDriver {
+    /// Configure GATT and return the device's local address.
+    fn init(&mut self, notifications: BleNotifications) -> Result<String>;
+    fn advertise(&mut self, config: &BleConfig) -> Result<()>;
+    fn scan<'a>(&'a mut self, config: &'a BleConfig) -> BleFuture<'a, Vec<BlePeer>>;
+    fn connect<'a>(&'a mut self, address: &'a str) -> BleFuture<'a, ()>;
+    fn disconnect(&mut self, address: &str) -> Result<()>;
+    fn write<'a>(&'a mut self, address: &'a str, payload: &'a [u8]) -> BleFuture<'a, ()>;
+    /// Notify local GATT subscribers and return the number of recipients.
+    fn notify(&mut self, payload: &[u8]) -> Result<usize>;
+    fn stop(&mut self) -> Result<()>;
+}
+
 /// BLE transport manager
 ///
 /// Manages Bluetooth Low Energy connections and mesh networking.
 ///
 /// Supports two backends:
 /// - `ble` feature: Desktop platforms via btleplug (macOS, Linux, Windows)
-/// - `ble-esp32` feature: ESP32 devices via esp32-nimble
+/// - `ble-esp32` feature: the hardware driver supplied by the firmware
 pub struct BleManager {
     /// Configuration
     config: BleConfig,
@@ -254,22 +273,13 @@ pub struct BleManager {
     #[cfg(feature = "ble")]
     tx_chars: HashMap<String, Characteristic>,
     /// Channel for receiving notifications
-    #[cfg(feature = "ble")]
     notification_rx: Option<Receiver<(String, Vec<u8>)>>,
     /// Channel for sending notifications (used by notification handler)
     #[cfg(feature = "ble")]
     notification_tx: Option<Sender<(String, Vec<u8>)>>,
 
-    // ========== ESP32 (esp32-nimble) fields ==========
-    /// ESP32 BLE device singleton reference
     #[cfg(feature = "ble-esp32")]
-    ble_device: Option<&'static BLEDevice>,
-    /// Connected BLE clients (ESP32)
-    #[cfg(feature = "ble-esp32")]
-    esp_clients: HashMap<String, Arc<BLEClient>>,
-    /// Discovered devices during scan (ESP32)
-    #[cfg(feature = "ble-esp32")]
-    discovered_devices: Vec<BLEAdvertisedDevice>,
+    driver: Option<Box<dyn BleDriver>>,
 }
 
 impl BleManager {
@@ -289,23 +299,50 @@ impl BleManager {
             peripherals: HashMap::new(),
             #[cfg(feature = "ble")]
             tx_chars: HashMap::new(),
-            #[cfg(feature = "ble")]
             notification_rx: None,
             #[cfg(feature = "ble")]
             notification_tx: None,
-            // ESP32 (esp32-nimble)
             #[cfg(feature = "ble-esp32")]
-            ble_device: None,
-            #[cfg(feature = "ble-esp32")]
-            esp_clients: HashMap::new(),
-            #[cfg(feature = "ble-esp32")]
-            discovered_devices: Vec::new(),
+            driver: None,
         }
+    }
+
+    /// Use a firmware driver in place of the desktop adapter.
+    #[cfg(feature = "ble-esp32")]
+    pub fn with_driver(config: BleConfig, driver: impl BleDriver + 'static) -> Self {
+        Self {
+            driver: Some(Box::new(driver)),
+            ..Self::new(config)
+        }
+    }
+
+    fn require_init(&self) -> Result<()> {
+        if self.state == BleState::Uninitialized {
+            return Err(Error::network("BLE manager not initialized"));
+        }
+        Ok(())
     }
 
     /// Initialize the BLE stack
     pub async fn init(&mut self) -> Result<()> {
+        if self.state != BleState::Uninitialized {
+            return Ok(());
+        }
         log::info!("Initializing BLE transport: {}", self.config.device_name);
+
+        #[cfg(feature = "ble-esp32")]
+        if let Some(driver) = &mut self.driver {
+            let (tx, rx) = smol::channel::bounded(16);
+            self.local_address = Some(driver.init(tx)?);
+            self.notification_rx = Some(rx);
+            self.state = BleState::Idle;
+            return Ok(());
+        }
+
+        #[cfg(not(feature = "ble"))]
+        return Err(Error::network(
+            "No BLE driver configured. Use BleManager::with_driver",
+        ));
 
         // ========== Desktop (btleplug) ==========
         #[cfg(feature = "ble")]
@@ -341,36 +378,14 @@ impl BleManager {
             self.notification_rx = Some(rx);
 
             self.adapter = Some(adapter);
+            self.state = BleState::Idle;
+            Ok(())
         }
-
-        // ========== ESP32 (esp32-nimble) ==========
-        #[cfg(feature = "ble-esp32")]
-        {
-            // Take ownership of the BLE device singleton
-            let device = BLEDevice::take();
-
-            // Get local address from the device
-            // Note: On ESP32, the address is set during manufacturing or can be configured
-            self.local_address = Some(format!("{:?}", device.get_address()));
-
-            log::info!("ESP32 BLE device initialized: {:?}", device.get_address());
-
-            self.ble_device = Some(device);
-        }
-
-        // ========== No BLE backend enabled ==========
-        #[cfg(not(any(feature = "ble", feature = "ble-esp32")))]
-        {
-            log::warn!("No BLE feature enabled, using simulated mode");
-            self.local_address = Some("00:00:00:00:00:00".to_string());
-        }
-
-        self.state = BleState::Idle;
-        Ok(())
     }
 
     /// Start the BLE transport
     pub async fn start(&mut self) -> Result<()> {
+        self.require_init()?;
         if self.running {
             return Ok(());
         }
@@ -380,8 +395,14 @@ impl BleManager {
         // Start advertising
         self.start_advertising().await?;
 
-        // Start scanning for peers
-        self.start_scanning().await?;
+        // Release advertising resources if the initial scan fails.
+        if let Err(error) = self.start_scanning().await {
+            #[cfg(feature = "ble-esp32")]
+            if let Some(driver) = &mut self.driver {
+                driver.stop()?;
+            }
+            return Err(error);
+        }
 
         self.running = true;
         Ok(())
@@ -394,6 +415,11 @@ impl BleManager {
         }
 
         log::info!("Stopping BLE transport");
+
+        #[cfg(feature = "ble-esp32")]
+        if let Some(driver) = &mut self.driver {
+            driver.stop()?;
+        }
 
         // Disconnect all peers
         for (addr, peer) in self.peers.iter_mut() {
@@ -417,52 +443,27 @@ impl BleManager {
             self.config.tx_power
         );
 
-        // ========== ESP32 (esp32-nimble) ==========
         #[cfg(feature = "ble-esp32")]
-        {
-            let device = self
-                .ble_device
-                .ok_or_else(|| Error::network("ESP32 BLE device not initialized".to_string()))?;
-
-            // Get advertising instance
-            let advertising = device.get_advertising();
-
-            // Configure advertising data
-            advertising
-                .lock()
-                .set_scan_response(false)
-                .set_min_interval(self.config.advertising_interval_ms as u16)
-                .set_max_interval((self.config.advertising_interval_ms + 50) as u16);
-
-            // Start advertising
-            advertising.lock().start().map_err(|e| {
-                Error::network(format!("Failed to start ESP32 advertising: {:?}", e))
-            })?;
-
-            log::info!("ESP32 BLE advertising started: {}", self.config.device_name);
+        if let Some(driver) = &mut self.driver {
+            driver.advertise(&self.config)?;
         }
 
         Ok(())
     }
 
     /// Start scanning for peers
-    async fn start_scanning(&mut self) -> Result<()> {
+    pub async fn start_scanning(&mut self) -> Result<()> {
         log::debug!(
             "Starting BLE scan (interval: {}ms, window: {}ms)",
             self.config.scan_interval_ms,
             self.config.scan_window_ms
         );
 
-        self.state = BleState::Scanning;
+        self.require_init()?;
 
         // ========== Desktop (btleplug) ==========
         #[cfg(feature = "ble")]
-        {
-            let adapter = self
-                .adapter
-                .as_ref()
-                .ok_or_else(|| Error::network("BLE adapter not initialized".to_string()))?;
-
+        if let Some(adapter) = &self.adapter {
             // Create scan filter for AIngle service
             let service_uuid = Uuid::parse_str(AINGLE_SERVICE_UUID)
                 .map_err(|e| Error::network(format!("Invalid service UUID: {}", e)))?;
@@ -481,26 +482,18 @@ impl BleManager {
             self.stats.scans_completed += 1;
         }
 
-        // ========== ESP32 (esp32-nimble) ==========
         #[cfg(feature = "ble-esp32")]
-        {
-            let device = self
-                .ble_device
-                .ok_or_else(|| Error::network("ESP32 BLE device not initialized".to_string()))?;
-
-            // Get scan instance
-            let scan = device.get_scan();
-
-            // Configure scan parameters
-            scan.active_scan(true)
-                .interval(self.config.scan_interval_ms as u16)
-                .window(self.config.scan_window_ms as u16);
-
-            // Start scanning - results handled via callback
-            log::info!("ESP32 BLE scan started");
-
+        if let Some(driver) = &mut self.driver {
+            for peer in driver.scan(&self.config).await? {
+                self.on_peer_discovered(&peer.address, peer.rssi, peer.name.as_deref());
+            }
             self.stats.scans_completed += 1;
         }
+        self.state = if self.connected_count() == 0 {
+            BleState::Scanning
+        } else {
+            BleState::Connected
+        };
 
         Ok(())
     }
@@ -527,6 +520,7 @@ impl BleManager {
 
     /// Connect to a peer
     pub async fn connect(&mut self, address: &str) -> Result<()> {
+        self.require_init()?;
         let peer = self
             .peers
             .get_mut(address)
@@ -540,12 +534,7 @@ impl BleManager {
         self.stats.connection_attempts += 1;
 
         #[cfg(feature = "ble")]
-        {
-            let adapter = self
-                .adapter
-                .as_ref()
-                .ok_or_else(|| Error::network("BLE adapter not initialized".to_string()))?;
-
+        if let Some(adapter) = &self.adapter {
             // Find the peripheral by address
             let peripherals = adapter
                 .peripherals()
@@ -602,48 +591,9 @@ impl BleManager {
             self.peripherals.insert(address.to_string(), peripheral);
         }
 
-        // ========== ESP32 (esp32-nimble) ==========
         #[cfg(feature = "ble-esp32")]
-        {
-            // Create a new BLE client for this connection
-            let client = Arc::new(BLEClient::new());
-
-            // Parse the address - ESP32 uses BLEAddress type
-            // Note: address format is "XX:XX:XX:XX:XX:XX"
-            client
-                .connect(address)
-                .await
-                .map_err(|e| Error::network(format!("ESP32 BLE connect failed: {:?}", e)))?;
-
-            log::info!("ESP32 BLE connected to: {}", address);
-
-            // Discover services and characteristics
-            // The AIngle service UUID in esp32-nimble format
-            let service_uuid = uuid128!("6e400001-b5a3-f393-e0a9-e50e24dcca9e");
-
-            if let Some(service) = client.get_service(service_uuid).await {
-                log::debug!("Found AIngle service on ESP32 peer: {}", address);
-
-                // Get TX and RX characteristics
-                let _tx_uuid = uuid128!("6e400002-b5a3-f393-e0a9-e50e24dcca9e");
-                let rx_uuid = uuid128!("6e400003-b5a3-f393-e0a9-e50e24dcca9e");
-
-                // Subscribe to RX notifications
-                if let Some(rx_char) = service.get_characteristic(rx_uuid).await {
-                    rx_char
-                        .subscribe_notify(false, |_| {
-                            // Notification callback - message received
-                            log::debug!("ESP32 BLE notification received");
-                        })
-                        .await
-                        .map_err(|e| {
-                            Error::network(format!("Failed to subscribe to RX: {:?}", e))
-                        })?;
-                }
-            }
-
-            // Store the client
-            self.esp_clients.insert(address.to_string(), client);
+        if let Some(driver) = &mut self.driver {
+            driver.connect(address).await?;
         }
 
         // Update peer state
@@ -671,7 +621,7 @@ impl BleManager {
 
         // ========== Desktop (btleplug) ==========
         #[cfg(feature = "ble")]
-        {
+        if self.adapter.is_some() {
             // Disconnect the btleplug peripheral
             if let Some(peripheral) = self.peripherals.remove(address) {
                 peripheral
@@ -684,15 +634,9 @@ impl BleManager {
             self.tx_chars.remove(address);
         }
 
-        // ========== ESP32 (esp32-nimble) ==========
         #[cfg(feature = "ble-esp32")]
-        {
-            // Disconnect and remove the ESP32 BLE client
-            if let Some(client) = self.esp_clients.remove(address) {
-                client
-                    .disconnect()
-                    .map_err(|e| Error::network(format!("ESP32 BLE disconnect failed: {:?}", e)))?;
-            }
+        if let Some(driver) = &mut self.driver {
+            driver.disconnect(address)?;
         }
 
         peer.connected = false;
@@ -721,7 +665,7 @@ impl BleManager {
 
         // ========== Desktop (btleplug) ==========
         #[cfg(feature = "ble")]
-        {
+        if self.adapter.is_some() {
             let peripheral = self
                 .peripherals
                 .get(address)
@@ -738,30 +682,9 @@ impl BleManager {
                 .map_err(|e| Error::network(format!("Failed to send: {}", e)))?;
         }
 
-        // ========== ESP32 (esp32-nimble) ==========
         #[cfg(feature = "ble-esp32")]
-        {
-            let client = self
-                .esp_clients
-                .get(address)
-                .ok_or_else(|| Error::network(format!("ESP32 client not found: {}", address)))?;
-
-            // Get TX characteristic and write
-            let service_uuid = uuid128!("6e400001-b5a3-f393-e0a9-e50e24dcca9e");
-            let tx_uuid = uuid128!("6e400002-b5a3-f393-e0a9-e50e24dcca9e");
-
-            if let Some(service) = client.get_service(service_uuid).await {
-                if let Some(tx_char) = service.get_characteristic(tx_uuid).await {
-                    tx_char
-                        .write_value(&payload, false)
-                        .await
-                        .map_err(|e| Error::network(format!("ESP32 BLE write failed: {:?}", e)))?;
-                } else {
-                    return Err(Error::network("TX characteristic not found".to_string()));
-                }
-            } else {
-                return Err(Error::network("AIngle service not found".to_string()));
-            }
+        if let Some(driver) = &mut self.driver {
+            driver.write(address, &payload).await?;
         }
 
         self.stats.messages_sent += 1;
@@ -773,6 +696,7 @@ impl BleManager {
 
     /// Broadcast message to all connected peers (mesh)
     pub async fn broadcast(&mut self, message: &Message) -> Result<usize> {
+        self.require_init()?;
         let connected_peers: Vec<String> = self
             .peers
             .iter()
@@ -781,6 +705,15 @@ impl BleManager {
             .collect();
 
         let mut sent_count = 0;
+
+        #[cfg(feature = "ble-esp32")]
+        if let Some(driver) = &mut self.driver {
+            let payload = serde_json::to_vec(message)?;
+            let subscribers = driver.notify(&payload)?;
+            sent_count += subscribers;
+            self.stats.messages_sent += subscribers as u64;
+            self.stats.bytes_sent += (payload.len() * subscribers) as u64;
+        }
 
         for address in connected_peers {
             match self.send(&address, message).await {
@@ -799,38 +732,26 @@ impl BleManager {
 
     /// Receive message from any peer
     pub async fn recv(&mut self) -> Result<Option<(String, Message)>> {
-        #[cfg(feature = "ble")]
-        {
-            if let Some(ref rx) = self.notification_rx {
-                // Try to receive without blocking
-                match rx.try_recv() {
-                    Ok((address, data)) => {
-                        let message: Message = serde_json::from_slice(&data)
-                            .map_err(|e| Error::Serialization(e.to_string()))?;
-
-                        self.stats.messages_received += 1;
-                        self.stats.bytes_received += data.len() as u64;
-
-                        log::debug!(
-                            "Received BLE message from {} ({} bytes)",
-                            address,
-                            data.len()
-                        );
-
-                        return Ok(Some((address, message)));
-                    }
-                    Err(smol::channel::TryRecvError::Empty) => {
-                        // No message available
-                        return Ok(None);
-                    }
-                    Err(smol::channel::TryRecvError::Closed) => {
-                        return Err(Error::network("Notification channel closed".to_string()));
-                    }
-                }
+        let Some(rx) = &self.notification_rx else {
+            return Err(Error::network("BLE notifications not initialized"));
+        };
+        match rx.try_recv() {
+            Ok((address, data)) => {
+                let message = serde_json::from_slice(&data)?;
+                self.stats.messages_received += 1;
+                self.stats.bytes_received += data.len() as u64;
+                log::debug!(
+                    "Received BLE message from {} ({} bytes)",
+                    address,
+                    data.len()
+                );
+                Ok(Some((address, message)))
+            }
+            Err(smol::channel::TryRecvError::Empty) => Ok(None),
+            Err(smol::channel::TryRecvError::Closed) => {
+                Err(Error::network("Notification channel closed"))
             }
         }
-
-        Ok(None)
     }
 
     /// Relay message through mesh (if enabled)
@@ -1008,6 +929,123 @@ mod tests {
         let peer = manager.get_peer("AA:BB:CC:DD:EE:FF").unwrap();
         assert_eq!(peer.rssi, -40);
         assert_eq!(peer.name, Some("Updated Name".to_string()));
+    }
+
+    #[test]
+    fn test_ble_receive_notifications() {
+        let mut manager = BleManager::new(BleConfig::default());
+        let (tx, rx) = smol::channel::bounded(2);
+        manager.notification_rx = Some(rx);
+        let data = serde_json::to_vec(&Message::Ping {
+            node_id: "node".into(),
+        })
+        .unwrap();
+        tx.try_send(("peer".into(), vec![])).unwrap();
+        tx.try_send(("peer".into(), data.clone())).unwrap();
+
+        smol::block_on(async {
+            assert!(matches!(manager.recv().await, Err(Error::Serialization(_))));
+            let (source, message) = manager.recv().await.unwrap().unwrap();
+            assert_eq!(source, "peer");
+            assert!(matches!(message, Message::Ping { node_id } if node_id == "node"));
+            assert!(manager.recv().await.unwrap().is_none());
+            assert_eq!(manager.stats().messages_received, 1);
+            assert_eq!(manager.stats().bytes_received, data.len() as u64);
+        });
+    }
+
+    #[cfg(all(feature = "ble-esp32", not(feature = "ble")))]
+    #[test]
+    fn firmware_requires_a_driver() {
+        let mut manager = BleManager::new(BleConfig::default());
+        smol::block_on(async {
+            assert!(manager
+                .init()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("with_driver"));
+            assert!(manager.start().await.is_err());
+            assert!(manager.start_scanning().await.is_err());
+            assert_eq!(manager.state(), BleState::Uninitialized);
+            assert!(!manager.is_running());
+        });
+    }
+
+    #[cfg(feature = "ble-esp32")]
+    #[test]
+    fn firmware_driver_round_trip() {
+        #[derive(Default)]
+        struct Loopback {
+            notifications: Option<BleNotifications>,
+            advertising: bool,
+            connected: bool,
+        }
+
+        impl BleDriver for Loopback {
+            fn init(&mut self, notifications: BleNotifications) -> Result<String> {
+                self.notifications = Some(notifications);
+                Ok("local".into())
+            }
+            fn advertise(&mut self, _: &BleConfig) -> Result<()> {
+                assert!(!self.advertising);
+                self.advertising = true;
+                Ok(())
+            }
+            fn scan<'a>(&'a mut self, _: &'a BleConfig) -> BleFuture<'a, Vec<BlePeer>> {
+                assert!(self.advertising);
+                Box::pin(async { Ok(vec![BlePeer::new("remote", -42)]) })
+            }
+            fn connect<'a>(&'a mut self, address: &'a str) -> BleFuture<'a, ()> {
+                assert_eq!(address, "remote");
+                self.connected = true;
+                Box::pin(async { Ok(()) })
+            }
+            fn disconnect(&mut self, _: &str) -> Result<()> {
+                self.connected = false;
+                Ok(())
+            }
+            fn write<'a>(&'a mut self, address: &'a str, payload: &'a [u8]) -> BleFuture<'a, ()> {
+                assert!(self.connected);
+                self.notifications
+                    .as_ref()
+                    .unwrap()
+                    .try_send((address.into(), payload.to_vec()))
+                    .unwrap();
+                Box::pin(async { Ok(()) })
+            }
+            fn notify(&mut self, _: &[u8]) -> Result<usize> {
+                Ok(1)
+            }
+            fn stop(&mut self) -> Result<()> {
+                assert!(!self.connected);
+                self.advertising = false;
+                Ok(())
+            }
+        }
+
+        smol::block_on(async {
+            let mut manager = BleManager::with_driver(BleConfig::default(), Loopback::default());
+            manager.init().await.unwrap();
+            assert_eq!(manager.local_address(), Some("local"));
+            manager.start().await.unwrap();
+            assert_eq!(manager.get_peer("remote").unwrap().rssi, -42);
+            manager.connect("remote").await.unwrap();
+            let ping = Message::Ping {
+                node_id: "local".into(),
+            };
+            assert_eq!(manager.broadcast(&ping).await.unwrap(), 2);
+            let (source, message) = manager.recv().await.unwrap().unwrap();
+            assert_eq!(source, "remote");
+            assert!(matches!(message, Message::Ping { node_id } if node_id == "local"));
+            assert_eq!(manager.stats().messages_sent, 2);
+            manager.disconnect("remote").await.unwrap();
+            assert!(manager.send("remote", &ping).await.is_err());
+            manager.stop().await.unwrap();
+            assert_eq!(manager.state(), BleState::Idle);
+            manager.start().await.unwrap();
+            manager.stop().await.unwrap();
+        });
     }
 
     #[test]

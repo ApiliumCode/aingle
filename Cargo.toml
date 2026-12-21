@@ -5,6 +5,7 @@ rust-version = "1.91"
 [workspace]
 resolver = "2"
 members = [
+  "crates/aingle_time",         # UTC timestamps and canonical serialization
   "crates/aingle_quic",         # Shared mutual TLS configuration
   # ── Product crates ──────────────────────────────────────────────
   "crates/aingle_graph",        # Native Semantic GraphDB
@@ -64,6 +65,7 @@ exclude = [
   "crates/diagnostics",
   "examples/semantic_compliance",
   "examples/deep_context",
+  "examples/esp32_ble_node",
 ]
 
 # These are the default params for RELEASE target

@@ -7,9 +7,6 @@ ignore = [
     # bincode 2.0.1 — unmaintained advisory, still functional (aingle_graph)
     "RUSTSEC-2025-0141",
 
-    # async-std — unmaintained (transitive via async-tungstenite in aingle_minimal)
-    "RUSTSEC-2025-0052",
-
     # fxhash — unmaintained (transitive via sled in aingle_graph)
     "RUSTSEC-2025-0057",
 

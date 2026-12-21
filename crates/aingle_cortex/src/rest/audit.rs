@@ -265,7 +265,7 @@ mod tests {
 
     fn make_entry(action: &str, user: &str, ns: Option<&str>) -> AuditEntry {
         AuditEntry {
-            timestamp: chrono::Utc::now().to_rfc3339(),
+            timestamp: aingle_time::Timestamp::now().to_rfc3339(),
             user_id: user.to_string(),
             namespace: ns.map(|s| s.to_string()),
             action: action.to_string(),

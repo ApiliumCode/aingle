@@ -12,13 +12,13 @@ use axum::http::HeaderMap;
 /// If the error is `ForwardToLeader` with a known leader address, returns
 /// `Error::Redirect` so the client gets a 307 with the leader's URL.
 pub fn handle_raft_write_error(
-    e: openraft::error::RaftError<
+    e: openraft::errors::RaftError<
         aingle_raft::CortexTypeConfig,
-        openraft::error::ClientWriteError<aingle_raft::CortexTypeConfig>,
+        openraft::errors::ClientWriteError<aingle_raft::CortexTypeConfig>,
     >,
     state: &AppState,
 ) -> Error {
-    use openraft::error::{ClientWriteError, RaftError};
+    use openraft::errors::{ClientWriteError, RaftError};
 
     match e {
         RaftError::APIError(api_err) => match api_err {
@@ -31,6 +31,13 @@ pub fn handle_raft_write_error(
             }
             ClientWriteError::ChangeMembershipError(e) => {
                 Error::Internal(format!("Membership change error: {e}"))
+            }
+            // A discarded entry may still commit. Redirecting could replay a mutation.
+            ClientWriteError::LogEntryDiscarded(_) => {
+                Error::Conflict("Leader changed. Verify the write outcome before retrying.".into())
+            }
+            ClientWriteError::PreconditionFailed(_) => {
+                Error::Conflict("Raft write precondition failed".into())
             }
         },
         RaftError::Fatal(f) => Error::Internal(format!("Raft fatal error: {f}")),
@@ -100,4 +107,42 @@ pub fn validate_cluster_auth(headers: &HeaderMap, state: &AppState) -> Result<()
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openraft::errors::{ClientWriteError, ForwardToLeader, PreconditionFailed, RaftError};
+
+    #[test]
+    fn a_discarded_write_is_never_redirected_for_automatic_replay() {
+        let state = AppState::new().unwrap();
+        let leader = ForwardToLeader::new(
+            2,
+            aingle_raft::CortexNode {
+                rest_addr: "127.0.0.1:19090".into(),
+                ..Default::default()
+            },
+        );
+        let discarded = ClientWriteError::LogEntryDiscarded(leader);
+        assert!(matches!(
+            handle_raft_write_error(RaftError::APIError(discarded), &state),
+            Error::Conflict(_)
+        ));
+        let mismatch =
+            ClientWriteError::PreconditionFailed(PreconditionFailed::LastLogIdMismatch {
+                expected: None,
+                actual: Some(openraft::LogId::new(
+                    openraft::impls::leader_id_adv::LeaderId {
+                        term: 1,
+                        node_id: 2,
+                    },
+                    1,
+                )),
+            });
+        assert!(matches!(
+            handle_raft_write_error(RaftError::APIError(mismatch), &state),
+            Error::Conflict(_)
+        ));
+    }
 }

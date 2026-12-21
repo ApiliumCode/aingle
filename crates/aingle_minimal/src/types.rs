@@ -286,7 +286,7 @@ impl Timestamp {
     /// ```
     #[inline]
     pub fn now() -> Self {
-        let now = chrono::Utc::now();
+        let now = aingle_time::Timestamp::now();
         // timestamp() returns seconds, multiply by 1_000_000 to get microseconds
         let micros = (now.timestamp() as u64) * 1_000_000 + (now.timestamp_subsec_micros() as u64);
         Self(micros)

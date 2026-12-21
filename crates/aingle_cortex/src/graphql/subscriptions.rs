@@ -101,7 +101,7 @@ impl SubscriptionRoot {
                         subject,
                         predicate,
                         object: object.to_string(),
-                        timestamp: chrono::Utc::now(),
+                        timestamp: aingle_time::Timestamp::now(),
                     })
                 }
                 _ => None,
@@ -128,7 +128,7 @@ impl SubscriptionRoot {
         BroadcastStream::new(rx).filter_map(|result| match result {
             Ok(Event::TripleDeleted { hash }) => Some(TripleDeletionEvent {
                 hash,
-                timestamp: chrono::Utc::now(),
+                timestamp: aingle_time::Timestamp::now(),
             }),
             _ => None,
         })
@@ -179,7 +179,7 @@ impl SubscriptionRoot {
                         valid,
                         outcome,
                         proof_hash,
-                        timestamp: chrono::Utc::now(),
+                        timestamp: aingle_time::Timestamp::now(),
                     })
                 }
             }
@@ -234,7 +234,7 @@ impl SubscriptionRoot {
                     action: "ADDED_TRIPLE".to_string(),
                     triple_hash: hash,
                     predicate: Some(predicate),
-                    timestamp: chrono::Utc::now(),
+                    timestamp: aingle_time::Timestamp::now(),
                 })
             }
             Ok(Event::TripleDeleted { hash }) => Some(AgentActivityEvent {
@@ -242,7 +242,7 @@ impl SubscriptionRoot {
                 action: "DELETED_TRIPLE".to_string(),
                 triple_hash: hash,
                 predicate: None,
-                timestamp: chrono::Utc::now(),
+                timestamp: aingle_time::Timestamp::now(),
             }),
             _ => None,
         })
@@ -273,8 +273,8 @@ impl SubscriptionRoot {
         let interval = std::time::Duration::from_secs(interval_secs.max(5).min(300));
         tokio_stream::wrappers::IntervalStream::new(tokio::time::interval(interval)).map(|_| {
             HeartbeatEvent {
-                timestamp: chrono::Utc::now(),
-                server_time: chrono::Utc::now().to_rfc3339(),
+                timestamp: aingle_time::Timestamp::now(),
+                server_time: aingle_time::Timestamp::now().to_rfc3339(),
             }
         })
     }
@@ -315,7 +315,7 @@ pub struct TripleEvent {
     /// Object (as JSON string)
     pub object: String,
     /// Event timestamp
-    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub timestamp: aingle_time::Timestamp,
 }
 
 /// Triple deletion event
@@ -324,7 +324,7 @@ pub struct TripleDeletionEvent {
     /// Triple hash that was deleted
     pub hash: String,
     /// Deletion timestamp
-    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub timestamp: aingle_time::Timestamp,
 }
 
 /// Agent activity event
@@ -339,14 +339,14 @@ pub struct AgentActivityEvent {
     /// Predicate involved (if applicable)
     pub predicate: Option<String>,
     /// Event timestamp
-    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub timestamp: aingle_time::Timestamp,
 }
 
 /// Heartbeat/ping event
 #[derive(Debug, Clone, SimpleObject)]
 pub struct HeartbeatEvent {
     /// Event timestamp
-    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub timestamp: aingle_time::Timestamp,
     /// Server time as RFC3339 string
     pub server_time: String,
 }

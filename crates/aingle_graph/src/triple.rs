@@ -15,7 +15,7 @@
 //! ```
 
 use crate::{NodeId, Predicate, Value};
-use chrono::{DateTime, Utc};
+use aingle_time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -148,7 +148,7 @@ impl From<[u8; 32]> for TripleId {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TripleMeta {
     /// The timestamp of when the triple was created.
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// The `NodeId` of the author who created the triple.
     pub author: Option<NodeId>,
     /// An optional cryptographic signature for the triple.
@@ -166,7 +166,7 @@ pub struct TripleMeta {
 impl Default for TripleMeta {
     fn default() -> Self {
         Self {
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             author: None,
             signature: None,
             source: None,

@@ -8,12 +8,14 @@
 
 use crate::types::{CortexNode, CortexTypeConfig, NodeId};
 use anyerror::AnyError;
-use openraft::error::{RPCError, ReplicationClosed, StreamingError, Unreachable};
+use openraft::errors::{RPCError, ReplicationClosed, StreamingError, Unreachable};
 use openraft::network::{RPCOption, RaftNetworkFactory};
 use openraft::raft::{
-    AppendEntriesRequest, AppendEntriesResponse, SnapshotResponse, VoteRequest, VoteResponse,
+    AppendEntriesRequest, AppendError, AppendResult, SnapshotResponse, VoteRequest, VoteResponse,
 };
-use openraft::type_config::alias::{SnapshotOf, VoteOf};
+use openraft::type_config::alias::{
+    LogIdOf, SnapshotMetaOf, SnapshotOf, StoredMembershipOf, VoteOf,
+};
 use openraft::RaftNetworkV2;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -23,6 +25,103 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 type C = CortexTypeConfig;
+
+/// OpenRaft reserves an empty snapshot ID in its serializer. Peers still
+/// require the original, non-empty ID on the wire.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotHeader {
+    pub last_log_id: Option<LogIdOf<C>>,
+    pub last_membership: StoredMembershipOf<C>,
+    pub snapshot_id: String,
+}
+
+impl From<SnapshotMetaOf<C>> for SnapshotHeader {
+    fn from(meta: SnapshotMetaOf<C>) -> Self {
+        let (term, index) = meta
+            .last_log_id
+            .map_or((0, 0), |id| (id.leader_id.term, id.index));
+        Self {
+            last_log_id: meta.last_log_id,
+            last_membership: meta.last_membership,
+            snapshot_id: format!("snap-{term}-{index}"),
+        }
+    }
+}
+
+impl From<SnapshotHeader> for SnapshotMetaOf<C> {
+    fn from(header: SnapshotHeader) -> Self {
+        Self {
+            last_log_id: header.last_log_id,
+            last_membership: header.last_membership,
+        }
+    }
+}
+
+/// Keep ordinary ballots readable by 0.10 peers, which reject unknown fields.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ballot {
+    pub vote: VoteOf<C>,
+    pub last_log_id: Option<LogIdOf<C>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leadership_transfer_from: Option<VoteOf<C>>,
+}
+
+impl From<VoteRequest<C>> for Ballot {
+    fn from(request: VoteRequest<C>) -> Self {
+        Self {
+            vote: request.vote,
+            last_log_id: request.last_log_id,
+            leadership_transfer_from: request.leadership_transfer_from,
+        }
+    }
+}
+
+/// The existing JSON protocol carries no conflict hint. OpenRaft's new
+/// AppendResult also needs the matching log ID, implicit in a full success.
+#[derive(Serialize, Deserialize)]
+pub enum AppendReply {
+    Success,
+    PartialSuccess(Option<LogIdOf<C>>),
+    Conflict,
+    HigherVote(VoteOf<C>),
+}
+
+impl AppendReply {
+    pub fn from_result(result: AppendResult<C>, last_log_id: Option<LogIdOf<C>>) -> Self {
+        match result {
+            Ok(id) if id == last_log_id => Self::Success,
+            Ok(id) => Self::PartialSuccess(id),
+            Err(AppendError::Conflict { log_id: _, hint: _ }) => Self::Conflict,
+            Err(AppendError::HigherVote(vote)) => Self::HigherVote(vote),
+        }
+    }
+
+    fn into_result(self, req: &AppendEntriesRequest<C>) -> Result<AppendResult<C>, RPCError<C>> {
+        let invalid = || {
+            RPCError::Unreachable(Unreachable::new(&AnyError::error(
+                "AppendEntries reply does not match the request",
+            )))
+        };
+        Ok(match self {
+            Self::Success => Ok(req.last_log_id()),
+            Self::PartialSuccess(id) => {
+                if id != req.prev_log_id
+                    && !req.entries.iter().any(|entry| Some(entry.log_id) == id)
+                {
+                    return Err(invalid());
+                }
+                Ok(id)
+            }
+            Self::Conflict => Err(AppendError::Conflict {
+                log_id: req.prev_log_id.ok_or_else(invalid)?,
+                hint: None,
+            }),
+            Self::HigherVote(vote) => Err(AppendError::HigherVote(vote)),
+        })
+    }
+}
 
 // ============================================================================
 // Raft P2P message types
@@ -196,11 +295,13 @@ pub struct CortexNetworkConnection {
 }
 
 impl RaftNetworkV2<C> for CortexNetworkConnection {
+    type SnapshotData = std::io::Cursor<Vec<u8>>;
+
     async fn append_entries(
         &mut self,
         rpc: AppendEntriesRequest<C>,
         option: RPCOption,
-    ) -> Result<AppendEntriesResponse<C>, RPCError<C>> {
+    ) -> Result<AppendResult<C>, RPCError<C>> {
         let payload = serde_json::to_vec(&rpc)
             .map_err(|e| RPCError::Unreachable(Unreachable::new(&AnyError::error(e))))?;
 
@@ -222,9 +323,9 @@ impl RaftNetworkV2<C> for CortexNetworkConnection {
 
         match response {
             RaftMessage::AppendEntriesResponse { payload } => {
-                let resp: AppendEntriesResponse<C> = serde_json::from_slice(&payload)
+                let resp: AppendReply = serde_json::from_slice(&payload)
                     .map_err(|e| RPCError::Unreachable(Unreachable::new(&AnyError::error(e))))?;
-                Ok(resp)
+                resp.into_result(&rpc)
             }
             _ => Err(RPCError::Unreachable(Unreachable::new(&AnyError::error(
                 "unexpected response type for AppendEntries",
@@ -237,7 +338,7 @@ impl RaftNetworkV2<C> for CortexNetworkConnection {
         rpc: VoteRequest<C>,
         option: RPCOption,
     ) -> Result<VoteResponse<C>, RPCError<C>> {
-        let payload = serde_json::to_vec(&rpc)
+        let payload = serde_json::to_vec(&Ballot::from(rpc))
             .map_err(|e| RPCError::Unreachable(Unreachable::new(&AnyError::error(e))))?;
 
         let msg = RaftMessage::Vote { payload };
@@ -271,14 +372,14 @@ impl RaftNetworkV2<C> for CortexNetworkConnection {
     async fn full_snapshot(
         &mut self,
         vote: VoteOf<C>,
-        snapshot: SnapshotOf<C>,
+        snapshot: SnapshotOf<C, Self::SnapshotData>,
         _cancel: impl Future<Output = ReplicationClosed> + Send + 'static,
         option: RPCOption,
     ) -> Result<SnapshotResponse<C>, StreamingError<C>> {
         // Serialize full snapshot + metadata
         let snap_data = serde_json::json!({
             "vote": vote,
-            "meta": snapshot.meta,
+            "meta": SnapshotHeader::from(snapshot.meta),
             "data": snapshot.snapshot.into_inner(),
         });
         let payload = serde_json::to_vec(&snap_data)
@@ -427,6 +528,58 @@ impl CortexNetworkConnection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openraft::entry::RaftEntry;
+    use openraft::vote::{leader_id_adv::CommittedLeaderId, RaftLeaderId};
+
+    #[test]
+    fn append_replies_preserve_the_peer_wire_format_and_matching_log() {
+        let id = |index| openraft::LogId::new(CommittedLeaderId::new(2, 1), index);
+        let mut req = AppendEntriesRequest::<C> {
+            vote: VoteOf::<C>::new_committed(2, 1),
+            prev_log_id: Some(id(7)),
+            entries: vec![openraft::alias::EntryOf::<C>::new_blank(id(8))],
+            leader_commit: None,
+        };
+        let success = AppendReply::from_result(Ok(Some(id(8))), req.last_log_id());
+        assert_eq!(serde_json::to_string(&success).unwrap(), r#""Success""#);
+        assert_eq!(success.into_result(&req).unwrap(), Ok(Some(id(8))));
+        let partial = AppendReply::from_result(Ok(Some(id(7))), req.last_log_id());
+        assert_eq!(partial.into_result(&req).unwrap(), Ok(Some(id(7))));
+        assert!(AppendReply::PartialSuccess(Some(id(9)))
+            .into_result(&req)
+            .is_err());
+        let conflict: AppendReply = serde_json::from_str(r#""Conflict""#).unwrap();
+        assert_eq!(
+            conflict.into_result(&req).unwrap(),
+            Err(AppendError::Conflict {
+                log_id: id(7),
+                hint: None,
+            })
+        );
+        let higher = VoteOf::<C>::new(3, 5);
+        assert_eq!(
+            AppendReply::HigherVote(higher).into_result(&req).unwrap(),
+            Err(AppendError::HigherVote(higher))
+        );
+        req.entries.clear();
+        assert_eq!(
+            AppendReply::Success.into_result(&req).unwrap(),
+            Ok(Some(id(7)))
+        );
+        req.prev_log_id = None;
+        assert!(AppendReply::Conflict.into_result(&req).is_err());
+    }
+
+    #[test]
+    fn ordinary_votes_omit_the_new_transfer_field_for_older_peers() {
+        let vote = VoteRequest::<C>::new(VoteOf::<C>::new(2, 1), None);
+        let wire = serde_json::to_value(Ballot::from(vote.clone())).unwrap();
+        assert!(wire.get("leadership_transfer_from").is_none());
+        assert_eq!(
+            serde_json::from_value::<VoteRequest<C>>(wire).unwrap(),
+            vote
+        );
+    }
 
     #[test]
     fn test_raft_message_serialization() {

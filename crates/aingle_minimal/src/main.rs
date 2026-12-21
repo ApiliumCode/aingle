@@ -555,7 +555,7 @@ fn run_benchmark(entries: usize, iterations: usize) -> Result<()> {
             let data = serde_json::json!({
                 "iteration": i,
                 "entry": j,
-                "timestamp": chrono::Utc::now().timestamp_millis(),
+                "timestamp": aingle_time::Timestamp::now().timestamp_millis(),
             });
             node.create_entry(data)?;
         }

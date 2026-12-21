@@ -1,6 +1,7 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
+use ai_fixt::prelude::*;
 use aingle_sqlite::db::WriteManager;
 use aingle_state::mutations;
 use aingle_state::prelude::test_cell_env;
@@ -8,9 +9,7 @@ use aingle_types::sgd_op::SgdOpLight;
 use aingle_types::Timestamp;
 use aingle_zome_types::fixt::*;
 use aingle_zome_types::ValidationStatus;
-use chrono::Duration;
-use chrono::Utc;
-use ai_fixt::prelude::*;
+use time::{Duration, OffsetDateTime};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_sgd_op_query() {
@@ -20,7 +19,7 @@ async fn test_sgd_op_query() {
     // Create some integration values
     let mut expected = Vec::new();
     let mut basis = AnySgdHashFixturator::new(Predictable);
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let same_basis = basis.next().unwrap();
     let mut times = Vec::new();
     times.push(now - Duration::hours(100));

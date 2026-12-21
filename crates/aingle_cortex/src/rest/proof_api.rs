@@ -149,7 +149,7 @@ pub async fn verify_proofs_batch(
                 verifications.push(VerifyProofResponse {
                     proof_id: proof_id.clone(),
                     valid: false,
-                    verified_at: chrono::Utc::now(),
+                    verified_at: aingle_time::Timestamp::now(),
                     details: vec![format!("Verification error: {}", e)],
                     verification_time_us: 0,
                     replay,
@@ -276,7 +276,7 @@ pub async fn get_proof_stats(State(state): State<AppState>) -> Result<Json<Proof
 #[derive(Debug, Serialize)]
 pub struct SubmitProofResponse {
     pub proof_id: ProofId,
-    pub submitted_at: chrono::DateTime<chrono::Utc>,
+    pub submitted_at: aingle_time::Timestamp,
 }
 
 #[derive(Debug, Deserialize)]
@@ -302,7 +302,7 @@ pub struct BatchError {
 pub struct ProofResponse {
     pub id: ProofId,
     pub proof_type: ProofType,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: aingle_time::Timestamp,
     /// Whether the last verification this node ran returned true.
     ///
     /// **An assertion by this server about its own stored data, and a stale one:
@@ -310,7 +310,7 @@ pub struct ProofResponse {
     /// is `false` for a proof that has simply never been verified. Use `replay`
     /// to reach your own verdict.
     pub verified: bool,
-    pub verified_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub verified_at: Option<aingle_time::Timestamp>,
     pub metadata: ProofMetadata,
     pub size_bytes: usize,
     /// The proof bytes, public parameters, public inputs and replay procedure —
@@ -396,7 +396,7 @@ pub struct VerifyProofResponse {
     /// names what was actually computed, and for `well_formedness_only` /
     /// `root_consistency_only` a `true` here establishes nothing about the claim.
     pub valid: bool,
-    pub verified_at: chrono::DateTime<chrono::Utc>,
+    pub verified_at: aingle_time::Timestamp,
     /// Human-readable notes from the verifier. Display text computed by this
     /// server; not covered by anything cryptographic.
     pub details: Vec<String>,

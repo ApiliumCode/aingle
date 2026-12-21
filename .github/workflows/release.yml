@@ -19,9 +19,9 @@ env:
   RUST_VERSION: "1.97.0"
   CARGO_TERM_COLOR: always
   RELEASE_PACKAGES: >-
-    -p aingle_quic -p aingle_graph -p aingle_zk -p ineru -p aingle_ai -p aingle_contracts
-    -p aingle_logic -p aingle_ingest -p aingle_raft -p aingle_minimal
-    -p aingle_viz -p aingle_cortex
+    -p aingle_time -p aingle_graph -p aingle_zk -p ineru -p kaneru
+    -p aingle_ingest -p aingle_ai -p aingle_logic -p aingle_wal -p aingle_raft
+    -p aingle_minimal -p aingle_viz -p aingle_cortex
 
 jobs:
   verify:
@@ -47,9 +47,9 @@ jobs:
       - name: Audit dependencies
         run: |
           cargo install cargo-audit --locked
-          cargo audit
-          for lock in crates/aingle_sqlite/Cargo.lock crates/test_utils/wasm/wasm_workspace/Cargo.lock examples/semantic_compliance/Cargo.lock; do
-            cargo audit --no-fetch --file "$lock"
+          cargo audit --deny warnings
+          for lock in crates/aingle_sqlite/Cargo.lock crates/test_utils/wasm/wasm_workspace/Cargo.lock examples/semantic_compliance/Cargo.lock examples/esp32_ble_node/Cargo.lock; do
+            cargo audit --deny warnings --no-fetch --file "$lock"
           done
       - name: Verify the publishable crates together
         run: cargo publish --locked --dry-run $RELEASE_PACKAGES

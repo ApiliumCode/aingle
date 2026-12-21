@@ -12,7 +12,7 @@ pub struct Timestamp(pub u64);
 impl Timestamp {
     /// Returns the current timestamp.
     pub fn now() -> Self {
-        let now = chrono::Utc::now();
+        let now = aingle_time::Timestamp::now();
         let micros = (now.timestamp() as u64) * 1_000_000 + (now.timestamp_subsec_micros() as u64);
         Self(micros)
     }

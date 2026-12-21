@@ -349,7 +349,7 @@ impl SmartNode {
         let content = format!(
             "{{\"alert\":\"{}\",\"timestamp\":{}}}",
             message,
-            chrono::Utc::now().timestamp()
+            aingle_time::Timestamp::now().timestamp()
         );
         let entry = Entry {
             entry_type: EntryType::App,

@@ -5,6 +5,45 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - Unreleased
+
+### Breaking changes
+- Replace `chrono::DateTime<Utc>` with `aingle_time::Timestamp` across the
+  graph, WAL, proofs and Córtex. Use `Timestamp::now()`, parse RFC 3339 with
+  `str::parse` and use `aingle_time::Duration` for arithmetic.
+  Stored timestamps still use `Z`. The DAG v1 and WAL hash inputs retain
+  `+00:00` and the original fractional precision. Existing data needs no
+  timestamp rewrite. GraphQL keeps the `DateTime` scalar.
+- Update the cluster implementation to OpenRaft 0.10.2. The HTTP transport
+  keeps the existing snapshot identifiers and append response format.
+  A write with an uncertain outcome now returns HTTP 409. Verify the
+  committed state before retrying.
+- The standalone Wasm fixtures and SQLite use the same MessagePack codec.
+  Update legacy hosts and guests together. The new reader accepts old unit
+  variants, but 0.14-only readers may reject new ones.
+
+### Changed
+- Run WebRTC signaling on smol. ESP32 BLE uses esp32-nimble 0.13 and
+  heapless 0.9.4. The board driver lives in the firmware example.
+  Firmware workspaces need the temporary build-time patch
+  shown in the ESP32 example until the upstream macro drops Chrono.
+- Check all five tracked lockfiles for new Cargo Audit warnings in CI
+  and before release. Remove the obsolete async-std exception.
+
+### Security
+- Córtex validates Raft votes, log continuity and snapshot metadata before
+  handing requests to OpenRaft. Malformed RPCs return a generic client error.
+  Snapshot transfers share a bounded pool per server and accept identical
+  retries without overwriting previously received bytes.
+- MCP OAuth requires HTTPS for signing key discovery, including redirects.
+  Configure an HTTPS JWKS endpoint before upgrading an OAuth-enabled server.
+- CI and security workflows request read-only repository contents.
+- The visualization client logs event names as data. Ingestion tests keep
+  excluded paths out of failure messages. The compliance example keeps
+  account counts in the report and omits them from console output.
+- Authentication, DTLS and commitment tests generate fresh inputs per test
+  while retaining deterministic comparisons within each test.
+
 ## [0.10.0] - 2026-12-21
 
 **Signed RDF indexes and authenticated replication.** Córtex can serve

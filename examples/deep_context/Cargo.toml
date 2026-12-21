@@ -5,7 +5,7 @@
 name = "deep-context"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.83"
+rust-version = "1.91"
 authors = ["AIngle Contributors <hello@apilium.com>"]
 description = "Deep Context - Semantic Git that captures the 'why' behind code decisions"
 license = "Apache-2.0"
@@ -27,7 +27,7 @@ dialoguer = "0.11"
 indicatif = "0.17"
 
 # Time
-chrono = { version = "0.4", features = ["serde"] }
+aingle_time = { version = "0.11.0", path = "../../crates/aingle_time" }
 
 # Error handling
 anyhow = "1.0"

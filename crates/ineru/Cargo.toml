@@ -1,6 +1,6 @@
 [package]
 name = "ineru"
-version = "0.7.7"
+version = "0.7.8"
 description = "Ineru: Neural-inspired memory system for AIngle AI agents"
 license = "Apache-2.0 OR LicenseRef-Commercial"
 repository = "https://github.com/ApiliumCode/aingle"
@@ -34,7 +34,7 @@ bincode = "2.0"
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 
 # Time
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+aingle_time = { version = "0.11.0", path = "../aingle_time" }
 
 # Logging
 log = "0.4"

@@ -19,7 +19,7 @@ automap = { version = "0.1", features = ["serde"] }
 backtrace = "0.3.27"
 base64 = "0.22"
 cfg-if = "0.1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+time = "0.3.47"
 derive_more = "0.99.3"
 either = "1.5"
 ai_fixt = { path = "../ai_fixt", version = "0.0.1" }
@@ -47,7 +47,7 @@ serde_yml = "0.0.12"
 shrinkwraprs = "0.3.0"
 strum = "0.26"
 strum_macros = "0.26"
-tempdir = "0.3.7"
+tempfile = "3"
 thiserror = "2.0"
 tokio = { version = "1", features = [ "rt" ] }
 aingle_util = { version = "0.0.1", path = "../aingle_util", features = ["backtrace"] }
@@ -66,3 +66,7 @@ tokio = { version = "1", features = [ "full" ] }
 default = ["fixturators", "test_utils"]
 fixturators = ["aingle_zome_types/fixturators"]
 test_utils = ["aingle_zome_types/test_utils", "arbitrary", "ai_hash/arbitrary", "mr_bundle/arbitrary"]
+
+# The published middleware requires rmp-serde 0.14, which cannot build with rmp 0.8.15.
+[patch.crates-io]
+aingle_middleware_bytes = { path = "../aingle_sqlite/vendor/aingle_middleware_bytes" }

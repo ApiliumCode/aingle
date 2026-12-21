@@ -48,7 +48,7 @@ impl EnvWrite {
 
     /// Test constructor
     pub fn test(
-        tmpdir: &tempdir::TempDir,
+        tmpdir: &tempfile::TempDir,
         kind: DbKind,
         keystore: KeystoreSender,
     ) -> DatabaseResult<Self> {

@@ -380,7 +380,7 @@ pub async fn checkpoint(
     let s = memory.stats();
     let label = req
         .label
-        .unwrap_or_else(|| format!("checkpoint-{}", chrono::Utc::now().timestamp()));
+        .unwrap_or_else(|| format!("checkpoint-{}", aingle_time::Timestamp::now().timestamp()));
 
     let checkpoint_data = serde_json::json!({
         "label": label,
@@ -388,7 +388,7 @@ pub async fn checkpoint(
         "ltm_entity_count": s.ltm_entity_count,
         "ltm_link_count": s.ltm_link_count,
         "total_memory_bytes": s.total_memory_bytes,
-        "created_at": chrono::Utc::now().to_rfc3339(),
+        "created_at": aingle_time::Timestamp::now().to_rfc3339(),
     });
 
     let proof_req = crate::proofs::SubmitProofRequest {

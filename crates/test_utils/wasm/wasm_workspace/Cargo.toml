@@ -48,6 +48,9 @@ opt-level = "z"
 
 
 [patch.crates-io]
+# Use the same maintained MessagePack codec as the standalone SQLite build.
+aingle_middleware_bytes = { path = "../../../aingle_sqlite/vendor/aingle_middleware_bytes" }
+
 # Using Git refs for CI compatibility
 aingle_wasmer_common = { git = "https://github.com/ApiliumCode/aingle-wasmer.git", branch = "main" }
 aingle_wasmer_guest = { git = "https://github.com/ApiliumCode/aingle-wasmer.git", branch = "main" }

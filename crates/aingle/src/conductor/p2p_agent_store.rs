@@ -148,23 +148,11 @@ pub fn dump_state(env: EnvRead, cell_id: Option<CellId>) -> StateQueryResult<P2p
     for info in agent_infos {
         let mut dump = String::new();
 
-        use chrono::{DateTime, Duration, NaiveDateTime, Utc};
-        let duration = Duration::milliseconds(info.signed_at_ms as i64);
-        let s = duration.num_seconds();
-        let n = duration.clone().to_std().unwrap().subsec_nanos();
-        let dt = DateTime::<Utc>::from_utc(NaiveDateTime::from_timestamp(s, n), Utc);
-        let duration = Duration::milliseconds(info.expires_at_ms as i64);
-        let s = duration.num_seconds();
-        let n = duration.clone().to_std().unwrap().subsec_nanos();
-        let exp = DateTime::<Utc>::from_utc(NaiveDateTime::from_timestamp(s, n), Utc);
-        let now = Utc::now();
-
-        writeln!(dump, "signed at {}", dt).ok();
+        use aingle_types::timestamp::{format_agent_times, now};
         writeln!(
             dump,
-            "expires at {} in {}mins",
-            exp,
-            (exp - now).num_minutes()
+            "{}",
+            format_agent_times(info.signed_at_ms, info.expires_at_ms, now())
         )
         .ok();
         writeln!(dump, "urls: {:?}", info.url_list).ok();

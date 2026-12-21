@@ -207,8 +207,12 @@ async fn authenticated_join_and_replication_preserve_https_on_leader_redirects()
         .peers
         .push(first.trim_start_matches("https://").to_owned());
     let (second, h2) = start(&follower).await;
+    // A heartbeat can identify the leader before the follower has received
+    // the membership entry containing its REST address. Both are required
+    // to redirect a join or leave request without guessing the destination.
+    let leader_addr = first.strip_prefix("https://").unwrap();
     wait_for(&rest, &format!("{second}/api/v1/cluster/status"), |v| {
-        v["leader_id"] == 1
+        v["leader_id"] == 1 && v["leader_addr"] == leader_addr
     })
     .await;
     let peer = ca.client(Some(&ca));
@@ -308,4 +312,96 @@ async fn rpc_checks_server_issuer_and_ip_before_sending_the_secret() {
         assert_eq!(received.load(std::sync::atomic::Ordering::SeqCst), trusted);
         assert_eq!(result.is_ok(), trusted);
     }
+}
+
+#[tokio::test]
+async fn authenticated_rpc_rejects_malformed_input_before_changing_cluster_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let ca = Authority::new();
+    let node = ca.node(dir.path(), 1, "127.0.0.1");
+    let (url, handle) = start(&node).await;
+    let peer = ca.client(Some(&ca));
+    let status = format!("{url}/api/v1/cluster/status");
+    wait_for(&peer, &status, |s| s["leader_id"] == 1).await;
+
+    let read = || async {
+        peer.get(&status)
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+    };
+    let before = read().await;
+    for path in ["vote", "append-entries", "snapshot", "snapshot-chunk"] {
+        let response = peer
+            .post(format!("{url}/internal/raft/{path}"))
+            .header("x-cluster-secret", SECRET)
+            .header("content-type", "application/octet-stream")
+            .body(b"{".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert!(!response.text().await.unwrap().contains("Deserialize"));
+    }
+    let after = read().await;
+    assert_eq!(before["leader_id"], after["leader_id"]);
+    assert_eq!(before["term"], after["term"]);
+    assert_eq!(before["last_applied"], after["last_applied"]);
+    handle.abort();
+}
+
+#[tokio::test]
+async fn snapshot_chunks_require_contiguous_offsets_and_stable_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let ca = Authority::new();
+    let node = ca.node(dir.path(), 1, "127.0.0.1");
+    let (url, handle) = start(&node).await;
+    let peer = ca.client(Some(&ca));
+    wait_for(&peer, &format!("{url}/api/v1/cluster/status"), |s| {
+        s["leader_id"] == 1
+    })
+    .await;
+    let endpoint = format!("{url}/internal/raft/snapshot-chunk");
+    let post = |offset: u64, total: u64, last: bool, data: &[u8]| {
+        let message = aingle_raft::network::RaftMessage::SnapshotChunk {
+            snapshot_id: "snap-test-1".into(),
+            offset,
+            total_size: total,
+            is_final: last,
+            data: data.to_vec(),
+        };
+        peer.post(&endpoint)
+            .header("x-cluster-secret", SECRET)
+            .header("content-type", "application/octet-stream")
+            .body(serde_json::to_vec(&message).unwrap())
+            .send()
+    };
+    let first = post(0, 6, false, b"ab").await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let retry = post(0, 6, false, b"ab").await.unwrap();
+    assert_eq!(retry.status(), StatusCode::OK);
+    assert_eq!(
+        retry.json::<serde_json::Value>().await.unwrap()["SnapshotChunkAck"]["next_offset"],
+        2
+    );
+    for (offset, total, last, data) in [
+        (3, 6, false, &b"d"[..]),
+        (0, 6, false, b"xy"),
+        (2, 9, false, b"c"),
+        (2, 6, true, b"c"),
+        (2, 6, false, b"cdef"),
+        (2, 6, false, b""),
+        (2, 6, true, b"cdefg"),
+    ] {
+        let response = post(offset, total, last, data).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let valid = post(2, 6, false, b"cd").await.unwrap();
+    assert_eq!(valid.status(), StatusCode::OK);
+    let invalid_envelope = post(4, 6, true, b"ef").await.unwrap();
+    assert_eq!(invalid_envelope.status(), StatusCode::BAD_REQUEST);
+    handle.abort();
 }

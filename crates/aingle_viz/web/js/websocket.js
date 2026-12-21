@@ -86,7 +86,7 @@ class WebSocketManager {
             try {
                 handler(data);
             } catch (e) {
-                console.error(`Error in ${event} handler:`, e);
+                console.error('Error in %s handler:', event, e);
             }
         });
     }

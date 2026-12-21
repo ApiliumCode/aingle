@@ -69,7 +69,7 @@ pub struct CanonicalAction {
     /// Per-author sequence number.
     pub seq: u64,
     /// The timestamp in the one textual rendering that was hashed (RFC 3339 as
-    /// produced by `DateTime::to_rfc3339`).
+    /// produced by `Timestamp::to_rfc3339`).
     pub timestamp_rfc3339: String,
     /// The payload as JSON. These bytes are the signed record of what changed.
     pub payload_json: String,
@@ -162,14 +162,14 @@ mod tests {
     use super::*;
     use crate::dag::{DagPayload, MemoryOpKind, Provenance, TripleInsertPayload};
     use crate::NodeId;
-    use chrono::{TimeZone, Utc};
+    use aingle_time::Timestamp;
 
     fn action_with(payload: DagPayload, parents: Vec<DagActionHash>, author: NodeId) -> DagAction {
         DagAction {
             parents,
             author,
             seq: 7,
-            timestamp: Utc.timestamp_opt(1_700_000_000, 123_456_000).unwrap(),
+            timestamp: Timestamp::from_timestamp(1_700_000_000, 123_456_000).unwrap(),
             payload,
             signature: None,
         }
@@ -325,7 +325,7 @@ mod tests {
             parents: vec![],
             author: NodeId::named("aingle:system"),
             seq: 0,
-            timestamp: chrono::DateTime::from_timestamp(0, 0).unwrap(),
+            timestamp: aingle_time::Timestamp::from_timestamp(0, 0).unwrap(),
             payload: DagPayload::Genesis {
                 triple_count: 0,
                 description: "Migration from v0.5.0".into(),
