@@ -42,15 +42,21 @@ use smol::channel::{Receiver, Sender};
 #[cfg(feature = "webrtc")]
 use smol::lock::RwLock;
 #[cfg(feature = "webrtc")]
-use webrtc::api::APIBuilder;
+use webrtc::{
+    data_channel::DataChannel,
+    peer_connection::{
+        PeerConnection as RtcPeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
+        RTCConfigurationBuilder, RTCIceServer,
+    },
+    runtime::SmolRuntime,
+};
+
+// Signaling is managed by WebRtcServer. Use the driver's default callbacks.
 #[cfg(feature = "webrtc")]
-use webrtc::data_channel::RTCDataChannel;
+struct PeerEvents;
+
 #[cfg(feature = "webrtc")]
-use webrtc::ice_transport::ice_server::RTCIceServer;
-#[cfg(feature = "webrtc")]
-use webrtc::peer_connection::configuration::RTCConfiguration;
-#[cfg(feature = "webrtc")]
-use webrtc::peer_connection::RTCPeerConnection;
+impl PeerConnectionEventHandler for PeerEvents {}
 
 /// Signaling message for WebRTC peer negotiation
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,15 +224,12 @@ pub struct WebRtcServer {
     running: bool,
     /// Local peer ID
     local_peer_id: String,
-    /// WebRTC API instance
-    #[cfg(feature = "webrtc")]
-    api: Option<webrtc::api::API>,
     /// RTCPeerConnections indexed by peer ID
     #[cfg(feature = "webrtc")]
-    rtc_peers: HashMap<String, Arc<RTCPeerConnection>>,
+    rtc_peers: HashMap<String, Arc<dyn RtcPeerConnection>>,
     /// Data channels indexed by peer ID
     #[cfg(feature = "webrtc")]
-    data_channels: HashMap<String, Arc<RTCDataChannel>>,
+    data_channels: HashMap<String, Arc<dyn DataChannel>>,
     /// Channel for receiving messages from data channels
     #[cfg(feature = "webrtc")]
     message_rx: Option<Receiver<(String, Vec<u8>)>>,
@@ -247,8 +250,6 @@ impl WebRtcServer {
             peers: HashMap::new(),
             running: false,
             local_peer_id,
-            #[cfg(feature = "webrtc")]
-            api: None,
             #[cfg(feature = "webrtc")]
             rtc_peers: HashMap::new(),
             #[cfg(feature = "webrtc")]
@@ -288,10 +289,6 @@ impl WebRtcServer {
 
         #[cfg(feature = "webrtc")]
         {
-            // Initialize WebRTC API
-            let api = APIBuilder::new().build();
-            self.api = Some(api);
-
             // Create message channels for data channel communication
             let (tx, rx) = smol::channel::unbounded();
             self.message_tx = Some(tx);
@@ -329,13 +326,12 @@ impl WebRtcServer {
             // Clear data channels
             self.data_channels.clear();
 
-            // Drop API
-            self.api = None;
+            self.message_rx = None;
+            self.message_tx = None;
         }
 
         // Close all peer connections
-        for (peer_id, mut peer) in self.peers.drain() {
-            peer.state = ConnectionState::Closed;
+        for (peer_id, _) in self.peers.drain() {
             log::debug!("Closed connection to peer: {}", peer_id);
         }
 
@@ -364,10 +360,9 @@ impl WebRtcServer {
 
         #[cfg(feature = "webrtc")]
         {
-            let api = self
-                .api
-                .as_ref()
-                .ok_or_else(|| Error::network("WebRTC API not initialized".to_string()))?;
+            if !self.running {
+                return Err(Error::network("WebRTC server is stopped".to_string()));
+            }
 
             // Configure ICE servers
             let mut ice_servers = vec![RTCIceServer {
@@ -385,14 +380,15 @@ impl WebRtcServer {
                 });
             }
 
-            let rtc_config = RTCConfiguration {
-                ice_servers,
-                ..Default::default()
-            };
-
-            // Create new RTCPeerConnection
-            let pc = api
-                .new_peer_connection(rtc_config)
+            let rtc_config = RTCConfigurationBuilder::new()
+                .with_ice_servers(ice_servers)
+                .build();
+            let pc = PeerConnectionBuilder::new()
+                .with_configuration(rtc_config)
+                .with_runtime(Arc::new(SmolRuntime))
+                .with_handler(Arc::new(PeerEvents))
+                .with_udp_addrs(vec!["0.0.0.0:0"])
+                .build()
                 .await
                 .map_err(|e| Error::network(format!("Failed to create peer connection: {}", e)))?;
 
@@ -444,8 +440,7 @@ impl WebRtcServer {
             self.data_channels.remove(peer_id);
         }
 
-        if let Some(mut peer) = self.peers.remove(peer_id) {
-            peer.state = ConnectionState::Closed;
+        if self.peers.remove(peer_id).is_some() {
             log::info!("Disconnected from peer: {}", peer_id);
             Ok(())
         } else {
@@ -475,7 +470,7 @@ impl WebRtcServer {
                 .ok_or_else(|| Error::network(format!("Data channel not found: {}", peer_id)))?;
 
             // Send via data channel
-            dc.send(&bytes::Bytes::from(payload.clone()))
+            dc.send(bytes::BytesMut::from(payload.as_slice()))
                 .await
                 .map_err(|e| Error::network(format!("Failed to send: {}", e)))?;
         }
@@ -1171,6 +1166,27 @@ mod tests {
         assert!(!server.is_running());
         assert_eq!(server.peer_count(), 0);
         assert!(!server.local_peer_id().is_empty());
+    }
+
+    #[test]
+    #[cfg(feature = "webrtc")]
+    fn data_channel_lifecycle_uses_smol() {
+        smol::block_on(async {
+            let mut server = WebRtcServer::new(WebRtcConfig::with_stun("stun:127.0.0.1:3478"));
+            assert!(server.connect("local").await.is_err());
+            server.start().await.unwrap();
+            server.connect("local").await.unwrap();
+            assert_eq!(server.rtc_peers.len(), 1);
+            assert_eq!(server.data_channels.len(), 1);
+            assert!(server.connect("local").await.is_err());
+            server.disconnect("local").await.unwrap();
+            assert!(server.data_channels.is_empty());
+            server.connect("other").await.unwrap();
+            server.stop().await.unwrap();
+            assert!(server.rtc_peers.is_empty());
+            assert!(server.data_channels.is_empty());
+            assert!(!server.is_running());
+        });
     }
 
     #[test]

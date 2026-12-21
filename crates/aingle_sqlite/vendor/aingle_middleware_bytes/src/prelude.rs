@@ -1,0 +1,16 @@
+pub use serde::Deserialize;
+pub use serde::Serialize;
+
+/// allow downstream consumers to forget to pull in basic try_from/try_into methods
+pub use std::convert::TryFrom;
+pub use std::convert::TryInto;
+
+/// this is everything downstream consumers need from this crate
+pub use crate::aingle_serial;
+pub use crate::SerializedBytes;
+pub use crate::SerializedBytesError;
+pub use crate::UnsafeBytes;
+pub use aingle_middleware_bytes_derive::SerializedBytes;
+
+pub use crate::decode;
+pub use crate::encode;

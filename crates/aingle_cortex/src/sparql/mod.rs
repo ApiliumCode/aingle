@@ -3,9 +3,12 @@
 
 //! SPARQL query engine for Córtex
 //!
-//! Provides SPARQL 1.1 query support for the AIngle graph.
+//! Queries read the current default graph. The signed action history stays
+//! in the DAG and is never rewritten or copied into a second store.
 
+mod dataset;
 mod executor;
+pub mod native;
 mod parser;
 
 pub use executor::*;
@@ -19,9 +22,17 @@ use crate::state::AppState;
 
 /// Create SPARQL router
 pub fn router() -> Router<AppState> {
-    Router::new()
+    let router = Router::new()
         .route("/sparql", post(execute_sparql))
-        .route("/api/v1/sparql", post(execute_sparql))
+        .route("/api/v1/sparql", post(execute_sparql));
+    #[cfg(feature = "dag")]
+    let router = router
+        .route("/api/v1/indexes/{digest}/sparql", post(native::select))
+        .route(
+            "/api/v1/indexes/{digest}/provenance",
+            axum::routing::get(native::provenance),
+        );
+    router
 }
 
 /// SPARQL query request
@@ -30,9 +41,9 @@ pub fn router() -> Router<AppState> {
 pub struct SparqlRequest {
     /// SPARQL query string
     pub query: String,
-    /// Default graph URI (optional)
+    /// Reserved. Omit to use the native default graph.
     pub default_graph: Option<String>,
-    /// Named graph URIs (optional)
+    /// Reserved. Named graphs are unavailable, so omit or leave empty.
     pub named_graphs: Option<Vec<String>>,
 }
 
@@ -44,13 +55,13 @@ pub struct SparqlResponse {
     /// Variable names (for SELECT queries)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variables: Option<Vec<String>>,
-    /// Result bindings (for SELECT queries)
+    /// SELECT bindings or CONSTRUCT/DESCRIBE triples.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bindings: Option<Vec<serde_json::Value>>,
     /// Boolean result (for ASK queries)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub boolean: Option<bool>,
-    /// Triple count (for CONSTRUCT queries)
+    /// Number of distinct triples returned by CONSTRUCT or DESCRIBE.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub triple_count: Option<usize>,
     /// Execution time in milliseconds

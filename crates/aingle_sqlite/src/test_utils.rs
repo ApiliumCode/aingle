@@ -8,7 +8,7 @@ use crate::db::DbWrite;
 use aingle_zome_types::test_utils::fake_cell_id;
 use shrinkwraprs::Shrinkwrap;
 use std::sync::Arc;
-use tempdir::TempDir;
+use tempfile::TempDir;
 
 /// Create a [TestDb] of [DbKind::Cell], backed by a temp directory.
 pub fn test_cell_db() -> TestDb {
@@ -17,7 +17,7 @@ pub fn test_cell_db() -> TestDb {
 }
 
 fn test_db(kind: DbKind) -> TestDb {
-    let tmpdir = Arc::new(TempDir::new("aingle-test-environments").unwrap());
+    let tmpdir = Arc::new(TempDir::with_prefix("aingle-test-environments").unwrap());
     TestDb {
         db: DbWrite::new(tmpdir.path(), kind).expect("Couldn't create test database"),
         tmpdir,
@@ -26,7 +26,7 @@ fn test_db(kind: DbKind) -> TestDb {
 
 /// Create a fresh set of test environments with a new TempDir
 pub fn test_dbs() -> TestDbs {
-    let tempdir = TempDir::new("aingle-test-environments").unwrap();
+    let tempdir = TempDir::with_prefix("aingle-test-environments").unwrap();
     TestDbs::new(tempdir)
 }
 
@@ -74,7 +74,7 @@ impl TestDbs {
         use DbKind::*;
         let conductor = DbWrite::new(tempdir.path(), Conductor).unwrap();
         let wasm = DbWrite::new(tempdir.path(), Wasm).unwrap();
-        let space = Arc::new(kitsune_p2p::KitsuneSpace(vec![0; 36]));
+        let space = Arc::new(kitsune_p2p_types::bin_types::KitsuneSpace(vec![0; 36]));
         let p2p_agent_store = DbWrite::new(tempdir.path(), P2pAgentStore(space.clone())).unwrap();
         let p2p_metrics = DbWrite::new(tempdir.path(), P2pMetrics(space)).unwrap();
         Self {

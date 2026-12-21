@@ -5,7 +5,9 @@
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, Content, ErrorData, ServerCapabilities, ServerInfo};
+use rmcp::model::{
+    CallToolResult, ContentBlock as Content, ErrorData, ServerCapabilities, ServerConfig,
+};
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
 
 use crate::state::AppState;
@@ -1602,28 +1604,29 @@ impl AingleMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let Parameters(req) = params;
         let query_text = req.query.clone();
-        let mut resp = crate::service::sparql::execute(&self.state, req)
+        let pol = self.state.mcp_policy_snapshot();
+        // A projected row or a count can lose every path that made it private.
+        // Apply the same folder policy to both endpoints before evaluation.
+        let visible = |t: &aingle_graph::Triple| {
+            !t.subject.as_name().is_some_and(|s| pol.is_hidden(s))
+                && !matches!(&t.object, aingle_graph::Value::Node(node)
+                    if node.as_name().is_some_and(|s| pol.is_hidden(s)))
+        };
+        let mut resp = crate::service::sparql::execute_filtered(&self.state, req, &visible)
             .await
             .map_err(super::convert::to_mcp_error)?;
-        let pol = self.state.mcp_policy_snapshot();
-        if !pol.excluded_folders.is_empty() {
-            // SELECT / CONSTRUCT / DESCRIBE: drop any result row that binds a
-            // value referencing an excluded note path.
-            if let Some(rows) = resp.bindings.as_mut() {
-                rows.retain(|row| !binding_hidden(&pol, row));
-                if resp.triple_count.is_some() {
-                    resp.triple_count = Some(rows.len());
-                }
+        // Check paths synthesized by expressions and graph templates too.
+        if let Some(rows) = resp.bindings.as_mut() {
+            rows.retain(|row| !binding_hidden(&pol, row));
+            if resp.triple_count.is_some() {
+                resp.triple_count = Some(rows.len());
             }
-            // ASK yields only a boolean, so there is no row to filter. Refuse the
-            // query if its text names an excluded path — answering true/false
-            // would itself leak the existence of a hidden note.
-            if resp.boolean.is_some() && pol.text_references_excluded(&query_text) {
-                return Ok(CallToolResult::error(vec![Content::text(
-                    "SPARQL ASK over an excluded folder is not allowed while folder \
-                     exclusions are active.",
-                )]));
-            }
+        }
+        if resp.boolean.is_some() && pol.text_references_excluded(&query_text) {
+            return Ok(CallToolResult::error(vec![Content::text(
+                "SPARQL ASK over an excluded folder is not allowed while folder \
+                 exclusions are active.",
+            )]));
         }
         Ok(CallToolResult::success(vec![Content::json(resp)?]))
     }
@@ -1786,16 +1789,16 @@ impl ServerHandler for AingleMcp {
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         if let Some(denied) = self.gate(&request.name) {
-            return Ok(denied);
+            return Ok(denied.into());
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         self.tool_router.call(tcc).await
     }
 
-    fn get_info(&self) -> ServerInfo {
-        let mut info = ServerInfo::default();
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::default();
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.instructions = Some(
             "AIngle Córtex MCP server: tools for querying and mutating \
@@ -2133,6 +2136,44 @@ mod policy_enforcement_tests {
             !dump.contains("Personal/Finanzas"),
             "excluded-folder triples must be hidden: {dump}"
         );
+    }
+
+    #[cfg(feature = "sparql")]
+    #[tokio::test]
+    async fn sparql_counts_only_visible_edges_before_projecting_away_paths() {
+        use aingle_graph::{NodeId, Predicate, Triple, Value};
+
+        let state = AppState::with_db_path(":memory:", None).unwrap();
+        state.set_mcp_policy(McpPolicy {
+            excluded_folders: vec!["Private".into()],
+            permission: Permission::ReadOnly,
+            require_grounding: false,
+        });
+        for (from, to) in [
+            ("public.md", "other.md"),
+            ("Private/secret.md", "other.md"),
+            ("public.md", "Private/secret.md"),
+            ("old-archived/note.md", "other.md"),
+        ] {
+            state
+                .graph
+                .read()
+                .await
+                .insert(Triple::new(
+                    NodeId::named(from),
+                    Predicate::named("urn:links"),
+                    Value::Node(NodeId::named(to)),
+                ))
+                .unwrap();
+        }
+        let mcp = AingleMcp::new(state);
+        let req = crate::sparql::SparqlRequest {
+            query: "SELECT (COUNT(*) AS ?n) WHERE { ?s <urn:links> ?o }".into(),
+            default_graph: None,
+            named_graphs: None,
+        };
+        let result = mcp.aingle_sparql(Parameters(req)).await.unwrap();
+        assert_eq!(json_of(&result)["bindings"], serde_json::json!([{"n":"1"}]));
     }
 
     /// `aingle_sparql` `SELECT ?s ?p ?o` must not bind any row that references

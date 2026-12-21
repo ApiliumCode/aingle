@@ -48,19 +48,24 @@ pub fn parse_sparql(query: &str) -> Result<ParsedQuery> {
 
 /// Extract variable names from a SELECT query
 pub fn extract_variables(query: &ParsedQuery) -> Vec<String> {
-    match &query.query {
-        Query::Select { .. } => {
-            // Extract variables from the pattern
-            // This is a simplified implementation
-            vec!["s".to_string(), "p".to_string(), "o".to_string()]
-        }
-        _ => vec![],
+    let mut variables = Vec::new();
+    if let Query::Select { pattern, .. } = &query.query {
+        pattern.on_in_scope_variable(|v| variables.push(v.as_str().to_owned()));
     }
+    variables
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extract_variables_respects_projection_and_aliases() {
+        let query = parse_sparql(
+            "SELECT ?author (COUNT(*) AS ?n) WHERE { ?work <urn:by> ?author } GROUP BY ?author LIMIT 2",
+        ).unwrap();
+        assert_eq!(extract_variables(&query), ["author", "n"]);
+    }
 
     #[test]
     fn test_parse_select() {

@@ -47,6 +47,9 @@ type LocalGraphCache = std::sync::Mutex<
 pub struct AppState {
     /// A thread-safe reference to the graph database.
     pub graph: Arc<RwLock<GraphDB>>,
+    /// Immutable, separately authorized RDF projection pinned by the node.
+    #[cfg(all(feature = "dag", feature = "sparql"))]
+    pub(crate) native_index: Option<Arc<crate::sparql::native::Mount>>,
     /// A thread-safe reference to the logic and validation engine.
     ///
     /// Loaded from [`crate::pol::configured_engine`], so a node starts with a
@@ -171,6 +174,8 @@ impl AppState {
 
         Ok(Self {
             graph: Arc::new(RwLock::new(graph)),
+            #[cfg(all(feature = "dag", feature = "sparql"))]
+            native_index: None,
             logic: Arc::new(RwLock::new(logic)),
             memory: Arc::new(RwLock::new(memory)),
             embedder: std::sync::Arc::new(HashEmbedder::new()),
@@ -230,6 +235,8 @@ impl AppState {
 
         Self {
             graph: Arc::new(RwLock::new(graph)),
+            #[cfg(all(feature = "dag", feature = "sparql"))]
+            native_index: None,
             logic: Arc::new(RwLock::new(logic)),
             memory: Arc::new(RwLock::new(memory)),
             embedder: std::sync::Arc::new(HashEmbedder::new()),
@@ -289,6 +296,8 @@ impl AppState {
 
         Ok(Self {
             graph: Arc::new(RwLock::new(graph)),
+            #[cfg(all(feature = "dag", feature = "sparql"))]
+            native_index: None,
             logic: Arc::new(RwLock::new(logic)),
             memory: Arc::new(RwLock::new(memory)),
             embedder: std::sync::Arc::new(HashEmbedder::new()),
@@ -465,6 +474,8 @@ impl AppState {
 
         Ok(Self {
             graph: Arc::new(RwLock::new(graph)),
+            #[cfg(all(feature = "dag", feature = "sparql"))]
+            native_index: None,
             logic: Arc::new(RwLock::new(logic)),
             memory: Arc::new(RwLock::new(memory)),
             embedder,

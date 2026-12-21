@@ -10,7 +10,7 @@ use curve25519_dalek::{
     ristretto::{CompressedRistretto, RistrettoPoint},
     scalar::Scalar,
 };
-use rand::rngs::OsRng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
 
@@ -40,7 +40,7 @@ impl SchnorrProof {
         let g = RISTRETTO_BASEPOINT_POINT;
 
         // 1. Generate random k
-        let k = Scalar::random(&mut OsRng);
+        let k = Scalar::random(&mut UnwrapErr(SysRng));
 
         // 2. Compute R = k*G
         let r = g * k;
@@ -121,7 +121,7 @@ impl EqualityProof {
         let r_diff = blinding1 - blinding2;
 
         // Schnorr proof of knowledge of r_diff
-        let k = Scalar::random(&mut OsRng);
+        let k = Scalar::random(&mut UnwrapErr(SysRng));
         let r = h * k;
 
         let mut hasher = Sha256::new();
@@ -329,7 +329,7 @@ impl ProofData {
     pub fn prove_knowledge_bound(secret: &Scalar, statement: &[u8]) -> Self {
         let g = RISTRETTO_BASEPOINT_POINT;
         let p = g * secret;
-        let k = Scalar::random(&mut OsRng);
+        let k = Scalar::random(&mut UnwrapErr(SysRng));
         let r = g * k;
 
         let challenge_bytes: [u8; 32] = Sha256::digest(knowledge_v2_challenge_preimage(
@@ -361,7 +361,7 @@ impl ProofData {
         let diff = commitment1 - commitment2;
         let r_diff = blinding1 - blinding2;
 
-        let k = Scalar::random(&mut OsRng);
+        let k = Scalar::random(&mut UnwrapErr(SysRng));
         let r = h * k;
 
         let challenge_bytes: [u8; 32] = Sha256::digest(equality_v2_challenge_preimage(
@@ -863,7 +863,7 @@ mod tests {
 
     #[test]
     fn test_schnorr_proof() {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = b"test message";
 
@@ -876,9 +876,9 @@ mod tests {
 
     #[test]
     fn test_schnorr_proof_wrong_public_key() {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
-        let wrong_public = RISTRETTO_BASEPOINT_POINT * Scalar::random(&mut OsRng);
+        let wrong_public = RISTRETTO_BASEPOINT_POINT * Scalar::random(&mut UnwrapErr(SysRng));
         let message = b"test message";
 
         let proof = SchnorrProof::prove_knowledge(&secret, &public, message);
@@ -890,8 +890,8 @@ mod tests {
     #[test]
     fn test_equality_proof() {
         let value = 42u64;
-        let r1 = Scalar::random(&mut OsRng);
-        let r2 = Scalar::random(&mut OsRng);
+        let r1 = Scalar::random(&mut UnwrapErr(SysRng));
+        let r2 = Scalar::random(&mut UnwrapErr(SysRng));
 
         let g = RISTRETTO_BASEPOINT_POINT;
         let h = generator_h();
@@ -908,8 +908,8 @@ mod tests {
     fn test_equality_proof_different_values() {
         let value1 = 42u64;
         let value2 = 43u64;
-        let r1 = Scalar::random(&mut OsRng);
-        let r2 = Scalar::random(&mut OsRng);
+        let r1 = Scalar::random(&mut UnwrapErr(SysRng));
+        let r2 = Scalar::random(&mut UnwrapErr(SysRng));
 
         let g = RISTRETTO_BASEPOINT_POINT;
         let h = generator_h();
@@ -926,12 +926,12 @@ mod tests {
     fn test_knowledge_proof_via_zk_proof() {
         // Test that the ProofData::Knowledge variant works correctly
         // We need to manually construct a proof compatible with verify_knowledge_proof
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let g = RISTRETTO_BASEPOINT_POINT;
         let public = g * secret;
 
         // Generate random k
-        let k = Scalar::random(&mut OsRng);
+        let k = Scalar::random(&mut UnwrapErr(SysRng));
 
         // Compute R = k*G
         let r = g * k;
@@ -965,7 +965,7 @@ mod tests {
 
     #[test]
     fn statement_bound_knowledge_proof_verifies_only_for_its_own_statement() {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let data = ProofData::prove_knowledge_bound(&secret, b"ex:note-1 authored by ex:alice");
         let proof = ZkProof::new(ProofType::KnowledgeProof, data.clone());
         assert!(ProofVerifier::verify(&proof).unwrap());
@@ -999,8 +999,8 @@ mod tests {
 
     #[test]
     fn statement_bound_equality_proof_verifies_only_for_its_own_statement() {
-        let r1 = Scalar::random(&mut OsRng);
-        let r2 = Scalar::random(&mut OsRng);
+        let r1 = Scalar::random(&mut UnwrapErr(SysRng));
+        let r2 = Scalar::random(&mut UnwrapErr(SysRng));
         let g = RISTRETTO_BASEPOINT_POINT;
         let h = generator_h();
         let v = Scalar::from(42u64);
@@ -1053,7 +1053,7 @@ mod tests {
 
     #[test]
     fn only_the_v2_variants_report_a_bound_statement() {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         assert_eq!(
             ProofData::prove_knowledge_bound(&secret, b"claim").bound_statement(),
             Some(&b"claim"[..])
@@ -1071,8 +1071,8 @@ mod tests {
     fn test_equality_proof_via_zk_proof() {
         // Test that the ProofData::Equality variant works correctly
         let value = 42u64;
-        let r1 = Scalar::random(&mut OsRng);
-        let r2 = Scalar::random(&mut OsRng);
+        let r1 = Scalar::random(&mut UnwrapErr(SysRng));
+        let r2 = Scalar::random(&mut UnwrapErr(SysRng));
 
         let g = RISTRETTO_BASEPOINT_POINT;
         let h = generator_h();
