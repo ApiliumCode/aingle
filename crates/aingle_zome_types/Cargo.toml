@@ -13,10 +13,9 @@ edition = "2018"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+time = { version = "0.3.47", features = ["parsing"] }
 ai_hash = { version = ">=0.4", path = "../ai_hash", default-features = false, features = ["serialized-bytes", "string-encoding"] }
 aingle_middleware_bytes = "=0.0.3"
-paste = "1.0"
 serde = { version = "1.0", features = [ "derive" ] }
 serde_bytes = "0.11"
 subtle = "2"
@@ -46,6 +45,10 @@ full-saf-def = ["derive_builder", "nanoid", "shrinkwraprs"]
 
 full = ["default", "rusqlite", "num_enum"]
 
-fixturators = ["ai_fixt", "rand", "strum", "ai_hash/fixturators", ]
+fixturators = ["ai_fixt", "rand", "strum", "ai_hash/fixturators", "ai_hash/hashing"]
 
 test_utils = ["ai_hash/hashing", "ai_hash/test_utils", "full-saf-def"]
+
+# The published middleware requires rmp-serde 0.14, which cannot build with rmp 0.8.15.
+[patch.crates-io]
+aingle_middleware_bytes = { path = "../aingle_sqlite/vendor/aingle_middleware_bytes" }

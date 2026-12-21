@@ -6,11 +6,11 @@
 use assert_cmd::prelude::*;
 use predicates::prelude::*;
 use std::process::Command;
-use tempdir::TempDir;
+use tempfile::TempDir;
 
 #[test]
 fn first_experience_with_aingle_is_a_friendly_one() {
-    let tmp = TempDir::new("").unwrap();
+    let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("missing-config.yml");
     let mut cmd = Command::cargo_bin("aingle").unwrap();
     let cmd = cmd.args(&["-c", &path.display().to_string()]);
@@ -22,7 +22,7 @@ fn first_experience_with_aingle_is_a_friendly_one() {
 
 #[test]
 fn malformed_toml_error_is_friendly() {
-    let tmp = TempDir::new("").unwrap();
+    let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("malformed-config.yml");
     std::fs::write(&path, "{{ totally [ not ( valid yaml").unwrap();
     let mut cmd = Command::cargo_bin("aingle").unwrap();
@@ -38,7 +38,7 @@ fn malformed_toml_error_is_friendly() {
 
 #[test]
 fn invalid_config_error_is_friendly() {
-    let tmp = TempDir::new("").unwrap();
+    let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("malformed-config.yml");
     std::fs::write(&path, "valid:\n  but: wrong").unwrap();
     let mut cmd = Command::cargo_bin("aingle").unwrap();

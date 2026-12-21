@@ -11,7 +11,6 @@ edition = "2018"
 
 [dependencies]
 byteorder = "1.3.4"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 derive_more = "0.99.3"
 either = "1.5"
 aingle_sqlite = { version = "0.0.1", path = "../aingle_sqlite" }
@@ -35,7 +34,7 @@ tokio = { version = "1", features = [ "full" ] }
 tracing = "0.1"
 tracing-futures = "0.2.4"
 
-tempdir = { version = "0.3", optional = true }
+tempfile = { version = "3", optional = true }
 base64 = {version = "0.22", optional = true}
 
 [dev-dependencies]
@@ -47,7 +46,7 @@ matches = "0.1.8"
 observability = { version = "0.1", package = "aingle-observability" }
 pretty_assertions = "1.4"
 
-tempdir = "0.3"
+tempfile = "3"
 
 [features]
 default = ["test_utils"]
@@ -56,6 +55,6 @@ test_utils = [
     "aingle_types/test_utils",
     "aingle_zome_types/test_utils",
     "aingle_wasm_test_utils",
-    "tempdir",
+    "tempfile",
     "base64",
 ]

@@ -32,7 +32,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tempdir::TempDir;
+use tempfile::TempDir;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::BufReader;
 use tokio::process::Child;
@@ -121,7 +121,7 @@ async fn call_admin() {
     // TODO: B-01453: can we make this port 0 and find out the dynamic port later?
     let port = 9909;
 
-    let tmp_dir = TempDir::new("conductor_cfg").unwrap();
+    let tmp_dir = TempDir::with_prefix("conductor_cfg").unwrap();
     let path = tmp_dir.path().to_path_buf();
     let environment_path = path.clone();
     let config = create_config(port, environment_path);
@@ -343,7 +343,7 @@ async fn call_zome() {
     let admin_port = 9910;
     let app_port = 9913;
 
-    let tmp_dir = TempDir::new("conductor_cfg_2").unwrap();
+    let tmp_dir = TempDir::with_prefix("conductor_cfg_2").unwrap();
     let path = tmp_dir.path().to_path_buf();
     let environment_path = path.clone();
     let config = create_config(admin_port, environment_path);
@@ -490,7 +490,7 @@ async fn emit_signals() {
     // TODO: B-01453: can we make this port 0 and find out the dynamic port later?
     let port = 9911;
 
-    let tmp_dir = TempDir::new("conductor_cfg_3").unwrap();
+    let tmp_dir = TempDir::with_prefix("conductor_cfg_3").unwrap();
     let path = tmp_dir.path().to_path_buf();
     let environment_path = path.clone();
     let config = create_config(port, environment_path);
@@ -578,7 +578,7 @@ async fn emit_signals() {
 #[tokio::test(flavor = "multi_thread")]
 async fn conductor_admin_interface_runs_from_config() -> Result<()> {
     observability::test_run().ok();
-    let tmp_dir = TempDir::new("conductor_cfg").unwrap();
+    let tmp_dir = TempDir::with_prefix("conductor_cfg").unwrap();
     let environment_path = tmp_dir.path().to_path_buf();
     let config = create_config(0, environment_path);
     let conductor_handle = Conductor::builder().config(config).build().await?;
@@ -615,7 +615,7 @@ async fn conductor_admin_interface_ends_with_shutdown_inner() -> Result<()> {
     observability::test_run().ok();
 
     info!("creating config");
-    let tmp_dir = TempDir::new("conductor_cfg").unwrap();
+    let tmp_dir = TempDir::with_prefix("conductor_cfg").unwrap();
     let environment_path = tmp_dir.path().to_path_buf();
     let config = create_config(0, environment_path);
     let conductor_handle = Conductor::builder().config(config).build().await?;
@@ -675,7 +675,7 @@ async fn too_many_open() {
     observability::test_run().ok();
 
     info!("creating config");
-    let tmp_dir = TempDir::new("conductor_cfg").unwrap();
+    let tmp_dir = TempDir::with_prefix("conductor_cfg").unwrap();
     let environment_path = tmp_dir.path().to_path_buf();
     let config = create_config(0, environment_path);
     let conductor_handle = Conductor::builder().config(config).build().await.unwrap();

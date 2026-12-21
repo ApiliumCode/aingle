@@ -18,7 +18,6 @@ path = "src/bin/ai-sandbox.rs"
 [dependencies]
 anyhow = "1.0"
 ansi_term = "0.12"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 futures = "0.3"
 lazy_static = "1.4.0"
 aingle_cli_bundle = { path = "../ai_bundle", version = "0.0.1" }
