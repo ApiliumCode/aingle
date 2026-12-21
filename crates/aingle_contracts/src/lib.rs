@@ -5,9 +5,9 @@
 //!
 //! A lightweight smart contract system for AIngle with:
 //! - Domain-specific language for contract definitions
-//! - WASM-based execution environment
+//! - Native contract execution with gas accounting
 //! - Secure host functions for blockchain interaction
-//! - Efficient contract storage
+//! - Contract storage, including optional WASM bytes as metadata
 //!
 //! ## Contract Definition
 //!

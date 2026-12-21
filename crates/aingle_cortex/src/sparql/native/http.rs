@@ -1,0 +1,275 @@
+// Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 OR Commercial
+
+//! Authenticated access to an explicitly mounted, immutable graph.
+use super::{aggregate, Snapshot};
+use super::{provenance::registration, IndexProof};
+use crate::state::AppState;
+use aingle_graph::dag::{DagAction, DagActionHash};
+use axum::{
+    body::Body,
+    extract::{Path, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use spareval::{QueryEvaluator, QueryResults};
+use std::{
+    io::{self, BufWriter, Write},
+    sync::Arc,
+};
+use tokio::sync::{mpsc, Semaphore};
+use tokio_stream::wrappers::ReceiverStream;
+
+pub(crate) struct Mount {
+    db: Snapshot,
+    action: DagActionHash,
+    public_key: String,
+    token: blake3::Hash,
+    slots: Arc<Semaphore>,
+}
+
+/// Register one signed, content-addressed projection. The underlying RDF
+/// remains external. An index is never treated as a series of live edits.
+pub async fn mount(
+    state: &mut AppState,
+    db: Snapshot,
+    expected: blake3::Hash,
+    token: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if db.digest != expected {
+        return Err("native index digest mismatch".into());
+    }
+    if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("AINGLE_INDEX_TOKEN needs at least 32 visible ASCII bytes".into());
+    }
+    let graph = state.graph.read().await;
+    let dag = graph
+        .dag_store()
+        .ok_or("native index requires the semantic DAG")?;
+    let key = state
+        .dag_signing_key
+        .as_ref()
+        .ok_or("native index requires a signing key")?;
+    let author = state
+        .dag_author
+        .clone()
+        .unwrap_or_else(|| aingle_graph::NodeId::named("node:local"));
+    let subject = format!("urn:aingle:index:{expected}");
+    let payload = registration(expected, db.count, db.columns.len());
+    let previous = dag
+        .history_by_subject(&subject, usize::MAX)?
+        .into_iter()
+        .find(|a| a.author == author && a.payload == payload);
+    let action = if let Some(action) = previous {
+        if !key.verifying_key().verify(&action)? {
+            return Err("unverified native index registration".into());
+        }
+        action
+    } else {
+        let mut action = DagAction {
+            parents: dag.tips()?,
+            seq: state.next_dag_seq(&author, Some(dag)),
+            author,
+            timestamp: chrono::Utc::now(),
+            payload,
+            signature: None,
+        };
+        key.sign(&mut action);
+        dag.put(&action)?;
+        graph.flush()?;
+        action
+    };
+    tracing::info!(%expected, triples=db.count, "Registered native RDF index");
+    state.native_index = Some(Arc::new(Mount {
+        db,
+        action: action.compute_hash(),
+        public_key: key.verifying_key().to_hex(),
+        token: blake3::hash(token.as_bytes()),
+        slots: Arc::new(Semaphore::new(2)),
+    }));
+    Ok(())
+}
+
+type Chunk = io::Result<Vec<u8>>;
+struct Stream(mpsc::Sender<Chunk>);
+impl Write for Stream {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0
+            .blocking_send(Ok(data.to_vec()))
+            .map_err(|_| io::ErrorKind::BrokenPipe)?;
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn write_select(db: &Snapshot, query: &spargebra::Query, mut out: impl Write) -> io::Result<()> {
+    if let Some(tsv) = aggregate::evaluate(db, query) {
+        out.write_all(tsv.as_bytes())?;
+    } else {
+        let result = QueryEvaluator::new()
+            .prepare(query)
+            .execute(db.dataset())
+            .map_err(io::Error::other)?;
+        let QueryResults::Solutions(rows) = result else {
+            return Err(io::Error::other("expected SELECT"));
+        };
+        let vars = rows.variables().to_vec();
+        writeln!(
+            out,
+            "{}",
+            vars.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\t")
+        )?;
+        for row in rows {
+            let row = row.map_err(io::Error::other)?;
+            for (i, v) in vars.iter().enumerate() {
+                if i != 0 {
+                    out.write_all(b"\t")?;
+                }
+                if let Some(t) = row.get(v) {
+                    write!(out, "{t}")?;
+                }
+            }
+            out.write_all(b"\n")?;
+        }
+    }
+    out.flush()
+}
+
+fn authorize(
+    state: &AppState,
+    digest: &str,
+    headers: &HeaderMap,
+) -> Result<Arc<Mount>, StatusCode> {
+    let Some(mount) = state.native_index.as_ref() else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    if !headers
+        .get("x-aingle-index-token")
+        .is_some_and(|v| blake3::hash(v.as_bytes()) == mount.token)
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    if digest != mount.db.digest.to_hex().as_str() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(mount.clone())
+}
+
+/// Read the signed action back from the DAG. Never sign a replacement on GET.
+pub(crate) async fn provenance(
+    State(state): State<AppState>,
+    Path(digest): Path<String>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, StatusCode> {
+    let mount = authorize(&state, &digest, &headers)?;
+    let graph = state.graph.read().await;
+    let action = graph
+        .dag_store()
+        .ok_or(StatusCode::CONFLICT)?
+        .get(&mount.action)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::CONFLICT)?;
+    let proof = IndexProof::new(&mount.db, mount.public_key.clone(), action);
+    if proof.action_hash != mount.action.to_hex()
+        || proof.verify_snapshot(&mount.db, &mount.public_key).is_err()
+    {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(proof)))
+}
+
+/// Return TSV in bounded chunks. Fail before sending a success status if
+/// evaluation fails up front, and terminate the stream on a late row error.
+pub(crate) async fn select(
+    State(state): State<AppState>,
+    Path(digest): Path<String>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let mount = match authorize(&state, &digest, &headers) {
+        Ok(mount) => mount,
+        Err(status) => return status.into_response(),
+    };
+    let action_hash = mount.action.to_hex();
+    if !headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/sparql-query"))
+        })
+    {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    if body.len() > 65536 {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let Ok(permit) = mount.slots.clone().try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let Ok(parsed) = super::super::parse_sparql(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !matches!(
+        &parsed.query,
+        spargebra::Query::Select { dataset: None, .. }
+    ) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Expected SELECT over the mounted graph",
+        )
+            .into_response();
+    }
+    let (sender, mut receiver) = mpsc::channel::<Chunk>(4);
+    let worker = sender.clone();
+    tokio::spawn(async move {
+        let result = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            write_select(
+                &mount.db,
+                &parsed.query,
+                BufWriter::with_capacity(256 * 1024, Stream(worker)),
+            )
+        })
+        .await;
+        if !matches!(result, Ok(Ok(()))) {
+            let _ = sender
+                .send(Err(io::Error::other("index evaluation failed")))
+                .await;
+        }
+    });
+    let Some(Ok(first)) = receiver.recv().await else {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    };
+    use tokio_stream::StreamExt;
+    let chunks = tokio_stream::once(Ok(first)).chain(ReceiverStream::new(receiver));
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                "text/tab-separated-values; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+            (
+                header::HeaderName::from_static("x-aingle-index-digest"),
+                digest.as_str(),
+            ),
+            (
+                header::HeaderName::from_static("x-aingle-dag-action"),
+                action_hash.as_str(),
+            ),
+            (
+                header::LINK,
+                format!("</api/v1/indexes/{digest}/provenance>; rel=\"describedby\"").as_str(),
+            ),
+        ],
+        Body::from_stream(chunks),
+    )
+        .into_response()
+}

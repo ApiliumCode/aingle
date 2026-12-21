@@ -32,6 +32,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Parse command line arguments
     let args: Vec<String> = std::env::args().collect();
 
+    #[cfg(all(feature = "dag", feature = "sparql"))]
+    if args.get(1).is_some_and(|arg| arg == "--verify-index-proof") {
+        use aingle_cortex::sparql::native::{IndexProof, Snapshot};
+        if !(5..=6).contains(&args.len()) {
+            return Err(
+                "Usage: --verify-index-proof FILE DIGEST TRUSTED_PUBLIC_KEY [INDEX_DIR]".into(),
+            );
+        }
+        let proof: IndexProof = serde_json::from_reader(std::fs::File::open(&args[2])?)?;
+        let expected = blake3::Hash::from_hex(&args[3])?;
+        proof.verify(expected, &args[4])?;
+        if let Some(dir) = args.get(5) {
+            proof.verify_snapshot(&Snapshot::open(std::path::Path::new(dir))?, &args[4])?;
+        }
+        println!(
+            "{}",
+            serde_json::json!({"valid":true,"action_hash":proof.action_hash,
+            "digest":proof.digest,"snapshot_checked":args.len()==6})
+        );
+        return Ok(());
+    }
+
     // Handle --version before anything else (no server init needed)
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("AIngle Cortex v{}", env!("CARGO_PKG_VERSION"));
@@ -46,6 +68,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
 
+    #[cfg(all(feature = "dag", feature = "sparql"))]
+    let mut index = None;
     // Simple argument parsing
     let mut i = 1;
     while i < args.len() {
@@ -110,6 +134,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     i += 1;
                 }
             }
+            #[cfg(all(feature = "dag", feature = "sparql"))]
+            "--native-index" => {
+                let dir = args.get(i + 1).ok_or("missing native index directory")?;
+                let digest = args
+                    .get(i + 2)
+                    .ok_or("missing expected index digest")?
+                    .parse::<blake3::Hash>()?;
+                index = Some((dir, digest));
+                i += 2;
+            }
+            "--rate-limit-rpm" => {
+                config.rate_limit_rpm = args
+                    .get(i + 1)
+                    .ok_or("missing rate limit")?
+                    .parse::<std::num::NonZeroU32>()?
+                    .get();
+                i += 1;
+            }
             "--flush-interval" => {
                 if i + 1 < args.len() {
                     config.flush_interval_secs = args[i + 1].parse().unwrap_or(300);
@@ -172,7 +214,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "cluster")]
     let cluster_config = {
         let cfg = aingle_cortex::cluster_init::ClusterConfig::from_args(&args);
-        if cfg.enabled {
+        if cfg.enabled
+            || cfg.tls
+            || cfg.tls_ca.is_some()
+            || cfg.tls_cert.is_some()
+            || cfg.tls_key.is_some()
+        {
             if let Err(e) = cfg.validate() {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
@@ -230,6 +277,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         aingle_cortex::cluster_init::ensure_dag_ready(server.state_mut(), db_path.as_deref()).await;
     }
 
+    #[cfg(all(feature = "dag", feature = "sparql"))]
+    if let Some((dir, digest)) = index {
+        if cluster_config.enabled || mcp_mode {
+            return Err("native indexes require a standalone REST node".into());
+        }
+        let token = std::env::var("AINGLE_INDEX_TOKEN")?;
+        let db = aingle_cortex::sparql::native::Snapshot::open(std::path::Path::new(dir))?;
+        aingle_cortex::sparql::native::mount(server.state_mut(), db, digest, &token).await?;
+    }
+
     // MCP mode: serve over stdio instead of binding a TCP listener.
     #[cfg(feature = "mcp")]
     if server.config().mcp_mode {
@@ -277,7 +334,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tracing::info!("P2P manager started on port {}", p2p_config.port);
             }
             Err(e) => {
-                tracing::error!("P2P manager failed to start: {}", e);
+                return Err(format!("P2P manager failed to start: {e}").into());
             }
         }
     }
@@ -348,6 +405,11 @@ fn print_help() {
     );
     println!("    --memory             Use volatile in-memory storage (no persistence)");
     println!("    --embed-model <DIR>  Directory with a neural embedding model (requires --features neural-embeddings; falls back to hash if absent)");
+    #[cfg(all(feature = "dag", feature = "sparql"))]
+    println!("    --verify-index-proof FILE DIGEST TRUSTED_PUBLIC_KEY [INDEX_DIR]");
+    #[cfg(all(feature = "dag", feature = "sparql"))]
+    println!("    --native-index DIR DIGEST  Signed read-only RDF projection (requires AINGLE_INDEX_TOKEN)");
+    println!("    --rate-limit-rpm N   Per-client requests per minute (default: 100)");
     println!("    --flush-interval <S> Periodic flush interval in seconds (default: 300, 0=off)");
     println!("    --mcp                Serve MCP over stdio (requires --features mcp)");
     println!(
@@ -370,20 +432,22 @@ fn print_help() {
     println!();
     println!("P2P OPTIONS (requires --features p2p):");
     println!("    --p2p                Enable P2P triple synchronization");
+    println!("                         Requires PEM paths AINGLE_QUIC_CA, AINGLE_QUIC_CERT and AINGLE_QUIC_KEY");
     println!("    --p2p-port <PORT>    QUIC listen port (default: 19091)");
     println!("    --p2p-seed <SEED>    Network isolation seed");
     println!("    --p2p-peer <ADDR>    Manual peer address (repeatable)");
     println!("    --p2p-mdns           Enable mDNS discovery");
     println!();
     println!("CLUSTER OPTIONS (requires --features cluster):");
-    println!("    --cluster                       Enable cluster mode (implies --p2p)");
+    println!("    --cluster                       Enable Raft consensus");
     println!("    --cluster-node-id <ID>          Unique node ID (u64, required)");
     println!("    --cluster-peers <ADDRS>         Comma-separated peer REST addresses");
     println!("    --cluster-wal-dir <DIR>         WAL directory (default: wal/)");
     println!(
         "    --cluster-secret <SECRET>       Shared secret for internal RPC auth (min 16 bytes)"
     );
-    println!("    --cluster-tls                   Enable TLS for inter-node communication");
+    println!("    --cluster-tls                   Require mutual TLS for Raft and HTTPS for REST");
+    println!("    --cluster-tls-ca <PATH>         PEM trust bundle for cluster nodes");
     println!("    --cluster-tls-cert <PATH>       TLS certificate PEM file");
     println!("    --cluster-tls-key <PATH>        TLS private key PEM file");
     println!();

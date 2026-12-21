@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
 use crate::prelude::*;
-use kitsune_p2p::agent_store::AgentInfoSigned;
-use kitsune_p2p::sgd_arc::SgdArc;
-use kitsune_p2p::{KitsuneAgent, KitsuneSignature, KitsuneSpace};
+use kitsune_p2p_types::agent_info::AgentInfoSigned;
+use kitsune_p2p_types::bin_types::{KitsuneAgent, KitsuneSignature, KitsuneSpace};
+use kitsune_p2p_types::sgd_arc::SgdArc;
 use rand::Rng;
 use std::sync::Arc;
 
@@ -64,7 +64,7 @@ async fn rand_insert(db: &DbWrite, space: &Arc<KitsuneSpace>, agent: &Arc<Kitsun
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_p2p_agent_store_sanity() {
-    let tmp_dir = tempdir::TempDir::new("p2p_agent_store_sanity").unwrap();
+    let tmp_dir = tempfile::TempDir::with_prefix("p2p_agent_store_sanity").unwrap();
 
     let space = rand_space();
 
@@ -127,6 +127,8 @@ async fn test_p2p_agent_store_sanity() {
     let signed = con.p2p_get(&example_agent).unwrap();
     assert!(signed.is_none());
 
-    // clean up temp dir
+    // Windows keeps the database file locked until the pool is closed.
+    drop(con);
+    drop(db);
     tmp_dir.close().unwrap();
 }

@@ -25,8 +25,7 @@
 
 use crate::error::{Error, Result};
 use crate::network::Message;
-use quinn::{ClientConfig, Connection, Endpoint, ServerConfig};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use quinn::{Connection, Endpoint};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -109,16 +108,33 @@ impl QuicServer {
 
     /// Start the QUIC server
     pub async fn start(&mut self) -> Result<()> {
+        self.start_with_credentials(aingle_quic::Credentials::from_env().map_err(Error::crypto)?)
+            .await
+    }
+
+    /// Start mutual TLS with an explicitly provisioned node identity.
+    pub async fn start_with_credentials(&mut self, tls: aingle_quic::Credentials) -> Result<()> {
         let addr: SocketAddr = format!("{}:{}", self.config.bind_addr, self.config.port)
             .parse()
             .map_err(|e| Error::network(format!("Invalid address: {}", e)))?;
 
-        // Generate self-signed certificate for development
-        let (server_config, _cert) = self.generate_server_config()?;
-
-        // Create endpoint
-        let endpoint = Endpoint::server(server_config, addr)
-            .map_err(|e| Error::network(format!("Failed to create QUIC endpoint: {}", e)))?;
+        let (server_config, client) = tls
+            .configs(
+                b"aingle",
+                self.config.keep_alive,
+                self.config.idle_timeout,
+                self.config.max_concurrent_streams,
+            )
+            .map_err(Error::crypto)?;
+        let socket = std::net::UdpSocket::bind(addr).map_err(|e| Error::network(e.to_string()))?;
+        let mut endpoint = Endpoint::new(
+            Default::default(),
+            Some(server_config),
+            socket,
+            Arc::new(quinn::SmolRuntime),
+        )
+        .map_err(|e| Error::network(format!("Failed to create QUIC endpoint: {e}")))?;
+        endpoint.set_default_client_config(client);
 
         log::info!("QUIC server started on {} (node: {})", addr, self.node_id);
 
@@ -131,6 +147,10 @@ impl QuicServer {
         let endpoint = self.endpoint.as_ref().ok_or(Error::NotInitialized)?;
 
         if let Some(incoming) = endpoint.accept().await {
+            if self.connections.len() >= self.config.max_connections {
+                incoming.refuse();
+                return Ok(None);
+            }
             match incoming.await {
                 Ok(connection) => {
                     let remote = connection.remote_address();
@@ -150,11 +170,12 @@ impl QuicServer {
     pub async fn connect(&mut self, addr: &SocketAddr) -> Result<()> {
         let endpoint = self.endpoint.as_ref().ok_or(Error::NotInitialized)?;
 
-        // Create client config that accepts any certificate (for development)
-        let client_config = self.generate_client_config()?;
+        if self.connections.len() >= self.config.max_connections {
+            return Err(Error::network("QUIC connection limit reached"));
+        }
 
         let connection = endpoint
-            .connect_with(client_config, *addr, "localhost")
+            .connect(*addr, &addr.ip().to_string())
             .map_err(|e| Error::network(format!("Failed to initiate connection: {}", e)))?
             .await
             .map_err(|e| Error::network(format!("Connection failed: {}", e)))?;
@@ -286,146 +307,43 @@ impl QuicServer {
 
         log::info!("QUIC server stopped");
     }
-
-    // Generate self-signed certificate for development
-    fn generate_server_config(&self) -> Result<(ServerConfig, CertificateDer<'static>)> {
-        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])
-            .map_err(|e| Error::crypto(format!("Failed to generate certificate: {}", e)))?;
-
-        let cert_der = CertificateDer::from(cert.cert.der().to_vec());
-        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()));
-
-        let mut server_crypto = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert_der.clone()], key_der)
-            .map_err(|e| Error::crypto(format!("TLS config error: {}", e)))?;
-
-        server_crypto.alpn_protocols = vec![b"aingle".to_vec()];
-
-        let mut server_config = ServerConfig::with_crypto(Arc::new(
-            quinn::crypto::rustls::QuicServerConfig::try_from(server_crypto)
-                .map_err(|e| Error::crypto(format!("QUIC crypto error: {}", e)))?,
-        ));
-
-        // Configure transport
-        let mut transport = quinn::TransportConfig::default();
-        transport.keep_alive_interval(Some(self.config.keep_alive));
-        transport.max_idle_timeout(Some(
-            self.config
-                .idle_timeout
-                .try_into()
-                .map_err(|e| Error::network(format!("Invalid timeout: {}", e)))?,
-        ));
-        transport.max_concurrent_uni_streams(self.config.max_concurrent_streams.into());
-        transport.max_concurrent_bidi_streams(self.config.max_concurrent_streams.into());
-
-        server_config.transport_config(Arc::new(transport));
-
-        Ok((server_config, cert_der))
-    }
-
-    // Generate client config with self-signed certificate pinning.
-    // The server's certificate fingerprint is verified on each connection.
-    fn generate_client_config(&self) -> Result<ClientConfig> {
-        let mut root_store = rustls::RootCertStore::empty();
-        // In a real deployment, load trusted peer certificates here.
-        // For self-signed mesh networks, each node pins peer certs at discovery time.
-        // Using dangerous() only as fallback for initial handshake — log a warning.
-        log::warn!(
-            "QUIC client using permissive certificate validation — pin peer certs in production"
-        );
-        let crypto = rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(LoggingCertVerifier))
-            .with_no_client_auth();
-
-        let mut client_config = ClientConfig::new(Arc::new(
-            quinn::crypto::rustls::QuicClientConfig::try_from(crypto)
-                .map_err(|e| Error::crypto(format!("QUIC crypto error: {}", e)))?,
-        ));
-
-        // Configure transport
-        let mut transport = quinn::TransportConfig::default();
-        transport.keep_alive_interval(Some(self.config.keep_alive));
-        transport.max_idle_timeout(Some(
-            self.config
-                .idle_timeout
-                .try_into()
-                .map_err(|e| Error::network(format!("Invalid timeout: {}", e)))?,
-        ));
-
-        client_config.transport_config(Arc::new(transport));
-
-        Ok(client_config)
-    }
-}
-
-/// Certificate verifier that logs peer certificates for auditing.
-/// In production, replace with certificate pinning or a proper CA chain.
-#[derive(Debug)]
-struct LoggingCertVerifier;
-
-impl rustls::client::danger::ServerCertVerifier for LoggingCertVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        server_name: &rustls::pki_types::ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: rustls::pki_types::UnixTime,
-    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        // Log the certificate fingerprint for auditing / future pinning
-        let fingerprint = blake3::hash(end_entity.as_ref());
-        log::info!(
-            "QUIC peer cert fingerprint for {:?}: {}",
-            server_name,
-            hex::encode(fingerprint.as_bytes())
-        );
-        // Accept self-signed certificates within the mesh network.
-        // TODO: Implement certificate pinning — store fingerprints at first contact
-        // and reject connections with different fingerprints (TOFU model).
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        // Delegate to the default webpki verifier for signature validation
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smol_peers_authenticate_before_accepting() {
+        smol::block_on(async {
+            let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+            let pem = identity.cert.pem();
+            let creds = || {
+                aingle_quic::Credentials::from_pem(
+                    pem.as_bytes(),
+                    pem.as_bytes(),
+                    identity.key_pair.serialize_pem().as_bytes(),
+                )
+                .unwrap()
+            };
+            let config = QuicConfig {
+                port: 0,
+                bind_addr: "127.0.0.1".into(),
+                idle_timeout: Duration::from_secs(3),
+                ..Default::default()
+            };
+            let mut server = QuicServer::new(config.clone(), "server".into());
+            let mut client = QuicServer::new(config, "client".into());
+            server.start_with_credentials(creds()).await.unwrap();
+            client.start_with_credentials(creds()).await.unwrap();
+            let addr = server.endpoint.as_ref().unwrap().local_addr().unwrap();
+            let (incoming, outgoing) =
+                smol::future::zip(server.accept(), client.connect(&addr)).await;
+            outgoing.unwrap();
+            assert!(incoming.unwrap().is_some());
+            assert!(client.is_connected(&addr));
+        });
+    }
 
     #[test]
     fn test_quic_config_default() {

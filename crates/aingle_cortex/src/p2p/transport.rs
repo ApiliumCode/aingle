@@ -7,11 +7,9 @@
 //! integrated seed-based handshake.
 
 use crate::p2p::message::{P2pMessage, MAX_MESSAGE_SIZE};
-use quinn::{ClientConfig, Connection, Endpoint, ServerConfig};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use quinn::{Connection, Endpoint};
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// Transport-layer configuration.
@@ -61,15 +59,30 @@ impl P2pTransport {
 
     /// Bind the QUIC endpoint.
     pub async fn start(&mut self) -> Result<(), String> {
+        self.start_with_credentials(aingle_quic::Credentials::from_env()?)
+            .await
+    }
+
+    /// Bind with an explicitly provisioned node identity.
+    pub async fn start_with_credentials(
+        &mut self,
+        tls: aingle_quic::Credentials,
+    ) -> Result<(), String> {
         let addr: SocketAddr = format!("{}:{}", self.config.bind_addr, self.config.port)
             .parse()
             .map_err(|e| format!("invalid address: {}", e))?;
 
-        let server_config = self.generate_server_config()?;
+        let (server_config, client) = tls.configs(
+            b"cortex-p2p",
+            self.config.keep_alive,
+            self.config.idle_timeout,
+            100,
+        )?;
 
-        let endpoint = Endpoint::server(server_config, addr)
+        let mut endpoint = Endpoint::server(server_config, addr)
             .map_err(|e| format!("failed to create QUIC endpoint: {}", e))?;
 
+        endpoint.set_default_client_config(client);
         tracing::info!("P2P transport started on {}", addr);
         self.endpoint = Some(endpoint);
         Ok(())
@@ -83,10 +96,8 @@ impl P2pTransport {
             return Err("max connections reached".to_string());
         }
 
-        let client_config = self.generate_client_config()?;
-
         let connection = endpoint
-            .connect_with(client_config, addr, "cortex-peer")
+            .connect(addr, &addr.ip().to_string())
             .map_err(|e| format!("connect init failed: {}", e))?
             .await
             .map_err(|e| format!("connection failed: {}", e))?;
@@ -165,7 +176,7 @@ impl P2pTransport {
                     tracing::info!(
                         "P2P accepted connection from {} ({})",
                         remote,
-                        &node_id[..8.min(node_id.len())]
+                        node_id.chars().take(8).collect::<String>()
                     );
                     self.connections.insert(remote, connection);
                     Ok(Some((remote, hello)))
@@ -304,123 +315,18 @@ impl P2pTransport {
 
         serde_json::from_slice(&payload).map_err(|e| format!("deserialize: {}", e))
     }
-
-    fn generate_server_config(&self) -> Result<ServerConfig, String> {
-        let cert = rcgen::generate_simple_self_signed(vec![self.node_id.clone()])
-            .map_err(|e| format!("cert gen: {}", e))?;
-
-        let cert_der = CertificateDer::from(cert.cert.der().to_vec());
-        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()));
-
-        let mut server_crypto = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert_der], key_der)
-            .map_err(|e| format!("tls config: {}", e))?;
-
-        server_crypto.alpn_protocols = vec![b"cortex-p2p".to_vec()];
-
-        let mut server_config = ServerConfig::with_crypto(Arc::new(
-            quinn::crypto::rustls::QuicServerConfig::try_from(server_crypto)
-                .map_err(|e| format!("quic crypto: {}", e))?,
-        ));
-
-        let mut transport = quinn::TransportConfig::default();
-        transport.keep_alive_interval(Some(self.config.keep_alive));
-        transport.max_idle_timeout(Some(
-            self.config
-                .idle_timeout
-                .try_into()
-                .map_err(|e| format!("timeout: {}", e))?,
-        ));
-        transport.max_concurrent_uni_streams(100u32.into());
-        transport.max_concurrent_bidi_streams(100u32.into());
-        server_config.transport_config(Arc::new(transport));
-
-        Ok(server_config)
-    }
-
-    fn generate_client_config(&self) -> Result<ClientConfig, String> {
-        let mut crypto = rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(LoggingCertVerifier))
-            .with_no_client_auth();
-
-        crypto.alpn_protocols = vec![b"cortex-p2p".to_vec()];
-
-        let mut client_config = ClientConfig::new(Arc::new(
-            quinn::crypto::rustls::QuicClientConfig::try_from(crypto)
-                .map_err(|e| format!("quic client crypto: {}", e))?,
-        ));
-
-        let mut transport = quinn::TransportConfig::default();
-        transport.keep_alive_interval(Some(self.config.keep_alive));
-        transport.max_idle_timeout(Some(
-            self.config
-                .idle_timeout
-                .try_into()
-                .map_err(|e| format!("timeout: {}", e))?,
-        ));
-        client_config.transport_config(Arc::new(transport));
-
-        Ok(client_config)
-    }
 }
 
-/// Certificate verifier that accepts any cert (TOFU model) and logs fingerprints.
-#[derive(Debug)]
-struct LoggingCertVerifier;
-
-impl rustls::client::danger::ServerCertVerifier for LoggingCertVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        server_name: &rustls::pki_types::ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: rustls::pki_types::UnixTime,
-    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        let fingerprint = blake3::hash(end_entity.as_ref());
-        tracing::info!(
-            "P2P peer cert fingerprint for {:?}: {}",
-            server_name,
-            hex::encode(fingerprint.as_bytes())
-        );
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
+#[cfg(test)]
+pub(crate) fn test_credentials() -> aingle_quic::Credentials {
+    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let pem = identity.cert.pem();
+    aingle_quic::Credentials::from_pem(
+        pem.as_bytes(),
+        pem.as_bytes(),
+        identity.key_pair.serialize_pem().as_bytes(),
+    )
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -449,6 +355,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn authenticated_peers_exchange_hello() {
+        let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let pem = identity.cert.pem();
+        let creds = || {
+            aingle_quic::Credentials::from_pem(
+                pem.as_bytes(),
+                pem.as_bytes(),
+                identity.key_pair.serialize_pem().as_bytes(),
+            )
+            .unwrap()
+        };
+        let node = |id: &str| {
+            P2pTransport::new(
+                P2pTransportConfig {
+                    port: 0,
+                    bind_addr: "127.0.0.1".into(),
+                    ..Default::default()
+                },
+                id.into(),
+                "seed".into(),
+            )
+        };
+        let mut server = node("server");
+        let mut client = node("client");
+        server.start_with_credentials(creds()).await.unwrap();
+        client.start_with_credentials(creds()).await.unwrap();
+        let addr = server.endpoint.as_ref().unwrap().local_addr().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (incoming, outgoing) = tokio::join!(server.accept(), client.connect(addr, 42));
+            outgoing.unwrap();
+            assert!(matches!(
+                incoming.unwrap(),
+                Some((
+                    _,
+                    P2pMessage::Hello {
+                        triple_count: 42,
+                        ..
+                    }
+                ))
+            ));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn start_and_stop() {
         let mut t = P2pTransport::new(
             P2pTransportConfig {
@@ -459,7 +411,7 @@ mod tests {
             "test-hash".into(),
         );
         // port 0 lets OS pick a free port
-        assert!(t.start().await.is_ok());
+        assert!(t.start_with_credentials(test_credentials()).await.is_ok());
         t.stop();
         assert!(t.endpoint.is_none());
     }
@@ -469,12 +421,13 @@ mod tests {
         let mut t = P2pTransport::new(
             P2pTransportConfig {
                 port: 0,
+                idle_timeout: Duration::from_millis(500),
                 ..Default::default()
             },
             "test-node".into(),
             "test-hash".into(),
         );
-        t.start().await.unwrap();
+        t.start_with_credentials(test_credentials()).await.unwrap();
         let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
         assert!(t.connect(addr, 0).await.is_err());
         t.stop();

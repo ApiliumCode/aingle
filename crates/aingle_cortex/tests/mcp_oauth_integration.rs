@@ -17,9 +17,9 @@ fn b64u(bytes: &[u8]) -> String {
 }
 
 fn jwks_json() -> serde_json::Value {
-    let pk = rsa::RsaPublicKey::from_public_key_pem(PUB).unwrap();
-    let n = b64u(&pk.n().to_bytes_be());
-    let e = b64u(&pk.e().to_bytes_be());
+    let pk = rsa::PublicKey::from_public_key_pem(PUB).unwrap();
+    let n = b64u(&pk.n_bytes());
+    let e = b64u(&pk.e_bytes());
     serde_json::json!({ "keys": [ {"kty":"RSA","alg":"RS256","use":"sig","kid":"test-kid","n":n,"e":e} ] })
 }
 

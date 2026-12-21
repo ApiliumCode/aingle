@@ -959,6 +959,21 @@ impl GraphDB {
         self.store.count()
     }
 
+    /// Count independent predicate matches per subject, including multiplicity.
+    /// Each inner vector supplies alternative names for one predicate.
+    pub fn count_star(&self, predicates: &[Vec<Predicate>]) -> Result<Option<u64>> {
+        self.store.count_star(predicates)
+    }
+
+    /// Return at most `limit` triples in native predicate index order.
+    pub fn predicate_prefix(
+        &self,
+        predicate: &crate::Predicate,
+        limit: usize,
+    ) -> Result<Vec<Triple>> {
+        self.store.predicate_prefix(predicate, limit)
+    }
+
     /// Returns `true` if a triple with the same content exists in the graph.
     ///
     /// This checks based on content, not the triple ID.

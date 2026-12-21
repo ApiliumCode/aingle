@@ -7,7 +7,10 @@ use crate::bin_types::*;
 use crate::sgd_arc::SgdArc;
 use crate::*;
 
+#[cfg(feature = "transport")]
 use crate::tx2::tx2_utils::TxUrl;
+#[cfg(not(feature = "transport"))]
+use crate::tx_url::TxUrl;
 
 /// A list of Urls.
 pub type UrlList = Vec<TxUrl>;

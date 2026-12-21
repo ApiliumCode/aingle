@@ -1,0 +1,18 @@
+[package]
+name = "aingle_quic"
+version = "0.10.0"
+description = "TLS identities for AIngle QUIC and Raft HTTP transports"
+license = "Apache-2.0 OR LicenseRef-Commercial"
+repository = "https://github.com/ApiliumCode/aingle"
+authors = ["Apilium Technologies <hello@apilium.com>"]
+edition = "2021"
+rust-version.workspace = true
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+quinn = { version = "0.11", default-features = false, features = ["rustls-ring"] }
+
+[dev-dependencies]
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+rcgen = "0.13"

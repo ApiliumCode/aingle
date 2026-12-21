@@ -22,9 +22,15 @@ pub enum IndexType {
     OSP,
 }
 
+type Profile = Vec<(Vec<u8>, usize)>;
+type Profiles = BTreeMap<Profile, usize>;
+
 /// A triple index for efficient lookups
 #[derive(Debug)]
 pub struct TripleIndex {
+    // Build the histogram on first use. Edits only move the affected subject.
+    profiles: std::sync::OnceLock<Profiles>,
+    hash_subjects: usize,
     /// SPO index: subject -> predicate -> object -> triple_id
     spo: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, HashSet<TripleId>>>,
     /// POS index: predicate -> object -> subject -> triple_id
@@ -37,10 +43,72 @@ impl TripleIndex {
     /// Create a new empty index
     pub fn new() -> Self {
         Self {
+            profiles: Default::default(),
+            hash_subjects: 0,
             spo: BTreeMap::new(),
             pos: BTreeMap::new(),
             osp: BTreeMap::new(),
         }
+    }
+
+    fn profile(predicates: &BTreeMap<Vec<u8>, HashSet<TripleId>>) -> Profile {
+        predicates
+            .iter()
+            .map(|(p, ids)| (p.clone(), ids.len()))
+            .collect()
+    }
+
+    fn change_profile(&mut self, subject: &[u8], adding: bool) {
+        let Some(hist) = self.profiles.get_mut() else {
+            return;
+        };
+        let Some(ps) = self.spo.get(subject) else {
+            return;
+        };
+        let profile = Self::profile(ps);
+        if adding {
+            *hist.entry(profile).or_default() += 1;
+        } else if let Some(n) = hist.get_mut(&profile) {
+            *n -= 1;
+            if *n == 0 {
+                hist.remove(&profile);
+            }
+        }
+    }
+
+    /// Count a star with independent object variables. Inner lists are
+    /// alternative spellings for one predicate. None requests generic evaluation.
+    pub fn count_star(&self, predicates: &[Vec<Predicate>]) -> Option<u64> {
+        if predicates.is_empty() || (predicates.len() > 1 && self.hash_subjects != 0) {
+            // A hash and a named urn:hash:... can denote the same RDF subject.
+            return None;
+        }
+        let keys: Vec<Vec<_>> = predicates
+            .iter()
+            .map(|alts| alts.iter().map(Predicate::to_bytes).collect())
+            .collect();
+        let hist = self.profiles.get_or_init(|| {
+            let mut profiles = Profiles::new();
+            for ps in self.spo.values() {
+                *profiles.entry(Self::profile(ps)).or_default() += 1;
+            }
+            profiles
+        });
+        hist.iter().try_fold(0u64, |sum, (profile, subjects)| {
+            let mut n = *subjects as u64;
+            for options in &keys {
+                let degree = options
+                    .iter()
+                    .filter_map(|k| profile.binary_search_by(|(p, _)| p.cmp(k)).ok())
+                    .map(|i| profile[i].1 as u64)
+                    .sum::<u64>();
+                n = n.checked_mul(degree)?;
+                if n == 0 {
+                    break;
+                }
+            }
+            sum.checked_add(n)
+        })
     }
 
     /// Insert a triple into all indexes
@@ -49,14 +117,23 @@ impl TripleIndex {
         let p = triple.predicate.to_bytes();
         let o = triple.object.sort_key();
 
+        self.change_profile(&s, false);
         // SPO index
-        self.spo
+        let inserted = self
+            .spo
             .entry(s.clone())
             .or_default()
             .entry(p.clone())
             .or_default()
             .insert(id.clone());
 
+        self.change_profile(&s, true);
+        if !inserted {
+            return;
+        }
+        if matches!(triple.subject, NodeId::Hash(_)) {
+            self.hash_subjects += 1;
+        }
         // POS index
         self.pos
             .entry(p.clone())
@@ -80,10 +157,13 @@ impl TripleIndex {
         let p = triple.predicate.to_bytes();
         let o = triple.object.sort_key();
 
+        self.change_profile(&s, false);
         // Remove from SPO
         if let Some(predicates) = self.spo.get_mut(&s) {
             if let Some(objects) = predicates.get_mut(&p) {
-                objects.remove(id);
+                if objects.remove(id) && matches!(triple.subject, NodeId::Hash(_)) {
+                    self.hash_subjects -= 1;
+                }
                 if objects.is_empty() {
                     predicates.remove(&p);
                 }
@@ -93,6 +173,7 @@ impl TripleIndex {
             }
         }
 
+        self.change_profile(&s, true);
         // Remove from POS
         if let Some(objects) = self.pos.get_mut(&p) {
             if let Some(subjects) = objects.get_mut(&o) {
@@ -136,6 +217,11 @@ impl TripleIndex {
 
     /// Find all triple IDs for a given predicate
     pub fn find_by_predicate(&self, predicate: &Predicate) -> Vec<TripleId> {
+        self.predicate_prefix(predicate, usize::MAX)
+    }
+
+    /// Stop the POS scan before allocating identifiers for the entire predicate.
+    pub(crate) fn predicate_prefix(&self, predicate: &Predicate, limit: usize) -> Vec<TripleId> {
         let p = predicate.to_bytes();
         self.pos
             .get(&p)
@@ -143,6 +229,7 @@ impl TripleIndex {
                 objects
                     .values()
                     .flat_map(|ids| ids.iter().cloned())
+                    .take(limit)
                     .collect()
             })
             .unwrap_or_default()
@@ -240,6 +327,8 @@ impl TripleIndex {
 
     /// Clear all indexes
     pub fn clear(&mut self) {
+        self.profiles.take();
+        self.hash_subjects = 0;
         self.spo.clear();
         self.pos.clear();
         self.osp.clear();

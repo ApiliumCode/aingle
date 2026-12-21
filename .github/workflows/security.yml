@@ -35,19 +35,10 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
 
       - name: Install cargo-audit
-        run: cargo install cargo-audit
+        run: cargo install cargo-audit --locked
 
       - name: Run cargo-audit
-        run: cargo audit --json > audit-report.json || true
-
-      - name: Check for critical vulnerabilities
-        run: |
-          if cargo audit 2>&1 | grep -q "CRITICAL"; then
-            echo "::error::Critical vulnerabilities found!"
-            cargo audit
-            exit 1
-          fi
-          echo "No critical vulnerabilities found"
+        run: cargo audit --json > audit-report.json
 
       - name: Upload audit report
         uses: actions/upload-artifact@v7

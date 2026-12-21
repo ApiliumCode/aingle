@@ -60,6 +60,10 @@ impl GraphStore {
     ///
     /// Returns an `Error::Duplicate` if a triple with the same content already exists.
     pub fn insert(&self, triple: Triple) -> Result<TripleId> {
+        let mut index = self
+            .index
+            .write()
+            .map_err(|_| Error::Index("lock poisoned".into()))?;
         let id = triple.id();
 
         // Check for duplicates
@@ -71,10 +75,6 @@ impl GraphStore {
         self.backend.put(&id, &triple)?;
 
         // Update indexes
-        let mut index = self
-            .index
-            .write()
-            .map_err(|_| Error::Index("lock poisoned".into()))?;
         index.insert(&triple, id.clone());
 
         Ok(id)
@@ -85,13 +85,18 @@ impl GraphStore {
     /// In batch mode, duplicates are silently skipped instead of returning an error.
     /// Uses an atomic batch write when supported by the backend (e.g., Sled).
     pub fn insert_batch(&self, triples: Vec<Triple>) -> Result<Vec<TripleId>> {
+        let mut index = self
+            .index
+            .write()
+            .map_err(|_| Error::Index("lock poisoned".into()))?;
         // Phase 1: Collect non-duplicate triples and their IDs
         let mut new_triples: Vec<(TripleId, Triple)> = Vec::with_capacity(triples.len());
+        let mut seen = std::collections::HashSet::new();
         let mut all_ids = Vec::with_capacity(triples.len());
 
         for triple in triples {
             let id = triple.id();
-            if self.backend.get(&id)?.is_some() {
+            if !seen.insert(id.clone()) || self.backend.get(&id)?.is_some() {
                 // Duplicate — keep the ID but don't re-insert
                 all_ids.push((id, true));
             } else {
@@ -111,10 +116,6 @@ impl GraphStore {
 
         // Phase 3: Update indexes only after successful backend write
         if !new_triples.is_empty() {
-            let mut index = self
-                .index
-                .write()
-                .map_err(|_| Error::Index("lock poisoned".into()))?;
             for (id, triple) in &new_triples {
                 index.insert(triple, id.clone());
             }
@@ -134,14 +135,14 @@ impl GraphStore {
     ///
     /// `Ok(true)` if the triple was found and deleted, `Ok(false)` otherwise.
     pub fn delete(&self, id: &TripleId) -> Result<bool> {
+        let mut index = self
+            .index
+            .write()
+            .map_err(|_| Error::Index("lock poisoned".into()))?;
         // Get the triple first to update indexes
         if let Some(triple) = self.backend.get(id)? {
             self.backend.delete(id)?;
 
-            let mut index = self
-                .index
-                .write()
-                .map_err(|_| Error::Index("lock poisoned".into()))?;
             index.remove(&triple, id);
 
             Ok(true)
@@ -242,6 +243,35 @@ impl GraphStore {
         }
 
         Ok(result)
+    }
+
+    /// Evaluate an unrestricted subject-star count under the index read lock.
+    pub fn count_star(&self, predicates: &[Vec<crate::Predicate>]) -> Result<Option<u64>> {
+        Ok(self
+            .index
+            .read()
+            .map_err(|_| Error::Index("lock poisoned".into()))?
+            .count_star(predicates))
+    }
+
+    /// Return at most `limit` triples in native predicate index order.
+    pub fn predicate_prefix(
+        &self,
+        predicate: &crate::Predicate,
+        limit: usize,
+    ) -> Result<Vec<Triple>> {
+        let index = self
+            .index
+            .read()
+            .map_err(|_| Error::Index("lock poisoned".into()))?;
+        let ids = index.predicate_prefix(predicate, limit);
+        let mut rows = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(t) = self.backend.get(&id)? {
+                rows.push(t);
+            }
+        }
+        Ok(rows)
     }
 
     /// Returns the total number of triples in the store.

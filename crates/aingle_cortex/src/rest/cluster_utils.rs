@@ -16,7 +16,7 @@ pub fn handle_raft_write_error(
         aingle_raft::CortexTypeConfig,
         openraft::error::ClientWriteError<aingle_raft::CortexTypeConfig>,
     >,
-    _state: &AppState,
+    state: &AppState,
 ) -> Error {
     use openraft::error::{ClientWriteError, RaftError};
 
@@ -24,7 +24,7 @@ pub fn handle_raft_write_error(
         RaftError::APIError(api_err) => match api_err {
             ClientWriteError::ForwardToLeader(fwd) => {
                 if let Some(leader_node) = fwd.leader_node {
-                    Error::Redirect(format!("http://{}", leader_node.rest_addr))
+                    leader_redirect(state, &leader_node.rest_addr, "")
                 } else {
                     Error::Internal("Not leader; leader unknown".to_string())
                 }
@@ -34,6 +34,43 @@ pub fn handle_raft_write_error(
             }
         },
         RaftError::Fatal(f) => Error::Internal(format!("Raft fatal error: {f}")),
+    }
+}
+
+/// Validate addresses before putting a leader location on the wire.
+pub fn leader_redirect(state: &AppState, addr: &str, path: &str) -> Error {
+    let tls = state.tls_server_config.is_some();
+    let Ok(addr) = crate::cluster_init::peer_addr(addr, tls) else {
+        return Error::Internal("Invalid Raft leader address".into());
+    };
+    let scheme = if tls { "https" } else { "http" };
+    Error::Redirect(format!("{scheme}://{addr}{path}"))
+}
+
+/// Authenticate before reading a join body or a potentially large snapshot.
+pub struct ClusterAuth;
+
+impl axum::extract::FromRequestParts<AppState> for ClusterAuth {
+    type Rejection = Error;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, Error> {
+        use crate::server::ClusterPeer;
+        use axum::extract::ConnectInfo;
+        if state.tls_server_config.is_some()
+            && !parts
+                .extensions
+                .get::<ConnectInfo<ClusterPeer>>()
+                .is_some_and(|peer| peer.0.verified)
+        {
+            return Err(Error::AuthError(
+                "A trusted cluster client certificate is required".into(),
+            ));
+        }
+        validate_cluster_auth(&parts.headers, state)?;
+        Ok(Self)
     }
 }
 
