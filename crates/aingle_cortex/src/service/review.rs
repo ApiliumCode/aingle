@@ -54,7 +54,7 @@ pub async fn record_approval(
         .unwrap_or_else(|| aingle_graph::NodeId::named("node:local"));
     let seq = state.next_dag_seq(&author, Some(dag_store));
     let parents = dag_store.tips().unwrap_or_default();
-    let approved_at = chrono::Utc::now();
+    let approved_at = aingle_time::Timestamp::now();
 
     let mut action = aingle_graph::dag::DagAction {
         parents,

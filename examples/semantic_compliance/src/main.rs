@@ -440,8 +440,10 @@ async fn cmd_watch(
     // Simulate monitoring
     loop {
         tokio::time::sleep(tokio::time::Duration::from_secs(interval)).await;
-        println!("{} {}",
-            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"),
+        let now = aingle_time::Timestamp::now();
+        let (h, m, s) = now.as_hms();
+        println!("{} {h:02}:{m:02}:{s:02} {}",
+            now.date(),
             "Checking for sanctions list updates...".dimmed()
         );
     }
@@ -468,8 +470,8 @@ async fn cmd_check(
             relationships: vec![],
             risk_score: 0.0,
             risk_level: RiskLevel::Low,
-            last_checked: chrono::Utc::now(),
-            created_at: chrono::Utc::now(),
+            last_checked: aingle_time::Timestamp::now(),
+            created_at: aingle_time::Timestamp::now(),
             metadata: std::collections::HashMap::new(),
         };
         system.add_entity(test_entity).await?;
@@ -549,19 +551,13 @@ async fn cmd_audit(
     let (start, end, description) = if let Some(period_str) = period {
         parse_period(&period_str)?
     } else if let (Some(from_str), Some(to_str)) = (from, to) {
-        let start = chrono::NaiveDate::parse_from_str(&from_str, "%Y-%m-%d")?
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_utc();
-        let end = chrono::NaiveDate::parse_from_str(&to_str, "%Y-%m-%d")?
-            .and_hms_opt(23, 59, 59)
-            .unwrap()
-            .and_utc();
+        let start = format!("{from_str}T00:00:00Z").parse()?;
+        let end = format!("{to_str}T23:59:59Z").parse()?;
         (start, end, format!("{} to {}", from_str, to_str))
     } else {
         // Default to last 30 days
-        let end = chrono::Utc::now();
-        let start = end - chrono::Duration::days(30);
+        let end = aingle_time::Timestamp::now();
+        let start = end - aingle_time::Duration::days(30);
         (start, end, "Last 30 days".to_string())
     };
 
@@ -598,10 +594,10 @@ async fn cmd_audit(
 
     // Save report
     let output_path = output.unwrap_or_else(|| {
-        PathBuf::from(format!("audit-report-{}.{}",
-            chrono::Utc::now().format("%Y%m%d-%H%M%S"),
-            format
-        ))
+        let now = aingle_time::Timestamp::now();
+        let (hour, minute, second) = now.as_hms();
+        let date = now.date().to_string().replace('-', "");
+        PathBuf::from(format!("audit-report-{date}-{hour:02}{minute:02}{second:02}.{format}"))
     });
 
     match format {
@@ -816,7 +812,7 @@ async fn cmd_risk(system: &mut ComplianceSystem, entity_id: &str, explain: bool)
 
     println!("Overall Score: {:.1}/10.0", assessment.overall_score);
     println!("Risk Level: {}", assessment.risk_level.as_str().color(risk_color).bold());
-    println!("Next Review: {}", assessment.next_review.format("%Y-%m-%d"));
+    println!("Next Review: {}", assessment.next_review.date());
     println!();
 
     if explain {
@@ -894,7 +890,7 @@ sign_reports = true
 "#.to_string()
 }
 
-fn parse_period(period: &str) -> Result<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>, String)> {
+fn parse_period(period: &str) -> Result<(aingle_time::Timestamp, aingle_time::Timestamp, String)> {
     // Parse period like "2024-Q4"
     if period.contains("-Q") {
         let parts: Vec<&str> = period.split("-Q").collect();
@@ -913,19 +909,9 @@ fn parse_period(period: &str) -> Result<(chrono::DateTime<chrono::Utc>, chrono::
             _ => return Err(anyhow::anyhow!("Invalid quarter")),
         };
 
-        let start = chrono::NaiveDate::from_ymd_opt(year, start_month, 1)
-            .unwrap()
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_utc();
-
-        let end = chrono::NaiveDate::from_ymd_opt(year, end_month,
-            if end_month == 12 { 31 } else { 30 })
-            .unwrap()
-            .and_hms_opt(23, 59, 59)
-            .unwrap()
-            .and_utc();
-
+        let start = format!("{year:04}-{start_month:02}-01T00:00:00Z").parse()?;
+        let last = if matches!(end_month, 3 | 12) { 31 } else { 30 };
+        let end = format!("{year:04}-{end_month:02}-{last}T23:59:59Z").parse()?;
         Ok((start, end, period.to_string()))
     } else {
         Err(anyhow::anyhow!("Unsupported period format"))
@@ -963,5 +949,20 @@ fn print_ownership_tree(tree: &OwnershipTree, prefix: &str, depth: usize) {
             if is_last { "└─" } else { "├─" }
         );
         print_ownership_tree(owner, &new_prefix, depth + 1);
+    }
+}
+
+#[cfg(test)]
+mod period_tests {
+    use super::parse_period;
+
+    #[test]
+    fn quarterly_boundaries_cover_the_last_calendar_day() {
+        for (quarter, end) in [(1, "03-31"), (2, "06-30"), (3, "09-30"), (4, "12-31")] {
+            let (start, finish, _) = parse_period(&format!("2024-Q{quarter}")).unwrap();
+            assert_eq!(start.as_hms(), (0, 0, 0));
+            assert_eq!(finish.to_rfc3339_z(), format!("2024-{end}T23:59:59Z"));
+        }
+        assert!(parse_period("2024-Q5").is_err());
     }
 }

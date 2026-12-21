@@ -3,7 +3,7 @@
 //! This module defines all the core data structures used throughout
 //! the AML/KYC compliance system.
 
-use chrono::{DateTime, Utc};
+use aingle_time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -39,10 +39,10 @@ pub struct Entity {
     pub risk_level: RiskLevel,
 
     /// When this entity was last checked
-    pub last_checked: DateTime<Utc>,
+    pub last_checked: Timestamp,
 
     /// When this entity was created in the system
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 
     /// Additional metadata
     pub metadata: HashMap<String, serde_json::Value>,
@@ -82,10 +82,10 @@ pub struct Identifier {
     pub issuer: Option<String>,
 
     /// Issue date
-    pub issue_date: Option<DateTime<Utc>>,
+    pub issue_date: Option<Timestamp>,
 
     /// Expiration date
-    pub expiry_date: Option<DateTime<Utc>>,
+    pub expiry_date: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -128,7 +128,7 @@ pub struct Relationship {
     pub ownership_percent: Option<f64>,
 
     /// When relationship was established
-    pub established_date: Option<DateTime<Utc>>,
+    pub established_date: Option<Timestamp>,
 
     /// Whether relationship is active
     pub is_active: bool,
@@ -190,7 +190,7 @@ pub struct SanctionsList {
     pub entries: Vec<SanctionEntry>,
 
     /// When this list was last updated
-    pub last_updated: DateTime<Utc>,
+    pub last_updated: Timestamp,
 
     /// Version or checksum
     pub version: String,
@@ -260,7 +260,7 @@ pub struct SanctionEntry {
     pub remarks: Option<String>,
 
     /// When added to list
-    pub listed_date: Option<DateTime<Utc>>,
+    pub listed_date: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -316,7 +316,7 @@ pub struct ComplianceAlert {
     pub match_details: MatchDetails,
 
     /// When alert was created
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 
     /// Current status
     pub status: AlertStatus,
@@ -328,7 +328,7 @@ pub struct ComplianceAlert {
     pub resolution_notes: Option<String>,
 
     /// When alert was resolved
-    pub resolved_at: Option<DateTime<Utc>>,
+    pub resolved_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -472,10 +472,10 @@ pub struct RiskAssessment {
     pub recommendations: Vec<String>,
 
     /// When assessment was performed
-    pub assessed_at: DateTime<Utc>,
+    pub assessed_at: Timestamp,
 
     /// Next review date
-    pub next_review: DateTime<Utc>,
+    pub next_review: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Copy)]
@@ -597,7 +597,7 @@ pub struct AuditEntry {
     pub user_id: String,
 
     /// Timestamp
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 
     /// Detailed description
     pub description: String,
@@ -813,8 +813,8 @@ pub struct EntitySearchQuery {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DateRange {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    pub start: Timestamp,
+    pub end: Timestamp,
 }
 
 // ============================================================================
@@ -837,7 +837,7 @@ pub struct AuditReport {
     pub entries: Vec<AuditEntry>,
 
     /// Generated at
-    pub generated_at: DateTime<Utc>,
+    pub generated_at: Timestamp,
 
     /// Cryptographic signature
     pub signature: Option<String>,
@@ -845,8 +845,8 @@ pub struct AuditReport {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReportingPeriod {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    pub start: Timestamp,
+    pub end: Timestamp,
     pub description: String,
 }
 
@@ -908,8 +908,8 @@ mod tests {
             relationships: vec![],
             risk_score: 3.5,
             risk_level: RiskLevel::Low,
-            last_checked: Utc::now(),
-            created_at: Utc::now(),
+            last_checked: Timestamp::now(),
+            created_at: Timestamp::now(),
             metadata: HashMap::new(),
         };
 

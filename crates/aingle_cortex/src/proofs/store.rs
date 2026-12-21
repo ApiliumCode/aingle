@@ -6,7 +6,7 @@
 //! Provides in-memory storage of zero-knowledge proofs with LRU caching
 //! for verification results.
 
-use chrono::{DateTime, Utc};
+use aingle_time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -75,11 +75,11 @@ pub struct StoredProof {
     /// Serialized proof data (JSON from aingle_zk::ZkProof)
     pub data: Vec<u8>,
     /// When the proof was created
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// Whether the proof has been verified
     pub verified: bool,
     /// Last verification timestamp
-    pub verified_at: Option<DateTime<Utc>>,
+    pub verified_at: Option<Timestamp>,
     /// Metadata
     pub metadata: ProofMetadata,
 }
@@ -91,7 +91,7 @@ impl StoredProof {
             id: Uuid::new_v4().to_string(),
             proof_type,
             data,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             verified: false,
             verified_at: None,
             metadata,
@@ -101,7 +101,7 @@ impl StoredProof {
     /// Mark as verified
     pub fn mark_verified(&mut self, valid: bool) {
         self.verified = valid;
-        self.verified_at = Some(Utc::now());
+        self.verified_at = Some(Timestamp::now());
     }
 
     /// Get size in bytes
@@ -128,7 +128,7 @@ pub struct SubmitProofResponse {
     /// Assigned proof ID
     pub proof_id: ProofId,
     /// Timestamp of submission
-    pub submitted_at: DateTime<Utc>,
+    pub submitted_at: Timestamp,
 }
 
 /// Proof storage with verification cache
@@ -507,14 +507,12 @@ impl ProofStore {
             let proof_type: ProofType =
                 serde_json::from_value(serde_json::Value::String(snap.proof_type.clone()))
                     .unwrap_or(ProofType::Knowledge);
-            let created_at = chrono::DateTime::parse_from_rfc3339(&snap.created_at)
-                .map(|dt| dt.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|_| chrono::Utc::now());
-            let verified_at = snap.verified_at.as_ref().and_then(|s| {
-                chrono::DateTime::parse_from_rfc3339(s)
-                    .ok()
-                    .map(|dt| dt.with_timezone(&chrono::Utc))
-            });
+            let created_at = aingle_time::Timestamp::parse_from_rfc3339(&snap.created_at)
+                .unwrap_or_else(|_| aingle_time::Timestamp::now());
+            let verified_at = snap
+                .verified_at
+                .as_ref()
+                .and_then(|s| aingle_time::Timestamp::parse_from_rfc3339(s).ok());
 
             let stored = StoredProof {
                 id: snap.id.clone(),

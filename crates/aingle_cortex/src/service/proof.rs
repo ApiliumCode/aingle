@@ -80,7 +80,7 @@ pub async fn verify_proof(
             Ok(VerifyProofResponse {
                 proof_id: proof_id.clone(),
                 valid: false,
-                verified_at: chrono::Utc::now(),
+                verified_at: aingle_time::Timestamp::now(),
                 details: vec![format!("Verification error: {}", e)],
                 verification_time_us: 0,
                 replay,

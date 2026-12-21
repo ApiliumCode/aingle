@@ -9,21 +9,29 @@
 use std::convert::TryFrom;
 use std::convert::TryInto;
 
-/// A UTC timestamp for use in AIngle's headers.
-///
-/// Timestamp implements `Serialize` and `Display` as rfc3339 time strings.
-/// - Field 0: i64 - Seconds since UNIX epoch UTC (midnight 1970-01-01).
-/// - Field 1: u32 - Nanoseconds in addition to above seconds.
-///
-/// Supports +/- std::time::Duration directly
-pub use aingle_zome_types::timestamp::*; // Timestamp, TimestampError
+/// Header timestamps retain their serialized seconds and nanoseconds.
+pub use aingle_zome_types::timestamp::*;
 
-/// Returns the current system time as a Timestamp.  We do not make this a aingle_zome_types
-/// timestamp::Timestamp impl now() method, because we need Timestamp to be WASM compatible, and
-/// chrono doesn't have a now() implementation for WASM.  So, use aingle_types timestamp::now()
-/// instead.
+/// Read the system clock on the host. Wasm guests obtain time via the host API.
 pub fn now() -> Timestamp {
-    Timestamp::from(chrono::offset::Utc::now())
+    Timestamp::from(time::OffsetDateTime::now_utc())
+}
+
+/// Render peer registration times for the conductor and sandbox diagnostics.
+/// Peer-provided milliseconds can exceed the range of a calendar date.
+pub fn format_agent_times(signed_at_ms: u64, expires_at_ms: u64, now: Timestamp) -> String {
+    fn display(ms: u64) -> String {
+        let ts = Timestamp((ms / 1_000) as i64, (ms % 1_000) as u32 * 1_000_000);
+        ts.to_string().replace('T', " ").replace('Z', " UTC")
+    }
+
+    let now_ns = i128::from(now.0) * 1_000_000_000 + i128::from(now.1);
+    let minutes = (i128::from(expires_at_ms) * 1_000_000 - now_ns) / 60_000_000_000;
+    format!(
+        "signed at {}\nexpires at {} in {minutes}mins",
+        display(signed_at_ms),
+        display(expires_at_ms)
+    )
 }
 
 const SEC: usize = std::mem::size_of::<i64>();
@@ -96,6 +104,16 @@ mod tests {
 
     const TEST_TS: &'static str = "2020-05-05T19:16:04.266431045Z";
     const TEST_EN: &'static [u8] = b"\x92\xce\x5e\xb1\xbb\x74\xce\x0f\xe1\x6a\x45";
+
+    #[test]
+    fn peer_times_preserve_utc_milliseconds_and_signed_minutes() {
+        assert_eq!(
+            format_agent_times(1, 60_000, Timestamp(180, 0)),
+            "signed at 1970-01-01 00:00:00.001 UTC\nexpires at 1970-01-01 00:01:00 UTC in -2mins"
+        );
+        let extreme = format_agent_times(0, u64::MAX, Timestamp(0, 0));
+        assert!(extreme.contains("(18446744073709551,615000000)"));
+    }
 
     #[test]
     fn test_timestamp_serialization() {

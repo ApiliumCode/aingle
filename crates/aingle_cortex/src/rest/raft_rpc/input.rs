@@ -4,9 +4,10 @@
 //! Bounded wire types for authenticated HTTP peers. Replication uses JSON
 //! carried as application/octet-stream, including on 0.10.0 peers.
 
+use aingle_raft::network::{Ballot, SnapshotHeader};
 use aingle_raft::state_machine::ClusterSnapshot;
 use axum::Json;
-use openraft::alias::{EntryOf, LogIdOf, SnapshotMetaOf, VoteOf};
+use openraft::alias::{EntryOf, LogIdOf, VoteOf};
 use openraft::raft::{AppendEntriesRequest, VoteRequest};
 use serde::{de::DeserializeOwned, Deserialize};
 
@@ -33,19 +34,23 @@ fn object<T: DeserializeOwned>(body: &[u8], limit: usize) -> Result<T, Error> {
         .map_err(|_| invalid())
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Ballot {
-    vote: VoteOf<C>,
-    last_log_id: Option<LogIdOf<C>>,
-}
-
 pub(super) fn vote(body: &[u8]) -> Result<VoteRequest<C>, Error> {
-    let Ballot { vote, last_log_id } = object(body, 8192)?;
-    if last_log_id.is_some_and(|id| id.leader_id.term > vote.leader_id.term) {
+    let Ballot {
+        vote,
+        last_log_id,
+        leadership_transfer_from,
+    } = object(body, 8192)?;
+    if last_log_id.is_some_and(|id| id.leader_id.term > vote.leader_id.term)
+        || leadership_transfer_from
+            .is_some_and(|from| !from.is_committed() || from.leader_id.term >= vote.leader_id.term)
+    {
         return Err(invalid());
     }
-    Ok(VoteRequest::new(vote, last_log_id))
+    Ok(VoteRequest {
+        vote,
+        last_log_id,
+        leadership_transfer_from,
+    })
 }
 
 #[derive(Deserialize)]
@@ -98,7 +103,7 @@ pub(super) fn append(body: &[u8]) -> Result<AppendEntriesRequest<C>, Error> {
 #[serde(deny_unknown_fields)]
 pub(super) struct SnapshotEnvelope {
     pub vote: VoteOf<C>,
-    pub meta: SnapshotMetaOf<C>,
+    pub meta: SnapshotHeader,
     pub data: Vec<u8>,
 }
 

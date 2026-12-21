@@ -51,13 +51,15 @@ pub async fn raft_append_entries(
         .ok_or_else(|| Error::Internal("Raft not initialized".into()))?;
 
     let req = input::append(&body)?;
+    let last_log_id = req.last_log_id();
 
     let resp = tokio::time::timeout(std::time::Duration::from_secs(10), raft.append_entries(req))
         .await
         .map_err(|_| Error::Timeout("AppendEntries RPC timed out (10s)".into()))?
         .map_err(|e| Error::Internal(format!("AppendEntries failed: {e}")))?;
 
-    let payload = serde_json::to_vec(&resp)
+    let reply = aingle_raft::network::AppendReply::from_result(resp, last_log_id);
+    let payload = serde_json::to_vec(&reply)
         .map_err(|e| Error::Internal(format!("Serialize response: {e}")))?;
 
     Ok((StatusCode::OK, payload))
@@ -106,7 +108,7 @@ async fn install(state: &AppState, envelope: input::SnapshotEnvelope) -> Result<
         .as_ref()
         .ok_or_else(|| Error::Internal("Raft not initialized".into()))?;
     let snapshot = openraft::Snapshot {
-        meta: envelope.meta,
+        meta: envelope.meta.into(),
         snapshot: std::io::Cursor::new(envelope.data),
     };
     let resp = tokio::time::timeout(

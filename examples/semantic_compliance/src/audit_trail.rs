@@ -5,7 +5,7 @@
 
 use crate::models::*;
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use aingle_time::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -205,7 +205,7 @@ impl AuditTrail {
 
         let mut data = HashMap::new();
         data.insert("reason".to_string(), serde_json::to_value(reason)?);
-        data.insert("timestamp".to_string(), serde_json::to_value(Utc::now())?);
+        data.insert("timestamp".to_string(), serde_json::to_value(Timestamp::now())?);
 
         let entry = self.create_entry(
             AuditEventType::AccountFrozen,
@@ -232,7 +232,7 @@ impl AuditTrail {
 
         let mut data = HashMap::new();
         data.insert("sar_id".to_string(), serde_json::to_value(sar_id)?);
-        data.insert("filed_at".to_string(), serde_json::to_value(Utc::now())?);
+        data.insert("filed_at".to_string(), serde_json::to_value(Timestamp::now())?);
 
         let entry = self.create_entry(
             AuditEventType::SARFiled,
@@ -260,7 +260,7 @@ impl AuditTrail {
         let mut data = HashMap::new();
         data.insert("source".to_string(), serde_json::to_value(source)?);
         data.insert("entries_count".to_string(), serde_json::to_value(entries_count)?);
-        data.insert("updated_at".to_string(), serde_json::to_value(Utc::now())?);
+        data.insert("updated_at".to_string(), serde_json::to_value(Timestamp::now())?);
 
         let entry = self.create_entry(
             AuditEventType::SanctionsListUpdated,
@@ -297,11 +297,11 @@ impl AuditTrail {
 
         // Generate report
         let report = AuditReport {
-            id: format!("REPORT-{}", Utc::now().timestamp()),
+            id: format!("REPORT-{}", Timestamp::now().timestamp()),
             period,
             statistics,
             entries: period_entries,
-            generated_at: Utc::now(),
+            generated_at: Timestamp::now(),
             signature: None, // Would be cryptographically signed in production
         };
 
@@ -411,7 +411,7 @@ impl AuditTrail {
             is_valid,
             total_entries: self.entries.len(),
             issues,
-            verified_at: Utc::now(),
+            verified_at: Timestamp::now(),
         }
     }
 
@@ -461,14 +461,14 @@ impl AuditTrail {
         result: AuditResult,
         data: HashMap<String, serde_json::Value>,
     ) -> Result<AuditEntry> {
-        let id = format!("AUD-{}-{}", Utc::now().timestamp(), uuid::Uuid::new_v4());
+        let id = format!("AUD-{}-{}", Timestamp::now().timestamp(), uuid::Uuid::new_v4());
 
         let mut entry = AuditEntry {
             id,
             event_type,
             entity_id,
             user_id,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             description,
             result,
             data,
@@ -578,7 +578,7 @@ impl Default for AuditTrail {
 pub struct CheckResult {
     pub matches: Vec<String>,
     pub lists_checked: Vec<String>,
-    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub timestamp: aingle_time::Timestamp,
 }
 
 /// Audit trail verification result
@@ -587,7 +587,7 @@ pub struct VerificationResult {
     pub is_valid: bool,
     pub total_entries: usize,
     pub issues: Vec<String>,
-    pub verified_at: chrono::DateTime<chrono::Utc>,
+    pub verified_at: aingle_time::Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -619,7 +619,7 @@ mod tests {
         let result = CheckResult {
             matches: vec![],
             lists_checked: vec!["OFAC".to_string(), "EU".to_string()],
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         };
 
         let entry = trail.record_check("ENT-001", "user@example.com", result).unwrap();
@@ -638,7 +638,7 @@ mod tests {
             let result = CheckResult {
                 matches: vec![],
                 lists_checked: vec!["OFAC".to_string()],
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             };
 
             trail.record_check(&format!("ENT-{:03}", i), "user@example.com", result).unwrap();
@@ -657,7 +657,7 @@ mod tests {
             event_type: AuditEventType::ComplianceCheck,
             entity_id: Some("ENT-001".to_string()),
             user_id: "user@example.com".to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             description: "Test entry".to_string(),
             result: AuditResult::Success,
             data: HashMap::new(),
@@ -682,15 +682,15 @@ mod tests {
             let result = CheckResult {
                 matches: vec![],
                 lists_checked: vec!["OFAC".to_string()],
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
             };
 
             trail.record_check(&format!("ENT-{:03}", i), "user@example.com", result).unwrap();
         }
 
         let period = ReportingPeriod {
-            start: Utc::now() - chrono::Duration::days(30),
-            end: Utc::now(),
+            start: Timestamp::now() - aingle_time::Duration::days(30),
+            end: Timestamp::now(),
             description: "Test Period".to_string(),
         };
 

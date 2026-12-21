@@ -217,7 +217,7 @@ impl DagEvent {
     /// Creates a `Ping` event with the current timestamp.
     pub fn ping() -> Self {
         DagEvent::Ping {
-            timestamp: chrono::Utc::now().timestamp_millis(),
+            timestamp: aingle_time::Timestamp::now().timestamp_millis(),
         }
     }
 

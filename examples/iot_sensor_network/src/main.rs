@@ -14,7 +14,7 @@
 //! ```
 
 use aingle_minimal::{Config, Hash, MinimalNode};
-use chrono::Utc;
+use aingle_time::Timestamp;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -97,7 +97,7 @@ impl SimulatedSensor {
             sensor_type: self.sensor_type.clone(),
             value: (value * 100.0).round() / 100.0, // Round to 2 decimals
             unit: self.unit.clone(),
-            timestamp: Utc::now().timestamp(),
+            timestamp: Timestamp::now().timestamp(),
             location: self.location.clone(),
         }
     }

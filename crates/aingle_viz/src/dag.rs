@@ -889,7 +889,7 @@ impl DagNodeBuilder {
                 id: id.into(),
                 label: String::new(),
                 node_type,
-                timestamp: chrono::Utc::now().timestamp(),
+                timestamp: aingle_time::Timestamp::now().timestamp(),
                 author: None,
                 metadata: HashMap::new(),
                 x: None,

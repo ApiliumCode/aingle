@@ -20,7 +20,7 @@ use aingle_wasm_test_utils::TestWasm;
 pub use aingle_zome_types::capability::CapSecret;
 use observability;
 use std::sync::Arc;
-use tempdir::TempDir;
+use tempfile::TempDir;
 
 #[derive(Serialize, Deserialize, SerializedBytes, Debug)]
 struct CreateMessageInput {

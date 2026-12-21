@@ -25,7 +25,7 @@ use kitsune_p2p::KitsuneP2pConfig;
 use std::collections::HashMap;
 use std::convert::TryFrom;
 use std::sync::Arc;
-use tempdir::TempDir;
+use tempfile::TempDir;
 
 /// A "factory" for HostFnCaller, which will produce them when given a ZomeName
 pub struct CellHostFnCaller {

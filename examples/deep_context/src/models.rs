@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use aingle_time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -39,7 +39,7 @@ pub struct ArchitecturalDecision {
     pub author: String,
 
     /// When the decision was made
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 
     /// Tags for categorization
     pub tags: Vec<String>,
@@ -70,7 +70,7 @@ impl ArchitecturalDecision {
             related_decisions: Vec::new(),
             status: DecisionStatus::Proposed,
             author,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             tags: Vec::new(),
             metadata: HashMap::new(),
         }
@@ -207,7 +207,7 @@ pub struct CodeContext {
     pub linked_decisions: Vec<String>,
 
     /// When this context was added
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 
     /// Author who added this context
     pub author: String,
@@ -224,7 +224,7 @@ impl CodeContext {
             function_name: None,
             explanation,
             linked_decisions: Vec::new(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             author,
         }
     }
@@ -254,7 +254,7 @@ pub struct LinkedCommit {
     pub author: String,
 
     /// Commit timestamp
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 
     /// Decisions implemented/referenced in this commit
     pub decision_ids: Vec<String>,
@@ -268,7 +268,7 @@ impl LinkedCommit {
         commit_hash: String,
         message: String,
         author: String,
-        timestamp: DateTime<Utc>,
+        timestamp: Timestamp,
     ) -> Self {
         Self {
             commit_hash,
@@ -300,10 +300,10 @@ pub struct DecisionQuery {
     pub status: Option<DecisionStatus>,
 
     /// Date range - start
-    pub since: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
 
     /// Date range - end
-    pub until: Option<DateTime<Utc>>,
+    pub until: Option<Timestamp>,
 
     /// Maximum number of results
     pub limit: Option<usize>,
@@ -341,8 +341,8 @@ impl DecisionQuery {
 
     pub fn with_date_range(
         mut self,
-        since: Option<DateTime<Utc>>,
-        until: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
+        until: Option<Timestamp>,
     ) -> Self {
         self.since = since;
         self.until = until;

@@ -192,7 +192,7 @@ pub fn parse_segment_seq(path: &Path) -> Option<u64> {
 mod tests {
     use super::*;
     use crate::entry::{WalEntry, WalEntryKind};
-    use chrono::Utc;
+    use aingle_time::Timestamp;
 
     fn make_entry(seq: u64) -> WalEntry {
         let kind = WalEntryKind::TripleInsert {
@@ -202,7 +202,7 @@ mod tests {
             triple_id: [seq as u8; 32],
         };
         let prev_hash = [0u8; 32];
-        let ts = Utc::now();
+        let ts = Timestamp::now();
         let hash = WalEntry::compute_hash(seq, &ts, &kind, &prev_hash);
         WalEntry {
             seq,

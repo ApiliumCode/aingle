@@ -7,9 +7,11 @@
 /// Re-exported dependencies.
 pub mod dependencies {
     pub use ::futures;
+    #[cfg(feature = "transport")]
     pub use ::ghost_actor;
     #[cfg(feature = "transport")]
     pub use ::lair_keystore_api;
+    #[cfg(feature = "transport")]
     pub use ::observability;
     pub use ::paste;
     pub use ::rustls;

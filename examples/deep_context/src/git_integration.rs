@@ -1,6 +1,6 @@
 use crate::models::{ArchitecturalDecision, LinkedCommit};
 use anyhow::{Context, Result};
-use chrono::{DateTime, TimeZone, Utc};
+use aingle_time::Timestamp;
 use git2::{Commit, Repository, Time};
 use log::{debug, info};
 use std::fs;
@@ -203,7 +203,7 @@ fi
             author.name().unwrap_or("Unknown"),
             author.email().unwrap_or("unknown@example.com")
         );
-        let timestamp = git_time_to_chrono(&author.when());
+        let timestamp = git_time_to_timestamp(&author.when());
 
         // Get changed files
         let files_changed = self.get_changed_files(commit)?;
@@ -305,7 +305,7 @@ fi
 
                 if message.contains(decision_id) {
                     let author = commit.author();
-                    let timestamp = git_time_to_chrono(&author.when());
+                    let timestamp = git_time_to_timestamp(&author.when());
 
                     events.push(TimelineEvent {
                         timestamp,
@@ -330,17 +330,16 @@ fi
     }
 }
 
-/// Convert git2::Time to chrono::DateTime
-fn git_time_to_chrono(time: &Time) -> DateTime<Utc> {
-    Utc.timestamp_opt(time.seconds(), 0)
-        .single()
-        .unwrap_or_else(Utc::now)
+/// Convert git2::Time to aingle_time::Timestamp
+fn git_time_to_timestamp(time: &Time) -> Timestamp {
+    Timestamp::from_timestamp(time.seconds(), 0)
+        .unwrap_or_else(Timestamp::now)
 }
 
 /// Timeline event
 #[derive(Debug, Clone)]
 pub struct TimelineEvent {
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub event_type: TimelineEventType,
     pub title: String,
     pub decision_id: Option<String>,

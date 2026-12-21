@@ -6,7 +6,7 @@
 
 use crate::models::*;
 use anyhow::Result;
-use chrono::{Duration, Utc};
+use aingle_time::{Duration, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tracing::{debug, info};
@@ -121,7 +121,7 @@ impl RiskEngine {
             factors,
             explanation,
             recommendations,
-            assessed_at: Utc::now(),
+            assessed_at: Timestamp::now(),
             next_review,
         };
 
@@ -335,7 +335,7 @@ impl RiskEngine {
         // Check for expired identifiers
         let expired_ids = entity.identifiers.iter()
             .filter(|id| {
-                id.expiry_date.map(|exp| exp < Utc::now()).unwrap_or(false)
+                id.expiry_date.map(|exp| exp < Timestamp::now()).unwrap_or(false)
             })
             .count();
 
@@ -488,7 +488,7 @@ impl RiskEngine {
         recommendations
     }
 
-    fn calculate_next_review(&self, risk_level: &RiskLevel) -> chrono::DateTime<Utc> {
+    fn calculate_next_review(&self, risk_level: &RiskLevel) -> aingle_time::Timestamp {
         let days = match risk_level {
             RiskLevel::Critical => 1,   // Daily review
             RiskLevel::High => 7,        // Weekly review
@@ -497,7 +497,7 @@ impl RiskEngine {
             RiskLevel::Minimal => 365,   // Annual review
         };
 
-        Utc::now() + Duration::days(days)
+        Timestamp::now() + Duration::days(days)
     }
 }
 
@@ -633,8 +633,8 @@ mod tests {
             relationships: vec![],
             risk_score: 0.0,
             risk_level: RiskLevel::Low,
-            last_checked: Utc::now(),
-            created_at: Utc::now(),
+            last_checked: Timestamp::now(),
+            created_at: Timestamp::now(),
             metadata: HashMap::new(),
         };
 

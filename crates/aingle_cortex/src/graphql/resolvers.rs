@@ -183,7 +183,7 @@ impl MutationRoot {
                     parents,
                     author: dag_author,
                     seq: dag_seq,
-                    timestamp: chrono::Utc::now(),
+                    timestamp: aingle_time::Timestamp::now(),
                     payload: aingle_graph::dag::DagPayload::TripleInsert {
                         triples: vec![aingle_graph::dag::TripleInsertPayload {
                             subject: input.subject.clone(),
@@ -243,7 +243,7 @@ impl MutationRoot {
                         parents,
                         author: dag_author,
                         seq: dag_seq,
-                        timestamp: chrono::Utc::now(),
+                        timestamp: aingle_time::Timestamp::now(),
                         payload: aingle_graph::dag::DagPayload::TripleDelete {
                             triple_ids: vec![*triple_id.as_bytes()],
                             subjects: vec![],

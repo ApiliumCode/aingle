@@ -60,3 +60,32 @@ fn create_message(input: crate::CreateMessageInput) -> ExternResult<EntryHash> {
     create_link(channel_hash, message_hash.clone(), ())?;
     Ok(message_hash)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aingle_middleware_bytes::{decode, encode};
+
+    #[test]
+    fn messagepack_accepts_legacy_and_current_unit_variants() {
+        // Old guests used a one-entry map with a nil value for unit variants.
+        for bytes in [&b"\x81\xa6Latest\xc0"[..], &b"\xa6Latest"[..]] {
+            assert_eq!(
+                decode::<_, GetStrategy>(bytes).unwrap(),
+                GetStrategy::Latest
+            );
+        }
+    }
+
+    #[test]
+    fn messagepack_preserves_header_tuples_and_named_entry_fields() {
+        let timestamp = Timestamp(1_588_706_164, 266_431_045);
+        let fixture = b"\x92\xce\x5e\xb1\xbb\x74\xce\x0f\xe1\x6a\x45";
+        assert_eq!(encode(&timestamp).unwrap(), fixture);
+        assert_eq!(decode::<_, Timestamp>(fixture).unwrap(), timestamp);
+        assert_eq!(
+            encode(&Channel::new("x".into())).unwrap(),
+            b"\x81\xa4name\xa1x"
+        );
+    }
+}

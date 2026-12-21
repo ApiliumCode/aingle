@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
 use super::*;
-use aingle_raft::network::RaftMessage;
+use aingle_raft::network::{RaftMessage, SnapshotHeader};
 use aingle_raft::state_machine::ClusterSnapshot;
 use openraft::alias::{EntryOf, SnapshotMetaOf, VoteOf};
 use openraft::entry::RaftEntry;
@@ -19,6 +19,20 @@ fn ballot_requires_a_single_object_and_a_valid_term() {
     extra["entries"] = json!([]);
     assert!(input::vote(&serde_json::to_vec(&extra).unwrap()).is_err());
     vote.last_log_id = Some(openraft::LogId::new(CommittedLeaderId::new(3, 1), 1));
+    assert!(input::vote(&serde_json::to_vec(&vote).unwrap()).is_err());
+}
+
+#[test]
+fn ballots_preserve_the_authorizing_leader_for_transfers() {
+    let mut vote = openraft::raft::VoteRequest::<C>::new(VoteOf::<C>::new(3, 2), None);
+    vote.leadership_transfer_from = Some(VoteOf::<C>::new_committed(2, 1));
+    assert_eq!(
+        input::vote(&serde_json::to_vec(&vote).unwrap()).unwrap(),
+        vote
+    );
+    vote.leadership_transfer_from = Some(VoteOf::<C>::new(2, 1));
+    assert!(input::vote(&serde_json::to_vec(&vote).unwrap()).is_err());
+    vote.leadership_transfer_from = Some(VoteOf::<C>::new_committed(4, 1));
     assert!(input::vote(&serde_json::to_vec(&vote).unwrap()).is_err());
 }
 
@@ -89,18 +103,19 @@ fn reservations_are_shared_per_router_and_expire() {
 
 #[test]
 fn direct_and_reassembled_snapshots_require_consistent_state() {
-    let mut meta = SnapshotMetaOf::<C> {
-        snapshot_id: "snap-0-0".into(),
-        ..Default::default()
-    };
+    let mut meta = SnapshotHeader::from(SnapshotMetaOf::<C>::default());
+    assert_eq!(meta.snapshot_id, "snap-0-0");
     let vote = VoteOf::<C>::new_committed(1, 1);
     let state = ClusterSnapshot::empty();
-    let envelope = |meta: &SnapshotMetaOf<C>, data: &[u8]| {
+    let envelope = |meta: &SnapshotHeader, data: &[u8]| {
         serde_json::to_vec(&json!({"vote":vote,"meta":meta,"data":data})).unwrap()
     };
     let data = state.to_bytes().unwrap();
     let message = envelope(&meta, &data);
     assert!(input::snapshot(&message, input::MIB).is_ok());
+    let mut missing_id = serde_json::from_slice::<serde_json::Value>(&message).unwrap();
+    missing_id["meta"]["snapshot_id"] = json!("");
+    assert!(input::snapshot(&serde_json::to_vec(&missing_id).unwrap(), input::MIB).is_err());
     let pool = SnapshotBuffers::default();
     let (a, b) = message.split_at(message.len() / 2);
     assert!(pool

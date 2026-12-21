@@ -74,7 +74,7 @@ pub struct Timestamp(pub u64);
 impl Timestamp {
     /// Returns the current timestamp.
     pub fn now() -> Self {
-        let now = chrono::Utc::now();
+        let now = aingle_time::Timestamp::now();
         let micros = (now.timestamp() as u64) * 1_000_000 + (now.timestamp_subsec_micros() as u64);
         Self(micros)
     }
@@ -114,7 +114,9 @@ impl MemoryEntry {
     /// Creates a new `MemoryEntry` with a unique ID generated from its content and a timestamp.
     pub fn new(entry_type: &str, data: serde_json::Value) -> Self {
         // Include entry_type and timestamp in ID to ensure uniqueness
-        let timestamp = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
+        let timestamp = aingle_time::Timestamp::now()
+            .timestamp_nanos_opt()
+            .unwrap_or(0);
         let mut to_hash = Vec::new();
         to_hash.extend_from_slice(entry_type.as_bytes());
         to_hash.extend_from_slice(&timestamp.to_le_bytes());

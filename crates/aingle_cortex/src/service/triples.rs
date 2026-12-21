@@ -77,7 +77,7 @@ pub(crate) fn record_insert_action(
         parents,
         author: dag_author,
         seq: dag_seq,
-        timestamp: chrono::Utc::now(),
+        timestamp: aingle_time::Timestamp::now(),
         payload: aingle_graph::dag::DagPayload::TripleInsert { triples },
         signature: None,
     };
@@ -176,7 +176,7 @@ pub async fn insert_triple_inner(
     {
         let mut audit = state.audit_log.write().await;
         audit.record(AuditEntry {
-            timestamp: chrono::Utc::now().to_rfc3339(),
+            timestamp: aingle_time::Timestamp::now().to_rfc3339(),
             user_id: namespace.clone().unwrap_or_else(|| "anonymous".to_string()),
             namespace,
             action: "create".to_string(),
@@ -304,7 +304,7 @@ pub async fn batch_insert(
             subject: format!("<{}>", t.subject),
             predicate: format!("<{}>", t.predicate),
             object: t.object.clone(),
-            created_at: Some(chrono::Utc::now().to_rfc3339()),
+            created_at: Some(aingle_time::Timestamp::now().to_rfc3339()),
         })
         .collect();
 
@@ -312,7 +312,7 @@ pub async fn batch_insert(
     {
         let mut audit = state.audit_log.write().await;
         audit.record(AuditEntry {
-            timestamp: chrono::Utc::now().to_rfc3339(),
+            timestamp: aingle_time::Timestamp::now().to_rfc3339(),
             user_id: namespace.clone().unwrap_or_else(|| "anonymous".to_string()),
             namespace,
             action: "batch_create".to_string(),
@@ -404,7 +404,7 @@ pub async fn delete_triple(
                     parents,
                     author: dag_author,
                     seq: dag_seq,
-                    timestamp: chrono::Utc::now(),
+                    timestamp: aingle_time::Timestamp::now(),
                     payload: aingle_graph::dag::DagPayload::TripleDelete {
                         triple_ids: vec![*triple_id.as_bytes()],
                         subjects: subject_for_dag.into_iter().collect(),
@@ -432,7 +432,7 @@ pub async fn delete_triple(
         {
             let mut audit = state.audit_log.write().await;
             audit.record(AuditEntry {
-                timestamp: chrono::Utc::now().to_rfc3339(),
+                timestamp: aingle_time::Timestamp::now().to_rfc3339(),
                 user_id: namespace.clone().unwrap_or_else(|| "anonymous".to_string()),
                 namespace,
                 action: "delete".to_string(),

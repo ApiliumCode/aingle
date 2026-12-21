@@ -8,7 +8,7 @@
 //! concurrent writes.
 
 use crate::triple::{Triple, TripleId};
-use chrono::{DateTime, Utc};
+use aingle_time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -21,7 +21,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LwwTriple {
     pub triple: Triple,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub node_id: u64,
 }
 
@@ -30,13 +30,13 @@ impl LwwTriple {
     pub fn new(triple: Triple, node_id: u64) -> Self {
         Self {
             triple,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             node_id,
         }
     }
 
     /// Create with an explicit timestamp.
-    pub fn with_timestamp(triple: Triple, timestamp: DateTime<Utc>, node_id: u64) -> Self {
+    pub fn with_timestamp(triple: Triple, timestamp: Timestamp, node_id: u64) -> Self {
         Self {
             triple,
             timestamp,
@@ -147,7 +147,7 @@ impl Default for OrSet {
 mod tests {
     use super::*;
     use crate::{NodeId, Predicate, Value};
-    use chrono::Duration;
+    use aingle_time::Duration;
 
     fn make_triple(subject: &str) -> Triple {
         Triple::new(
@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn test_lww_later_timestamp_wins() {
         let triple = make_triple("alice");
-        let now = Utc::now();
+        let now = Timestamp::now();
         let earlier = now - Duration::seconds(10);
 
         let a = LwwTriple::with_timestamp(triple.clone(), earlier, 1);
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn test_lww_tiebreak_by_node_id() {
         let triple = make_triple("alice");
-        let same_time = Utc::now();
+        let same_time = Timestamp::now();
 
         let a = LwwTriple::with_timestamp(triple.clone(), same_time, 1);
         let b = LwwTriple::with_timestamp(triple, same_time, 2);
@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn test_lww_merge_commutative() {
         let triple = make_triple("test");
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let a = LwwTriple::with_timestamp(triple.clone(), now, 1);
         let b = LwwTriple::with_timestamp(triple, now - Duration::seconds(1), 2);

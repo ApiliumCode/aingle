@@ -3,8 +3,8 @@
 
 //! GraphQL schema definitions
 
+use aingle_time::Timestamp;
 use async_graphql::*;
-use chrono::{DateTime, Utc};
 
 /// Triple type in GraphQL
 #[derive(Debug, Clone, SimpleObject)]
@@ -18,7 +18,7 @@ pub struct Triple {
     /// Object value
     pub object: TripleValue,
     /// Creation timestamp
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// Value union type for triple objects
@@ -199,7 +199,7 @@ pub struct LogicProof {
     /// Whether proof is valid
     pub valid: bool,
     /// Verification timestamp
-    pub verified_at: DateTime<Utc>,
+    pub verified_at: Timestamp,
 }
 
 /// Proof step
@@ -253,7 +253,7 @@ pub struct ValidationEvent {
     /// Proof hash (if generated)
     pub proof_hash: Option<String>,
     /// Timestamp
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 /// SPARQL result
