@@ -19,9 +19,7 @@ env:
   RUST_VERSION: "1.97.0"
   CARGO_TERM_COLOR: always
   RELEASE_PACKAGES: >-
-    -p aingle_quic -p aingle_graph -p aingle_zk -p ineru -p aingle_ai -p aingle_contracts
-    -p aingle_logic -p aingle_ingest -p aingle_raft -p aingle_minimal
-    -p aingle_viz -p aingle_cortex
+    -p aingle_zk -p aingle_minimal -p aingle_viz -p aingle_cortex
 
 jobs:
   verify:

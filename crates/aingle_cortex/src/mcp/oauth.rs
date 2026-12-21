@@ -41,10 +41,9 @@ pub fn validate_jwt(
 
 #[derive(Clone)]
 pub struct JwksCache {
-    jwks_url: String,
+    endpoint: Option<(reqwest::Url, reqwest::Client)>,
     keys: Arc<RwLock<HashMap<String, DecodingKey>>>,
     last_refresh: Arc<RwLock<Option<std::time::Instant>>>,
-    client: reqwest::Client,
 }
 
 #[derive(Deserialize)]
@@ -60,26 +59,45 @@ struct JwkSet {
     keys: Vec<Jwk>,
 }
 
+pub(crate) fn parse_jwks_url(url: &str) -> crate::Result<reqwest::Url> {
+    reqwest::Url::parse(url)
+        .ok()
+        .filter(|url| url.scheme() == "https" && url.has_host())
+        .ok_or_else(|| crate::Error::InvalidInput("OAuth JWKS URL must use HTTPS".into()))
+}
+
 impl JwksCache {
+    /// Invalid or non-HTTPS URLs disable network refreshes.
     pub fn new(jwks_url: impl Into<String>) -> Self {
-        Self {
-            jwks_url: jwks_url.into(),
-            keys: Arc::new(RwLock::new(HashMap::new())),
-            last_refresh: Arc::new(RwLock::new(None)),
-            client: reqwest::Client::new(),
-        }
+        Self::from_keys(jwks_url.into(), HashMap::new(), reqwest::Client::builder())
     }
-    /// Test-only: pre-seed a kid -> key (no network).
+
+    /// Pre-seed a key so lookups for its ID need no network access.
     pub fn with_key(jwks_url: impl Into<String>, kid: impl Into<String>, key: DecodingKey) -> Self {
-        let mut m = HashMap::new();
-        m.insert(kid.into(), key);
+        Self::from_keys(
+            jwks_url.into(),
+            HashMap::from([(kid.into(), key)]),
+            reqwest::Client::builder(),
+        )
+    }
+
+    fn from_keys(
+        jwks_url: String,
+        keys: HashMap<String, DecodingKey>,
+        builder: reqwest::ClientBuilder,
+    ) -> Self {
+        let endpoint = parse_jwks_url(&jwks_url).ok().and_then(|url| {
+            // Enforce HTTPS on redirects, too. Never fall back to a default client.
+            let client = builder.https_only(true).referer(false).build().ok()?;
+            Some((url, client))
+        });
         Self {
-            jwks_url: jwks_url.into(),
-            keys: Arc::new(RwLock::new(m)),
+            endpoint,
+            keys: Arc::new(RwLock::new(keys)),
             last_refresh: Arc::new(RwLock::new(None)),
-            client: reqwest::Client::new(),
         }
     }
+
     /// Decoding key for `kid`, refreshing from JWKS on a miss (handles key rotation).
     ///
     /// Refreshes are debounced to at most one per 30s so that an attacker spamming
@@ -101,16 +119,20 @@ impl JwksCache {
         let _ = self.refresh().await;
         self.keys.read().await.get(kid).cloned()
     }
-    async fn refresh(&self) -> Result<(), String> {
-        let set: JwkSet = self
-            .client
-            .get(&self.jwks_url)
+    async fn refresh(&self) -> Result<(), &'static str> {
+        let (url, client) = self
+            .endpoint
+            .as_ref()
+            .ok_or("HTTPS JWKS endpoint unavailable")?;
+        let response = client
+            .get(url.clone())
             .send()
             .await
-            .map_err(|e| e.to_string())?
-            .json()
-            .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| "JWKS request failed")?;
+        if !response.status().is_success() {
+            return Err("JWKS endpoint returned a non-success status");
+        }
+        let set: JwkSet = response.json().await.map_err(|_| "Invalid JWKS response")?;
         let mut g = self.keys.write().await;
         for jwk in set.keys {
             if jwk.kty == "RSA" || jwk.kty.is_empty() {
@@ -148,6 +170,121 @@ mod tests {
     fn dkey() -> DecodingKey {
         DecodingKey::from_rsa_pem(PUB.as_bytes()).unwrap()
     }
+
+    #[tokio::test]
+    async fn startup_rejects_insecure_or_invalid_jwks_without_echoing_secrets() {
+        for (issuer, explicit) in [
+            (
+                "https://auth.test",
+                Some("http://127.0.0.1/jwks?token=secret"),
+            ),
+            ("https://auth.test", Some("HTTP://localhost.example/jwks")),
+            ("https://auth.test", Some("file:///jwks")),
+            ("https://auth.test", Some("not a URL")),
+            ("http://auth.test/realm", None),
+        ] {
+            let config = crate::CortexConfig {
+                db_path: Some(":memory:".into()),
+                mcp_oauth_issuer: Some(issuer.into()),
+                mcp_oauth_resource: Some(cfg().resource),
+                mcp_oauth_jwks_url: explicit.map(str::to_owned),
+                ..Default::default()
+            };
+            let err = crate::CortexServer::new(config)
+                .err()
+                .expect("an insecure JWKS endpoint must prevent startup");
+            assert!(err.to_string().contains("HTTPS"));
+            assert!(!err.to_string().contains("secret"));
+        }
+    }
+
+    #[tokio::test]
+    async fn cache_misses_never_connect_to_a_plaintext_endpoint() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/jwks", listener.local_addr().unwrap());
+        let seeded = JwksCache::with_key(&url, "known", dkey());
+        assert!(seeded.key_for("known").await.is_some());
+        for cache in [JwksCache::new(&url), seeded] {
+            tokio::select! {
+                _ = listener.accept() => panic!("sent a plaintext JWKS request"),
+                key = cache.key_for("unknown") => assert!(key.is_none()),
+            }
+        }
+    }
+
+    #[cfg(feature = "cluster")]
+    #[tokio::test]
+    async fn refresh_verifies_keys_over_tls_and_rejects_http_redirects() {
+        use base64::Engine;
+        use rsa::{pkcs8::DecodePublicKey, traits::PublicKeyParts};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let http = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let https = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let pem = cert.cert.pem();
+        let (tls, _) = aingle_quic::Credentials::from_pem(
+            pem.as_bytes(),
+            pem.as_bytes(),
+            cert.key_pair.serialize_pem().as_bytes(),
+        )
+        .unwrap()
+        .raft_http_configs()
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+        let builder = reqwest::Client::builder()
+            .use_rustls_tls()
+            .no_proxy()
+            .add_root_certificate(reqwest::Certificate::from_der(cert.cert.der()).unwrap())
+            .timeout(std::time::Duration::from_secs(5));
+        let cache = JwksCache::from_keys(
+            format!("https://{}/jwks", https.local_addr().unwrap()),
+            HashMap::new(),
+            builder,
+        );
+
+        let pk = rsa::PublicKey::from_public_key_pem(PUB).unwrap();
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let jwks = serde_json::json!({"keys": [{
+            "kid": "test-kid", "kty": "RSA", "n": b64.encode(pk.n_bytes()), "e": b64.encode(pk.e_bytes())
+        }]}).to_string();
+        let target = http.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for response in [
+                format!(
+                    "200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{jwks}",
+                    jwks.len()
+                ),
+                format!("302 Found\r\nLocation: http://{target}/jwks\r\nContent-Length: 0\r\n\r\n"),
+            ] {
+                let (stream, _) = https.accept().await.unwrap();
+                let stream = acceptor.accept(stream).await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(stream.read_line(&mut headers).await.unwrap(), 0);
+                }
+                let reply = format!("HTTP/1.1 {response}");
+                stream.write_all(reply.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        });
+
+        let key = cache.key_for("test-kid").await.expect("HTTPS signing key");
+        let c = cfg();
+        let token = sign(&c.issuer, &c.resource, 4_000_000_000);
+        assert!(validate_jwt(&token, &key, &c).is_ok());
+        tokio::select! {
+            _ = http.accept() => panic!("followed a JWKS redirect to HTTP"),
+            result = cache.refresh() => assert!(result.is_err()),
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .expect("both HTTPS requests must reach the server")
+            .unwrap();
+    }
+
     fn ekey() -> EncodingKey {
         EncodingKey::from_rsa_pem(PRIV.as_bytes()).unwrap()
     }

@@ -568,9 +568,12 @@ mod tests {
         let score = matcher.compare_names("John Doe", "Jon Doe");
         assert!(score > 0.85);
 
-        // Different names
+        // The shared characters give this pair a Jaro-Winkler score of
+        // 0.55. It must still be below the configured matching threshold.
         let score = matcher.compare_names("John Doe", "Jane Smith");
-        assert!(score < 0.5);
+        assert!((score - 0.55).abs() < 1e-12);
+        assert!(score < matcher.config.default_threshold);
+        assert!(matcher.compare_names("John Doe", "Alice Smith") < 0.5);
     }
 
     #[test]

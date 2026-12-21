@@ -16,6 +16,9 @@ on:
       - '**/Cargo.lock'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   # Pinned on purpose: see the note in ci.yml.
   RUST_VERSION: "1.97.0"

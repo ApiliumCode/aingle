@@ -1807,7 +1807,7 @@ mod tests {
         assert!(!is_excluded_rel(Path::new(".idea/modules.xml")));
 
         // Credential stores and machinery: still excluded.
-        for secret in [
+        for (case, secret) in [
             ".ssh/id_rsa",
             ".ssh/notes.md",
             ".aws/credentials",
@@ -1816,10 +1816,13 @@ mod tests {
             ".git/config",
             ".config/secrets.md",
             ".npm/logs/debug.md",
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             assert!(
                 is_excluded_rel(Path::new(secret)),
-                "{secret} must stay excluded"
+                "hidden path case {case} must stay excluded"
             );
         }
 
@@ -1842,7 +1845,7 @@ mod tests {
     /// allowlisted extension.
     #[test]
     fn env_files_are_never_ingestable() {
-        for f in [
+        for (case, f) in [
             ".env",
             ".env.local",
             ".env.production",
@@ -1851,10 +1854,13 @@ mod tests {
             ".github/.env",
             ".vscode/.env.json",
             "config/.env.toml",
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             assert!(
                 !is_ingestable_file(std::path::Path::new(f)),
-                "{f} carries secrets and must never be ingested"
+                "environment file case {case} must never be ingested"
             );
         }
 
@@ -1906,13 +1912,13 @@ mod tests {
 
         assert!(
             indexed.contains(&".github/workflows/release.yml".to_string()),
-            "project documentation must be indexed: {indexed:?}"
+            "project documentation must be indexed"
         );
         assert!(
             indexed.contains(&".vscode/settings.json".to_string()),
-            "editor config must be indexed: {indexed:?}"
+            "editor config must be indexed"
         );
-        for secret in [
+        for (case, secret) in [
             ".ssh/id_rsa",
             ".ssh/notes.md",
             ".aws/credentials",
@@ -1921,10 +1927,13 @@ mod tests {
             ".env.yaml",
             ".github/.env",
             ".github/.trash/x.md",
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             assert!(
                 !indexed.iter().any(|p| p == secret),
-                "{secret} must never be indexed: {indexed:?}"
+                "excluded path case {case} must never be indexed"
             );
         }
     }
@@ -1966,19 +1975,19 @@ mod tests {
         let indexed: Vec<String> = report.sources.iter().map(|s| s.path.clone()).collect();
         assert!(
             indexed.contains(&"kept.md".to_string()),
-            "normal content must still index: {indexed:?}"
+            "normal content must still index"
         );
         assert!(
             indexed.contains(&"_inbox-archive/approved.md".to_string()),
-            "a prefix-extension of an excluded name is normal content: {indexed:?}"
+            "a prefix-extension of an excluded name is normal content"
         );
         assert!(
             !indexed.iter().any(|p| p.starts_with(".config/")),
-            "a hidden directory must never be indexed: {indexed:?}"
+            "a hidden directory must never be indexed"
         );
         assert!(
             !indexed.iter().any(|p| p.contains(".trash/")),
-            "an excluded directory is excluded at any depth: {indexed:?}"
+            "an excluded directory is excluded at any depth"
         );
         assert_eq!(
             report.files_seen, 2,

@@ -544,15 +544,18 @@ mod tests {
         assert_eq!(psk.len(), 32);
     }
 
+    fn random_psk_inputs() -> (String, Vec<u8>) {
+        (hex::encode(psk::generate_psk(16)), psk::generate_psk(16))
+    }
+
     #[test]
     fn test_psk_derivation() {
-        let passphrase = "my-secret-passphrase";
-        let salt = b"unique-device-salt";
-        let psk = psk::derive_psk_from_passphrase(passphrase, salt, 10000);
+        let (passphrase, salt) = random_psk_inputs();
+        let psk = psk::derive_psk_from_passphrase(&passphrase, &salt, 10000);
         assert_eq!(psk.len(), 32);
 
         // Same inputs should produce same output
-        let psk2 = psk::derive_psk_from_passphrase(passphrase, salt, 10000);
+        let psk2 = psk::derive_psk_from_passphrase(&passphrase, &salt, 10000);
         assert_eq!(psk, psk2);
     }
 
@@ -988,11 +991,10 @@ mod tests {
 
     #[test]
     fn test_psk_derive_different_iterations() {
-        let passphrase = "test-pass";
-        let salt = b"test-salt";
+        let (passphrase, salt) = random_psk_inputs();
 
-        let psk1 = psk::derive_psk_from_passphrase(passphrase, salt, 1);
-        let psk100 = psk::derive_psk_from_passphrase(passphrase, salt, 100);
+        let psk1 = psk::derive_psk_from_passphrase(&passphrase, &salt, 1);
+        let psk100 = psk::derive_psk_from_passphrase(&passphrase, &salt, 100);
 
         // Different iterations should produce different results
         assert_ne!(psk1, psk100);
@@ -1000,12 +1002,22 @@ mod tests {
 
     #[test]
     fn test_psk_derive_different_salts() {
-        let passphrase = "test-pass";
+        let (passphrase, mut salt) = random_psk_inputs();
 
-        let psk1 = psk::derive_psk_from_passphrase(passphrase, b"salt1", 10);
-        let psk2 = psk::derive_psk_from_passphrase(passphrase, b"salt2", 10);
+        let psk1 = psk::derive_psk_from_passphrase(&passphrase, &salt, 10);
+        salt[0] ^= 1;
+        let psk2 = psk::derive_psk_from_passphrase(&passphrase, &salt, 10);
 
         // Different salts should produce different results
+        assert_ne!(psk1, psk2);
+    }
+
+    #[test]
+    fn test_psk_derive_different_passphrases() {
+        let (passphrase, salt) = random_psk_inputs();
+        let other_passphrase = hex::encode(psk::generate_psk(16));
+        let psk1 = psk::derive_psk_from_passphrase(&passphrase, &salt, 10);
+        let psk2 = psk::derive_psk_from_passphrase(&other_passphrase, &salt, 10);
         assert_ne!(psk1, psk2);
     }
 
