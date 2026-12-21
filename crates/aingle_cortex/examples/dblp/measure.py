@@ -83,7 +83,7 @@ def run_passes(args, url, token, files, flags):
         if not match:
             raise RuntimeError("Missing local DAG public key. Supply --trusted-key")
         trusted = match.group(1)
-        print("Using local benchmark node public key", trusted, flush=True)
+        print("Using the local benchmark node's public key", flush=True)
     reference = json.loads(args.reference.read_text()) if args.reference else None
     if reference is not None and set(reference) != {p.stem for p in files}:
         raise ValueError("Reference must contain exactly the 105 query names")
