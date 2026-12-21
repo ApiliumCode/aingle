@@ -165,7 +165,7 @@ impl NamespaceMap {
             }
         }
 
-        best_match.map(|(_, prefix)| prefix.as_ref())
+        best_match.map(|(_, prefix)| prefix)
     }
 
     /// Expand a prefixed name to full IRI
@@ -250,8 +250,6 @@ impl NamespaceMap {
 
 /// Well-known IRIs
 pub mod iris {
-    use super::*;
-
     // RDF vocabulary
     pub const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
     pub const RDF_PROPERTY: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#Property";

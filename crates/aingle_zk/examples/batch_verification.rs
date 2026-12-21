@@ -14,7 +14,7 @@ use aingle_zk::{
 use curve25519_dalek::{
     constants::RISTRETTO_BASEPOINT_POINT, ristretto::RistrettoPoint, scalar::Scalar,
 };
-use rand::rngs::OsRng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use sha2::{Digest, Sha512};
 use std::time::Instant;
 
@@ -35,7 +35,7 @@ fn main() {
 
     let mut schnorr_proofs = Vec::new();
     for i in 0..100 {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = format!("Transaction #{}", i).into_bytes();
         let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -77,7 +77,7 @@ fn main() {
     // Add Schnorr proofs
     println!("   Adding 30 Schnorr proofs...");
     for i in 0..30 {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = format!("Signature #{}", i).into_bytes();
         let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -89,8 +89,8 @@ fn main() {
     let h = generator_h();
     for i in 0..30 {
         let value = 1000u64 + i;
-        let r1 = Scalar::random(&mut OsRng);
-        let r2 = Scalar::random(&mut OsRng);
+        let r1 = Scalar::random(&mut UnwrapErr(SysRng));
+        let r2 = Scalar::random(&mut UnwrapErr(SysRng));
 
         let g = RISTRETTO_BASEPOINT_POINT;
         let v = Scalar::from(value);
@@ -151,7 +151,7 @@ fn main() {
 
     // Add 5 valid proofs
     for i in 0..5 {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = format!("Valid #{}", i).into_bytes();
         let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -159,16 +159,16 @@ fn main() {
     }
 
     // Add 1 invalid proof (wrong public key)
-    let secret = Scalar::random(&mut OsRng);
+    let secret = Scalar::random(&mut UnwrapErr(SysRng));
     let public = RISTRETTO_BASEPOINT_POINT * secret;
-    let wrong_public = RISTRETTO_BASEPOINT_POINT * Scalar::random(&mut OsRng);
+    let wrong_public = RISTRETTO_BASEPOINT_POINT * Scalar::random(&mut UnwrapErr(SysRng));
     let message = b"Invalid proof";
     let proof = SchnorrProof::prove_knowledge(&secret, &public, message);
     verifier.add_schnorr(proof, wrong_public, message);
 
     // Add 4 more valid proofs
     for i in 5..9 {
-        let secret = Scalar::random(&mut OsRng);
+        let secret = Scalar::random(&mut UnwrapErr(SysRng));
         let public = RISTRETTO_BASEPOINT_POINT * secret;
         let message = format!("Valid #{}", i).into_bytes();
         let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);
@@ -200,7 +200,7 @@ fn main() {
     for size in [10, 50, 100, 200, 500].iter() {
         let proofs: Vec<_> = (0..*size)
             .map(|i| {
-                let secret = Scalar::random(&mut OsRng);
+                let secret = Scalar::random(&mut UnwrapErr(SysRng));
                 let public = RISTRETTO_BASEPOINT_POINT * secret;
                 let message = format!("msg {}", i).into_bytes();
                 let proof = SchnorrProof::prove_knowledge(&secret, &public, &message);

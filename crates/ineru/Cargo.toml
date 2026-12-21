@@ -1,6 +1,6 @@
 [package]
 name = "ineru"
-version = "0.7.6"
+version = "0.7.7"
 description = "Ineru: Neural-inspired memory system for AIngle AI agents"
 license = "Apache-2.0 OR LicenseRef-Commercial"
 repository = "https://github.com/ApiliumCode/aingle"
@@ -40,7 +40,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 log = "0.4"
 
 # Optional: SQLite for persistent LTM (matching workspace version)
-rusqlite = { version = "0.32", default-features = false, features = ["bundled"], optional = true }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache", "fallible_uint"], optional = true }
 
 # Optional: real neural embeddings (multilingual-e5-small via ONNX).
 # default-features off → no hf-hub network deps; ort-load-dynamic → onnxruntime

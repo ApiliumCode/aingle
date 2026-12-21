@@ -5,6 +5,64 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - Unreleased
+
+### Upgrade notes
+- Raft over HTTP now requires TLS outside loopback. Provide `--cluster-tls`,
+  `--cluster-tls-ca`, `--cluster-tls-cert` and `--cluster-tls-key` on every
+  node. Use a private CA and a dual-purpose certificate with the advertised
+  IP in its SAN. The shared REST listener uses HTTPS. Only cluster RPCs
+  and membership changes require client certificates. Library callers
+  should set `ClusterConfig::tls_ca` and use `HttpRaftRpcSender::from_config`.
+- QUIC peers now require mutual TLS. Provision each node with PEM paths in
+  `AINGLE_QUIC_CA`, `AINGLE_QUIC_CERT` and `AINGLE_QUIC_KEY`. Use a private CA
+  and a leaf certificate valid for client and server authentication, with an
+  IP subject alternative name matching the destination. Upgrade all peers
+  together. Standalone REST deployments need no QUIC credentials.
+- The optional `bulletproofs` feature now uses Bulletproofs+ with AIngle's
+  Pedersen commitments. The prover must reissue legacy range proofs from
+  the original value and opening. Preserve historical DAG records and link
+  replacement proofs as new actions. The format marker is `AIBP+` version 1.
+- Keep previously exported range proofs private if they contain an opening.
+  Public proof verification works without it. Applications that need to
+  verify a specific value must keep the opening separately on the prover.
+
+### Added
+- Córtex can mount a read-only RDF projection by digest, record a signed
+  registration in the semantic DAG and stream SELECT results over HTTP.
+- The graph index maintains subject multiplicities for unrestricted star
+  counts. Scoped queries retain input filtering before aggregation.
+- The native `IndexClient` verifies the signed DAG receipt and reuses pooled
+  HTTP connections. Each SELECT identifies the projection and DAG action.
+  The server exposes the receipt under `/api/v1/indexes/{digest}/provenance`.
+  Use `--verify-index-proof` to check it offline against a trusted public key.
+- The DBLP driver measures all 105 queries with persistent HTTP or a
+  connection-close control, checking headers, transfer counts and SHA-256.
+
+### Fixed
+- SPARQL evaluates joins, aggregates, ordering and graph construction against
+  the native graph. Unsupported dataset overrides fail explicitly.
+
+### Security
+- Raft and cluster joins validate server certificates and IPs against the
+  configured CA. Internal routes require a trusted client certificate in
+  TLS mode. Redirects to the leader preserve HTTPS. The server no longer
+  generates fallback identities.
+- Córtex P2P and Minimal QUIC require authenticated peers, a valid certificate
+  chain and a matching application protocol. Missing credentials fail startup.
+- Updated the MCP, JWT, TLS, QUIC and SQLite dependencies and the optional
+  machine learning stack. The standalone SQLite crate now imports storage
+  types without linking the networking stack. Removed the RSA audit exception.
+- WebRTC uses the smol driver and the ring provider. The range proof
+  library and the node use curve25519-dalek 5.1 (RUSTSEC-2026-0620).
+- Dropped the unused Wasmer compiler and its transitive ruzstd dependency
+  (RUSTSEC-2026-0344). Native contract execution and the runtime feature
+  remain available. Attached WASM bytes are stored as metadata.
+- Mounted projections use separate credentials and bounded streaming. The
+  node verifies the expected digest before registering or serving an index.
+- Range proofs keep the private opening local. Public JSON, binary records
+  and debug output omit the secret. Readers discard embedded openings.
+
 ## [0.9.1] - 2026-08-01
 
 ### Changed

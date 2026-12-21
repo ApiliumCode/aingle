@@ -181,14 +181,16 @@ pub async fn create_token(
     let access_token = encode(
         &Header::default(),
         &access_claims,
-        &EncodingKey::from_secret(&JWT_SECRET),
+        &EncodingKey::from_secret(&JWT_SECRET)
+            .map_err(|_| Error::Internal("Invalid JWT signing secret".into()))?,
     )
     .map_err(|e| Error::Internal(format!("Failed to create access token: {}", e)))?;
 
     let refresh_token = encode(
         &Header::default(),
         &refresh_claims,
-        &EncodingKey::from_secret(&JWT_SECRET),
+        &EncodingKey::from_secret(&JWT_SECRET)
+            .map_err(|_| Error::Internal("Invalid JWT signing secret".into()))?,
     )
     .map_err(|e| Error::Internal(format!("Failed to create refresh token: {}", e)))?;
 
@@ -217,7 +219,8 @@ pub async fn refresh_token(
     // Decode and validate refresh token
     let claims = decode::<Claims>(
         &req.refresh_token,
-        &DecodingKey::from_secret(&JWT_SECRET),
+        &DecodingKey::from_secret(&JWT_SECRET)
+            .map_err(|_| Error::Internal("Invalid JWT signing secret".into()))?,
         &Validation::new(Algorithm::HS256),
     )
     .map_err(|e| Error::AuthError(format!("Invalid refresh token: {}", e)))?;
@@ -248,14 +251,16 @@ pub async fn refresh_token(
     let access_token = encode(
         &Header::default(),
         &access_claims,
-        &EncodingKey::from_secret(&JWT_SECRET),
+        &EncodingKey::from_secret(&JWT_SECRET)
+            .map_err(|_| Error::Internal("Invalid JWT signing secret".into()))?,
     )
     .map_err(|e| Error::Internal(format!("Failed to create access token: {}", e)))?;
 
     let refresh_token = encode(
         &Header::default(),
         &refresh_claims,
-        &EncodingKey::from_secret(&JWT_SECRET),
+        &EncodingKey::from_secret(&JWT_SECRET)
+            .map_err(|_| Error::Internal("Invalid JWT signing secret".into()))?,
     )
     .map_err(|e| Error::Internal(format!("Failed to create refresh token: {}", e)))?;
 
@@ -313,7 +318,8 @@ pub async fn verify_token_endpoint(
 pub fn verify_token(token: &str) -> Result<Claims> {
     let token_data = decode::<Claims>(
         token,
-        &DecodingKey::from_secret(&JWT_SECRET),
+        &DecodingKey::from_secret(&JWT_SECRET)
+            .map_err(|_| Error::Internal("Invalid JWT signing secret".into()))?,
         &Validation::new(Algorithm::HS256),
     )
     .map_err(|e| Error::AuthError(format!("Invalid token: {}", e)))?;
@@ -388,7 +394,7 @@ mod tests {
         let token = encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(&JWT_SECRET),
+            &EncodingKey::from_secret(&JWT_SECRET).unwrap(),
         )
         .unwrap();
 

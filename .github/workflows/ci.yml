@@ -60,11 +60,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-msrv-
 
-      # `-p aingle_minimal` before, which is the one member with no wasmer in
-      # its dependency tree — so it passed at 1.85 while the workspace could
-      # not build below 1.91. A promise nothing checks is not a promise.
       - name: Check MSRV
-        run: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets --locked
 
   # Format check
   fmt:
@@ -235,6 +232,9 @@ jobs:
       - name: Test aingle_minimal with coap
         run: cargo test -p aingle_minimal --features coap
 
+      - name: Test QUIC mutual TLS and peer rejection
+        run: cargo test --locked -p aingle_quic --test peers
+
       - name: Test aingle_minimal with quic
         run: cargo test -p aingle_minimal --features quic
 
@@ -242,10 +242,19 @@ jobs:
         run: cargo test -p aingle_minimal --features rest
 
       - name: Test aingle_minimal with all transports
-        run: cargo test -p aingle_minimal --features "sqlite,coap,quic,webrtc,rest"
+        run: cargo test --locked -p aingle_minimal --features "sqlite,coap,quic,webrtc,rest"
 
-      # Note: Other crates (aingle_graph, kaneru, ineru, etc.)
-      # will be added to CI once they pass all checks independently
+      - name: Test range proofs
+        run: cargo test --locked -p aingle_zk --lib --features bulletproofs
+
+      - name: Test the contract runtime
+        run: cargo test --locked -p aingle_contracts --lib
+
+      - name: Test authenticated Raft joins and replication
+        run: cargo test --locked -p aingle_cortex --test raft_tls --test cluster_integration_test
+
+      - name: Test Córtex index registration and access
+        run: cargo test --locked -p aingle_cortex --example dblp
 
   # Security audit for dependencies
   security-audit:
@@ -260,11 +269,10 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
 
       - name: Install cargo-audit
-        run: cargo install cargo-audit
+        run: cargo install cargo-audit --locked
 
       - name: Run security audit
         run: cargo audit
-        continue-on-error: true  # Advisory only, don't block CI
 
   # Code coverage (optional, doesn't block CI)
   coverage:
@@ -435,7 +443,7 @@ jobs:
   ci-success:
     name: CI Success
     runs-on: ubuntu-latest
-    needs: [msrv, fmt, clippy, build, test, test-features, docs, feature-check]
+    needs: [msrv, fmt, clippy, build, test, test-features, docs, feature-check, security-audit]
     if: always()
     steps:
       - name: Check all jobs passed
@@ -450,6 +458,11 @@ jobs:
           echo "  docs: ${{ needs.docs.result }}"
           echo "  feature-check: ${{ needs.feature-check.result }}"
           echo ""
+
+          if [ "${{ needs.security-audit.result }}" != "success" ]; then
+            echo "::error::Dependency audit failed"
+            exit 1
+          fi
 
           # Check required jobs
           if [ "${{ needs.msrv.result }}" != "success" ]; then

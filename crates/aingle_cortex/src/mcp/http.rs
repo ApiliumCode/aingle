@@ -92,7 +92,7 @@ pub fn mcp_http_router(
     // GET text/event-stream channel (e.g. some HTTP MCP clients) work without 406s.
     let config = StreamableHttpServerConfig::default()
         .with_allowed_hosts(allowed_hosts)
-        .with_stateful_mode(false)
+        .with_legacy_session_mode(false)
         .with_json_response(true);
     let service = StreamableHttpService::new(
         move || Ok(AingleMcp::new(factory_state.clone())),

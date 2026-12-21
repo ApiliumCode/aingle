@@ -308,10 +308,8 @@ impl Network {
                 Ok(())
             }
             #[cfg(not(feature = "quic"))]
-            TransportConfig::Quic { bind_addr, port } => {
-                log::warn!("QUIC transport requested but feature not enabled");
-                log::info!("Would start QUIC on {}:{}", bind_addr, port);
-                Ok(())
+            TransportConfig::Quic { .. } => {
+                Err(Error::network("QUIC transport requires the quic feature"))
             }
             TransportConfig::Mesh { mode } => {
                 log::info!("Starting mesh transport: {:?}", mode);
@@ -1568,15 +1566,11 @@ mod tests {
 
         smol::block_on(async {
             let result = network.start().await;
-            // With quic feature, this may succeed or fail depending on environment
-            // Without quic feature, this should always succeed (no-op)
             #[cfg(not(feature = "quic"))]
-            assert!(result.is_ok());
+            assert!(result.is_err());
             #[cfg(feature = "quic")]
-            {
-                // In test environment, QUIC may fail due to cert/binding issues
-                // Just verify it doesn't panic
-                let _ = result;
+            if std::env::var_os("AINGLE_QUIC_CA").is_none() {
+                assert!(result.is_err());
             }
         });
     }

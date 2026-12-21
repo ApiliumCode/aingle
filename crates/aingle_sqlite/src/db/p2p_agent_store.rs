@@ -5,9 +5,9 @@
 
 use crate::prelude::*;
 use crate::sql::*;
-use kitsune_p2p::agent_store::AgentInfoSigned;
-use kitsune_p2p::sgd_arc::SgdArc;
-use kitsune_p2p::KitsuneAgent;
+use kitsune_p2p_types::agent_info::AgentInfoSigned;
+use kitsune_p2p_types::bin_types::KitsuneAgent;
+use kitsune_p2p_types::sgd_arc::SgdArc;
 use rusqlite::*;
 use std::sync::Arc;
 

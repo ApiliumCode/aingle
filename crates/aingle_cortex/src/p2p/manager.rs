@@ -147,6 +147,15 @@ impl P2pManager {
     /// Start the P2P subsystem: load identity, bind transport, connect manual peers,
     /// start discovery, and spawn background tasks.
     pub async fn start(config: P2pConfig, app_state: AppState) -> Result<Arc<Self>, String> {
+        Self::start_with_credentials(config, app_state, aingle_quic::Credentials::from_env()?).await
+    }
+
+    /// Start with an explicitly provisioned node identity.
+    pub async fn start_with_credentials(
+        config: P2pConfig,
+        app_state: AppState,
+        tls: aingle_quic::Credentials,
+    ) -> Result<Arc<Self>, String> {
         // 1. Load or generate node identity.
         let identity = crate::p2p::identity::NodeIdentity::load_or_generate(&config.data_dir)
             .map_err(|e| format!("identity: {}", e))?;
@@ -173,7 +182,7 @@ impl P2pManager {
         };
         let mut transport_inner =
             P2pTransport::new(transport_config, node_id.clone(), seed_hash.clone());
-        transport_inner.start().await?;
+        transport_inner.start_with_credentials(tls).await?;
 
         // 5. Rebuild local IDs from graph.
         {
@@ -1065,7 +1074,13 @@ mod tests {
         };
 
         let state = AppState::new().unwrap();
-        let manager = P2pManager::start(config, state).await.unwrap();
+        let manager = P2pManager::start_with_credentials(
+            config,
+            state,
+            crate::p2p::transport::test_credentials(),
+        )
+        .await
+        .unwrap();
         assert!(!manager.node_id().is_empty());
 
         let status = manager.status().await;

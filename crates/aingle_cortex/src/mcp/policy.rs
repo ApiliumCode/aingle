@@ -211,7 +211,7 @@ pub const READ_ONLY_DENIED: &str =
 
 /// The refusal result a surface returns for a denied call.
 pub fn read_only_denied() -> rmcp::model::CallToolResult {
-    rmcp::model::CallToolResult::error(vec![rmcp::model::Content::text(READ_ONLY_DENIED)])
+    rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(READ_ONLY_DENIED)])
 }
 
 /// **The single enforcement point.** Every MCP surface calls this once, from its

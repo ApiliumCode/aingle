@@ -11,7 +11,7 @@ use ai_hash::SafHash;
 use aingle_zome_types::cell::CellId;
 use derive_more::Into;
 use futures::Future;
-use kitsune_p2p::KitsuneSpace;
+use kitsune_p2p_types::bin_types::KitsuneSpace;
 use parking_lot::Mutex;
 use rusqlite::*;
 use shrinkwraprs::Shrinkwrap;
@@ -85,11 +85,12 @@ impl DbWrite {
     /// Create or open an existing database reference,
     pub fn open(path_prefix: &Path, kind: DbKind) -> DatabaseResult<DbWrite> {
         let path = path_prefix.join(kind.filename());
-        if let Some(v) = DATABASE_HANDLES.get(&path) {
+        let mut handles = DATABASE_HANDLES.lock();
+        if let Some(v) = handles.get(&path) {
             Ok(v.clone())
         } else {
             let db = Self::new(path_prefix, kind)?;
-            DATABASE_HANDLES.insert_new(path, db.clone());
+            handles.insert(path, db.clone());
             Ok(db)
         }
     }
@@ -149,7 +150,7 @@ impl DbWrite {
     /// Create a unique db in a temp dir with no static management of the
     /// connection pool, useful for testing.
     #[cfg(any(test, feature = "test_utils"))]
-    pub fn test(tmpdir: &tempdir::TempDir, kind: DbKind) -> DatabaseResult<Self> {
+    pub fn test(tmpdir: &tempfile::TempDir, kind: DbKind) -> DatabaseResult<Self> {
         Self::new(tmpdir.path(), kind)
     }
 

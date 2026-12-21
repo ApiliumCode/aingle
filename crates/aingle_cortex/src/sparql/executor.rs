@@ -1,663 +1,461 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
-//! SPARQL query executor
+//! Evaluate the parsed SPARQL algebra against AIngle's default graph.
 
-use super::{ParsedQuery, QueryType, SparqlResult};
+use super::{dataset::GraphDataset, ParsedQuery, SparqlResult};
 use crate::error::{Error, Result};
-use aingle_graph::{GraphDB, TriplePattern as GraphTriplePattern};
-use spargebra::{
-    algebra::{Expression, GraphPattern},
-    term::{NamedNodePattern, TermPattern},
-    Query,
-};
-use std::collections::HashMap;
+use aingle_graph::{GraphDB, Triple};
+use oxrdf::{vocab::xsd, Term};
+use serde_json::{json, Value};
+use spareval::{QueryEvaluationError, QueryEvaluator, QueryResults};
+use std::collections::HashSet;
 
-/// Execute a parsed SPARQL query against the graph
+/// Execute a parsed SPARQL query against the graph.
 pub fn execute_query(graph: &GraphDB, query: &ParsedQuery) -> Result<SparqlResult> {
-    match query.query_type {
-        QueryType::Select => execute_select(graph, query),
-        QueryType::Ask => execute_ask(graph, query),
-        QueryType::Construct => execute_construct(graph, query),
-        QueryType::Describe => execute_describe(graph, query),
+    if let Some((name, n)) = live_count(graph, &query.query) {
+        return Ok(SparqlResult {
+            result_type: "bindings".into(),
+            variables: Some(vec![name.clone()]),
+            bindings: Some(vec![json!({(name):n.to_string()})]),
+            boolean: None,
+            triple_count: None,
+        });
+    }
+    evaluate_graph(graph, query, &|_| true, predicate_limit(&query.query))
+}
+
+// Only an unordered, single-pattern projection can stop reading at the
+// slice boundary. ORDER BY, DISTINCT, joins and filters need all candidates.
+fn predicate_limit(query: &spargebra::Query) -> Option<usize> {
+    use spargebra::algebra::GraphPattern as G;
+    use spargebra::term::{NamedNodePattern as P, TermPattern as T};
+    let spargebra::Query::Select {
+        dataset: None,
+        pattern:
+            G::Slice {
+                inner,
+                start,
+                length: Some(len),
+            },
+        ..
+    } = query
+    else {
+        return None;
+    };
+    let G::Project { inner, .. } = inner.as_ref() else {
+        return None;
+    };
+    let G::Bgp { patterns } = inner.as_ref() else {
+        return None;
+    };
+    let [t] = patterns.as_slice() else {
+        return None;
+    };
+    match (&t.subject, &t.predicate, &t.object) {
+        (T::Variable(s), P::NamedNode(_), T::Variable(o)) if s != o => start.checked_add(*len),
+        _ => None,
     }
 }
 
-/// Execute a SELECT query
-fn execute_select(graph: &GraphDB, query: &ParsedQuery) -> Result<SparqlResult> {
-    match &query.query {
-        Query::Select { pattern, .. } => {
-            let mut bindings = Vec::new();
-            let mut variables = Vec::new();
-
-            // Execute the graph pattern
-            let results = execute_pattern(graph, pattern)?;
-
-            // Extract variables from first result
-            if let Some(first) = results.first() {
-                variables = first.keys().cloned().collect();
-            }
-
-            // Convert to JSON bindings
-            for result in results {
-                let binding: serde_json::Value =
-                    serde_json::to_value(&result).map_err(|e| Error::Internal(e.to_string()))?;
-                bindings.push(binding);
-            }
-
-            Ok(SparqlResult {
-                result_type: "bindings".to_string(),
-                variables: Some(variables),
-                bindings: Some(bindings),
-                boolean: None,
-                triple_count: None,
-            })
+// Only unrestricted reads can use the global histogram. A filtered graph
+// must evaluate its input triples before any aggregate, even COUNT(*).
+fn live_count(graph: &GraphDB, q: &spargebra::Query) -> Option<(String, u64)> {
+    use spargebra::algebra::{
+        AggregateExpression as A, AggregateFunction as F, Expression as E, GraphPattern as G,
+    };
+    use spargebra::term::{NamedNodePattern as P, TermPattern as T};
+    let spargebra::Query::Select {
+        dataset: None,
+        pattern: G::Project { inner, variables },
+        ..
+    } = q
+    else {
+        return None;
+    };
+    let [output] = variables.as_slice() else {
+        return None;
+    };
+    let G::Extend {
+        inner,
+        variable,
+        expression: E::Variable(from),
+    } = inner.as_ref()
+    else {
+        return None;
+    };
+    let G::Group {
+        inner,
+        variables,
+        aggregates,
+    } = inner.as_ref()
+    else {
+        return None;
+    };
+    let [(alias, aggregate)] = aggregates.as_slice() else {
+        return None;
+    };
+    if alias != from || variable != output || !variables.is_empty() {
+        return None;
+    }
+    let G::Bgp { patterns } = inner.as_ref() else {
+        return None;
+    };
+    let T::Variable(subject) = &patterns.first()?.subject else {
+        return None;
+    };
+    let mut vars = HashSet::from([subject]);
+    let mut predicates = Vec::new();
+    for t in patterns {
+        let (T::Variable(s), T::Variable(o)) = (&t.subject, &t.object) else {
+            return None;
+        };
+        if s != subject || !vars.insert(o) {
+            return None;
         }
-        _ => Err(Error::Internal("Expected SELECT query".to_string())),
-    }
-}
-
-/// Execute an ASK query
-fn execute_ask(graph: &GraphDB, query: &ParsedQuery) -> Result<SparqlResult> {
-    match &query.query {
-        Query::Ask { pattern, .. } => {
-            let results = execute_pattern(graph, pattern)?;
-            let exists = !results.is_empty();
-
-            Ok(SparqlResult {
-                result_type: "boolean".to_string(),
-                variables: None,
-                bindings: None,
-                boolean: Some(exists),
-                triple_count: None,
-            })
-        }
-        _ => Err(Error::Internal("Expected ASK query".to_string())),
-    }
-}
-
-/// Execute a CONSTRUCT query
-fn execute_construct(graph: &GraphDB, query: &ParsedQuery) -> Result<SparqlResult> {
-    match &query.query {
-        Query::Construct { pattern, .. } => {
-            let results = execute_pattern(graph, pattern)?;
-            let count = results.len();
-
-            Ok(SparqlResult {
-                result_type: "graph".to_string(),
-                variables: None,
-                bindings: Some(
-                    results
-                        .into_iter()
-                        .map(|r| serde_json::to_value(&r).unwrap_or_default())
-                        .collect(),
-                ),
-                boolean: None,
-                triple_count: Some(count),
-            })
-        }
-        _ => Err(Error::Internal("Expected CONSTRUCT query".to_string())),
-    }
-}
-
-/// Execute a DESCRIBE query
-fn execute_describe(graph: &GraphDB, _query: &ParsedQuery) -> Result<SparqlResult> {
-    // Simplified DESCRIBE implementation - returns all triples
-    let all_triples = graph.find(GraphTriplePattern::any())?;
-
-    Ok(SparqlResult {
-        result_type: "graph".to_string(),
-        variables: None,
-        bindings: Some(
-            all_triples
-                .into_iter()
-                .map(|t| {
-                    serde_json::json!({
-                        "subject": t.subject.to_string(),
-                        "predicate": t.predicate.to_string(),
-                        "object": format!("{}", t.object),
-                    })
-                })
-                .collect(),
-        ),
-        boolean: None,
-        triple_count: None,
-    })
-}
-
-/// Execute a graph pattern and return bindings
-fn execute_pattern(
-    graph: &GraphDB,
-    pattern: &GraphPattern,
-) -> Result<Vec<HashMap<String, String>>> {
-    let mut results = Vec::new();
-
-    match pattern {
-        GraphPattern::Bgp { patterns } => {
-            // Basic Graph Pattern - match triple patterns
-            if patterns.is_empty() {
-                // No patterns - return all triples
-                let all_triples = graph.find(GraphTriplePattern::any())?;
-                for triple in all_triples {
-                    let mut binding = HashMap::new();
-                    binding.insert("s".to_string(), triple.subject.to_string());
-                    binding.insert("p".to_string(), triple.predicate.to_string());
-                    binding.insert("o".to_string(), format!("{}", triple.object));
-                    results.push(binding);
-                }
-            } else {
-                // Match each triple pattern
-                for pattern in patterns {
-                    let all_triples = graph.find(GraphTriplePattern::any())?;
-
-                    for triple in all_triples {
-                        let mut binding = HashMap::new();
-                        let mut matched = true;
-
-                        // Match subject
-                        match &pattern.subject {
-                            TermPattern::Variable(v) => {
-                                binding.insert(v.as_str().to_string(), triple.subject.to_string());
-                            }
-                            TermPattern::NamedNode(n) => {
-                                // Skip if subject doesn't match
-                                if triple.subject.to_string() != format!("<{}>", n.as_str()) {
-                                    matched = false;
-                                }
-                            }
-                            _ => {
-                                matched = false;
-                            }
-                        }
-
-                        if !matched {
-                            continue;
-                        }
-
-                        // Match predicate
-                        match &pattern.predicate {
-                            NamedNodePattern::Variable(v) => {
-                                binding
-                                    .insert(v.as_str().to_string(), triple.predicate.to_string());
-                            }
-                            NamedNodePattern::NamedNode(n) => {
-                                // The predicate in graph is stored as just the local name
-                                // but SPARQL pattern has full IRI
-                                let pred_str = triple.predicate.to_string();
-                                let expected = format!("<{}>", n.as_str());
-
-                                // Try exact match first
-                                if pred_str != expected {
-                                    // Try matching just the local name
-                                    let local_name = n.as_str().rsplit('/').next().unwrap_or("");
-                                    if pred_str != format!("<{}>", local_name) {
-                                        matched = false;
-                                    }
-                                }
-                            }
-                        }
-
-                        if !matched {
-                            continue;
-                        }
-
-                        // Match object
-                        match &pattern.object {
-                            TermPattern::Variable(v) => {
-                                binding
-                                    .insert(v.as_str().to_string(), format!("{}", triple.object));
-                            }
-                            TermPattern::NamedNode(n) => {
-                                // Skip if object doesn't match
-                                if triple.object.to_string() != format!("<{}>", n.as_str()) {
-                                    matched = false;
-                                }
-                            }
-                            TermPattern::Literal(lit) => {
-                                // Skip if object doesn't match
-                                if triple.object.to_string() != format!("\"{}\"", lit.value()) {
-                                    matched = false;
-                                }
-                            }
-                            _ => {
-                                matched = false;
-                            }
-                        }
-
-                        if matched {
-                            results.push(binding);
-                        }
+        match &t.predicate {
+            P::NamedNode(iri) => {
+                let mut options = vec![aingle_graph::Predicate::named(iri.as_str())];
+                if let Some((_, local)) = iri.as_str().rsplit_once('/') {
+                    if !local.is_empty() && !local.contains(':') {
+                        options.push(aingle_graph::Predicate::named(local));
                     }
                 }
+                predicates.push(options);
             }
-        }
-        GraphPattern::Filter { inner, expr } => {
-            // Execute inner pattern first
-            results = execute_pattern(graph, inner)?;
-            // Apply filter expression
-            results.retain(|binding| evaluate_filter_expression(expr, binding).unwrap_or(false));
-        }
-        GraphPattern::Project { inner, variables } => {
-            // Execute inner pattern first
-            results = execute_pattern(graph, inner)?;
-            // Project only the specified variables
-            results = results
-                .into_iter()
-                .map(|mut binding| {
-                    // Keep only the projected variables
-                    let projected: HashMap<String, String> = variables
-                        .iter()
-                        .filter_map(|v| {
-                            let var_name = v.as_str().to_string();
-                            binding.remove(&var_name).map(|val| (var_name, val))
-                        })
-                        .collect();
-                    projected
-                })
-                .collect();
-        }
-        GraphPattern::Join { left, right } => {
-            // Execute both patterns and join
-            let left_results = execute_pattern(graph, left)?;
-            let right_results = execute_pattern(graph, right)?;
-
-            // Simple join - combine all
-            for l in &left_results {
-                for r in &right_results {
-                    let mut combined = l.clone();
-                    combined.extend(r.clone());
-                    results.push(combined);
-                }
-            }
-        }
-        GraphPattern::Union { left, right } => {
-            // Union - combine both result sets
-            results.extend(execute_pattern(graph, left)?);
-            results.extend(execute_pattern(graph, right)?);
-        }
-        GraphPattern::LeftJoin { left, right, .. } => {
-            // Optional pattern
-            results = execute_pattern(graph, left)?;
-            if let Ok(right_results) = execute_pattern(graph, right) {
-                for r in right_results {
-                    if !results.iter().any(|l| l == &r) {
-                        results.push(r);
-                    }
-                }
-            }
-        }
-        _ => {
-            // For unsupported patterns, return all triples
-            let all_triples = graph.find(GraphTriplePattern::any())?;
-            for triple in all_triples {
-                let mut binding = HashMap::new();
-                binding.insert("s".to_string(), triple.subject.to_string());
-                binding.insert("p".to_string(), triple.predicate.to_string());
-                binding.insert("o".to_string(), format!("{}", triple.object));
-                results.push(binding);
-            }
+            P::Variable(p) if patterns.len() == 1 && vars.insert(p) => (),
+            _ => return None,
         }
     }
-
-    Ok(results)
-}
-
-/// Evaluate a FILTER expression against a variable binding
-fn evaluate_filter_expression(
-    expr: &Expression,
-    binding: &HashMap<String, String>,
-) -> Result<bool> {
-    match expr {
-        // Comparisons
-        Expression::Equal(left, right) => {
-            let l = evaluate_term(left, binding)?;
-            let r = evaluate_term(right, binding)?;
-            Ok(l == r)
-        }
-        Expression::Less(left, right) => {
-            let l = evaluate_term(left, binding)?;
-            let r = evaluate_term(right, binding)?;
-            compare_values(&l, &r, |a, b| a < b)
-        }
-        Expression::Greater(left, right) => {
-            let l = evaluate_term(left, binding)?;
-            let r = evaluate_term(right, binding)?;
-            compare_values(&l, &r, |a, b| a > b)
-        }
-        Expression::LessOrEqual(left, right) => {
-            let l = evaluate_term(left, binding)?;
-            let r = evaluate_term(right, binding)?;
-            compare_values(&l, &r, |a, b| a <= b)
-        }
-        Expression::GreaterOrEqual(left, right) => {
-            let l = evaluate_term(left, binding)?;
-            let r = evaluate_term(right, binding)?;
-            compare_values(&l, &r, |a, b| a >= b)
-        }
-
-        // Logical operators
-        Expression::And(left, right) => Ok(evaluate_filter_expression(left, binding)?
-            && evaluate_filter_expression(right, binding)?),
-        Expression::Or(left, right) => Ok(evaluate_filter_expression(left, binding)?
-            || evaluate_filter_expression(right, binding)?),
-        Expression::Not(inner) => Ok(!evaluate_filter_expression(inner, binding)?),
-
-        // Built-in functions
-        Expression::Bound(var) => {
-            let var_name = var.as_str();
-            Ok(binding.contains_key(var_name))
-        }
-        Expression::FunctionCall(func, args) => evaluate_function_call(func, args, binding),
-
-        // Exists (subquery)
-        Expression::Exists(_) => {
-            // Simplified: always return true for now
-            Ok(true)
-        }
-
-        _ => {
-            // For unsupported expressions, return true (pass filter)
-            Ok(true)
-        }
+    match aggregate {
+        A::CountSolutions { distinct: false } => (),
+        A::FunctionCall {
+            name: F::Count,
+            expr: E::Variable(v),
+            distinct: false,
+        } if vars.contains(v) => (),
+        _ => return None,
     }
-}
-
-/// Evaluate an expression term to a string value
-fn evaluate_term(expr: &Expression, binding: &HashMap<String, String>) -> Result<String> {
-    match expr {
-        Expression::Variable(var) => binding
-            .get(var.as_str())
-            .cloned()
-            .ok_or_else(|| Error::UnboundVariable(var.as_str().to_string())),
-        Expression::Literal(lit) => Ok(lit.value().to_string()),
-        Expression::NamedNode(node) => Ok(node.as_str().to_string()),
-        _ => Err(Error::UnsupportedExpression),
-    }
-}
-
-/// Compare two values, trying numeric comparison first, then string comparison
-fn compare_values<F>(left: &str, right: &str, cmp: F) -> Result<bool>
-where
-    F: Fn(f64, f64) -> bool,
-{
-    // Try numeric comparison first
-    if let (Ok(l), Ok(r)) = (left.parse::<f64>(), right.parse::<f64>()) {
-        return Ok(cmp(l, r));
-    }
-    // Fall back to lexicographic string comparison
-    // We can't use the same comparator for strings, so we need special handling
-    // This is a limitation - for now just return false for string comparisons
-    Ok(false)
-}
-
-/// Evaluate a SPARQL function call
-fn evaluate_function_call(
-    func: &spargebra::algebra::Function,
-    args: &[Expression],
-    binding: &HashMap<String, String>,
-) -> Result<bool> {
-    use spargebra::algebra::Function;
-
-    match func {
-        Function::Regex => {
-            // REGEX(text, pattern) or REGEX(text, pattern, flags)
-            if args.len() >= 2 {
-                let text_val = evaluate_term(&args[0], binding)?;
-                let pattern_val = evaluate_term(&args[1], binding)?;
-                let flags_val = if args.len() >= 3 {
-                    Some(evaluate_term(&args[2], binding)?)
-                } else {
-                    None
-                };
-                evaluate_regex(&text_val, &pattern_val, flags_val.as_deref())
-            } else {
-                Ok(false)
-            }
-        }
-        Function::Str => {
-            // STR() function converts to string - always succeeds if arg exists
-            if !args.is_empty() {
-                let _ = evaluate_term(&args[0], binding)?;
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        }
-        Function::LangMatches => {
-            // Simplified: always return true for now
-            Ok(true)
-        }
-        Function::IsIri => {
-            // Check if the expression is an IRI
-            if !args.is_empty() {
-                if let Expression::NamedNode(_) = &args[0] {
-                    Ok(true)
-                } else {
-                    Ok(false)
-                }
-            } else {
-                Ok(false)
-            }
-        }
-        Function::IsBlank => {
-            // Check if the expression is a blank node
-            if !args.is_empty() {
-                if let Ok(val) = evaluate_term(&args[0], binding) {
-                    Ok(val.starts_with("_:"))
-                } else {
-                    Ok(false)
-                }
-            } else {
-                Ok(false)
-            }
-        }
-        Function::IsLiteral => {
-            // Check if the expression is a literal
-            if !args.is_empty() {
-                Ok(matches!(&args[0], Expression::Literal(_)))
-            } else {
-                Ok(false)
-            }
-        }
-        _ => {
-            // For unsupported functions, return true
-            Ok(true)
-        }
-    }
-}
-
-/// Maximum allowed regex pattern length to prevent ReDoS attacks
-const MAX_REGEX_PATTERN_LEN: usize = 256;
-
-/// Maximum compiled regex size (bytes) to limit backtracking complexity
-const MAX_REGEX_SIZE: usize = 10 * 1024; // 10KB
-
-/// Evaluate a regex match with ReDoS protection
-fn evaluate_regex(text: &str, pattern: &str, flags: Option<&str>) -> Result<bool> {
-    if pattern.len() > MAX_REGEX_PATTERN_LEN {
-        return Err(Error::InvalidRegex(format!(
-            "Regex pattern exceeds maximum length of {} characters",
-            MAX_REGEX_PATTERN_LEN
-        )));
-    }
-
-    let case_insensitive = flags.map(|f| f.contains('i')).unwrap_or(false);
-    let regex = if case_insensitive {
-        regex::RegexBuilder::new(pattern)
-            .case_insensitive(true)
-            .size_limit(MAX_REGEX_SIZE)
-            .build()
+    let count = if predicates.is_empty() {
+        graph.count() as u64
     } else {
-        regex::RegexBuilder::new(pattern)
-            .size_limit(MAX_REGEX_SIZE)
-            .build()
-    }
-    .map_err(|e| Error::InvalidRegex(e.to_string()))?;
+        graph.count_star(&predicates).ok()??
+    };
+    Some((output.as_str().to_owned(), count))
+}
 
-    Ok(regex.is_match(text))
+pub(crate) fn execute_query_filtered(
+    graph: &GraphDB,
+    query: &ParsedQuery,
+    visible: &(dyn Fn(&Triple) -> bool + Sync),
+) -> Result<SparqlResult> {
+    evaluate_graph(graph, query, visible, None)
+}
+
+fn evaluate_graph(
+    graph: &GraphDB,
+    query: &ParsedQuery,
+    visible: &(dyn Fn(&Triple) -> bool + Sync),
+    predicate_limit: Option<usize>,
+) -> Result<SparqlResult> {
+    if query.query.dataset().is_some() {
+        return Err(Error::InvalidInput(
+            "Only the native default graph is available".into(),
+        ));
+    }
+    let results = QueryEvaluator::new()
+        .prepare(&query.query)
+        .execute(GraphDataset {
+            graph,
+            visible,
+            predicate_limit,
+        })
+        .map_err(query_error)?;
+
+    match results {
+        QueryResults::Solutions(solutions) => {
+            let variables = solutions
+                .variables()
+                .iter()
+                .map(|v| v.as_str().to_owned())
+                .collect();
+            let mut rows = Vec::new();
+            for solution in solutions {
+                let solution = solution.map_err(query_error)?;
+                let row = solution
+                    .iter()
+                    .map(|(variable, term)| {
+                        (variable.as_str().to_owned(), Value::String(binding(term)))
+                    })
+                    .collect();
+                rows.push(Value::Object(row));
+            }
+            Ok(SparqlResult {
+                result_type: "bindings".into(),
+                variables: Some(variables),
+                bindings: Some(rows),
+                boolean: None,
+                triple_count: None,
+            })
+        }
+        QueryResults::Boolean(value) => Ok(SparqlResult {
+            result_type: "boolean".into(),
+            variables: None,
+            bindings: None,
+            boolean: Some(value),
+            triple_count: None,
+        }),
+        QueryResults::Graph(triples) => {
+            // Different solutions can instantiate the same template triple.
+            let mut seen = HashSet::new();
+            let mut rows = Vec::new();
+            for triple in triples {
+                let triple = triple.map_err(query_error)?;
+                if seen.insert(triple.clone()) {
+                    rows.push(json!({
+                        "subject": triple.subject.to_string(),
+                        "predicate": triple.predicate.to_string(),
+                        "object": binding(&triple.object),
+                    }));
+                }
+            }
+            Ok(SparqlResult {
+                result_type: "graph".into(),
+                variables: None,
+                triple_count: Some(rows.len()),
+                bindings: Some(rows),
+                boolean: None,
+            })
+        }
+    }
+}
+
+fn query_error(error: QueryEvaluationError) -> Error {
+    match error {
+        QueryEvaluationError::Dataset(error) => match error.downcast::<aingle_graph::Error>() {
+            Ok(error) => Error::GraphError(*error),
+            Err(error) => Error::Internal(error.to_string()),
+        },
+        other => Error::QueryError(other.to_string()),
+    }
+}
+
+// Keep the flat Córtex JSON contract. Numeric and boolean bindings are lexical
+// strings, while IRIs, quoted strings and language tags retain RDF syntax.
+fn binding(term: &Term) -> String {
+    if let Term::Literal(literal) = term {
+        match literal.datatype() {
+            xsd::INTEGER | xsd::DOUBLE | xsd::DECIMAL | xsd::BOOLEAN => {
+                return literal.value().into()
+            }
+            xsd::DATE_TIME => {
+                return format!(
+                    "{}^^xsd:dateTime",
+                    oxrdf::Literal::new_simple_literal(literal.value())
+                )
+            }
+            _ => {}
+        }
+    }
+    term.to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sparql::parse_sparql;
+    use aingle_graph::{NodeId, Predicate, Value as GraphValue};
+
+    fn add(graph: &GraphDB, s: &str, p: &str, o: GraphValue) {
+        graph
+            .insert(Triple::new(NodeId::named(s), Predicate::named(p), o))
+            .unwrap();
+    }
+
+    fn query(graph: &GraphDB, text: &str) -> SparqlResult {
+        execute_query(graph, &parse_sparql(text).unwrap()).unwrap()
+    }
 
     #[test]
-    fn test_execute_basic_select() {
+    fn short_predicates_still_match_and_filters_use_rdf_terms() {
         let graph = GraphDB::memory().unwrap();
-
-        // Add test data
-        use aingle_graph::{NodeId, Predicate, Triple, Value};
-        graph
-            .insert(Triple::new(
-                NodeId::named("alice"),
-                Predicate::named("knows"),
-                Value::Node(NodeId::named("bob")),
-            ))
-            .unwrap();
-
-        let query = super::super::parse_sparql("SELECT ?s ?p ?o WHERE { ?s ?p ?o }").unwrap();
-        let result = execute_query(&graph, &query).unwrap();
-
-        assert_eq!(result.result_type, "bindings");
-        assert!(result.bindings.is_some());
+        add(&graph, "alice", "name", GraphValue::literal("Alice"));
+        add(&graph, "bob", "name", GraphValue::literal("Bob"));
+        add(
+            &graph,
+            "other",
+            "http://other.org/name",
+            GraphValue::literal("Alice"),
+        );
+        let result = query(
+            &graph,
+            r#"SELECT ?s WHERE {
+            ?s <http://example.org/name> ?o .
+            FILTER(?o = "Alice" && ?o != "Bob" && REGEX(?o, "^al", "i"))
+        }"#,
+        );
+        assert_eq!(result.variables.unwrap(), ["s"]);
+        assert_eq!(result.bindings.unwrap(), [json!({"s":"<alice>"})]);
     }
 
     #[test]
-    fn test_filter_equality() {
-        use aingle_graph::{NodeId, Predicate, Triple, Value};
-
+    fn optional_and_numeric_comparison_preserve_unbound_columns() {
         let graph = GraphDB::memory().unwrap();
+        add(&graph, "urn:a", "urn:age", GraphValue::Integer(100));
+        add(&graph, "urn:b", "urn:age", GraphValue::Integer(9));
+        add(&graph, "urn:b", "urn:name", GraphValue::literal("Bob"));
+        let result = query(
+            &graph,
+            "SELECT ?age ?name WHERE {
+            ?s <urn:age> ?age . OPTIONAL { ?s <urn:name> ?name }
+            FILTER(?age > 10 && !BOUND(?name))
+        }",
+        );
+        assert_eq!(result.variables.unwrap(), ["age", "name"]);
+        assert_eq!(result.bindings.unwrap(), [json!({"age":"100"})]);
+    }
 
-        // Add test data with different values
+    #[test]
+    fn grouped_aggregates_rank_groups_and_keep_distinct_values() {
+        let graph = GraphDB::memory().unwrap();
+        for (paper, author, citations) in [
+            ("urn:p1", "urn:a", 5),
+            ("urn:p2", "urn:a", 5),
+            ("urn:p3", "urn:b", 12),
+        ] {
+            add(
+                &graph,
+                paper,
+                "urn:author",
+                GraphValue::Node(NodeId::named(author)),
+            );
+            add(
+                &graph,
+                paper,
+                "urn:citations",
+                GraphValue::Integer(citations),
+            );
+        }
+        let result = query(
+            &graph,
+            "SELECT ?author (COUNT(DISTINCT ?paper) AS ?papers) (SUM(?n) AS ?total)
+             WHERE { ?paper <urn:author> ?author ; <urn:citations> ?n }
+             GROUP BY ?author ORDER BY DESC(?total) OFFSET 1 LIMIT 1",
+        );
+        assert_eq!(
+            result.bindings.unwrap(),
+            [json!({"author":"<urn:a>","papers":"2","total":"10"})]
+        );
+    }
+
+    #[test]
+    fn unsupported_service_returns_an_error_instead_of_local_triples() {
+        let graph = GraphDB::memory().unwrap();
+        add(&graph, "urn:a", "urn:age", GraphValue::Integer(100));
+        let query = parse_sparql("SELECT * WHERE { SERVICE <urn:remote> { ?s ?p ?o } }").unwrap();
+        assert!(matches!(
+            execute_query(&graph, &query),
+            Err(Error::QueryError(_))
+        ));
+    }
+
+    #[test]
+    fn year_reads_the_g_year_datatype_used_by_bibliographies() {
+        let graph = GraphDB::memory().unwrap();
+        add(
+            &graph,
+            "urn:paper",
+            "urn:published",
+            GraphValue::typed("2026", xsd::G_YEAR.as_str()),
+        );
+        let result = query(
+            &graph,
+            "SELECT (YEAR(?date) AS ?year) WHERE { ?s <urn:published> ?date }",
+        );
+        assert_eq!(result.bindings.unwrap(), [json!({"year":"2026"})]);
+    }
+
+    #[test]
+    fn empty_projection_and_zero_count_are_distinct() {
+        let graph = GraphDB::memory().unwrap();
+        let result = query(&graph, "SELECT ?work WHERE { ?work ?p ?o }");
+        assert_eq!(result.variables.unwrap(), ["work"]);
+        assert!(result.bindings.unwrap().is_empty());
+        let count = query(&graph, "SELECT (COUNT(*) AS ?n) WHERE { ?work ?p ?o }");
+        assert_eq!(count.bindings.unwrap(), [json!({"n":"0"})]);
+    }
+
+    #[test]
+    fn ask_matches_language_and_repeated_variables() {
+        let graph = GraphDB::memory().unwrap();
+        add(
+            &graph,
+            "urn:a",
+            "urn:title",
+            GraphValue::LangString {
+                value: "Hola".into(),
+                lang: "ES".into(),
+            },
+        );
+        for (text, expected) in [
+            (r#"ASK { <urn:a> <urn:title> "Hola"@es }"#, true),
+            (r#"ASK { <urn:a> <urn:title> "Hola" }"#, false),
+            ("ASK { ?s ?p ?s }", false),
+            ("ASK { GRAPH ?g { ?s ?p ?o } }", false),
+        ] {
+            assert_eq!(query(&graph, text).boolean, Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn construct_instantiates_the_template_once_and_describe_is_scoped() {
+        let graph = GraphDB::memory().unwrap();
+        add(&graph, "urn:a", "urn:age", GraphValue::Integer(100));
+        add(&graph, "urn:b", "urn:age", GraphValue::Integer(9));
+        let result = query(
+            &graph,
+            "CONSTRUCT { <urn:all> <urn:found> true } WHERE { ?s <urn:age> ?o }",
+        );
+        assert_eq!(result.triple_count, Some(1));
+        assert_eq!(
+            result.bindings.unwrap(),
+            [json!({
+                "subject": "<urn:all>", "predicate": "<urn:found>", "object": "true"
+            })]
+        );
+        let result = query(&graph, "DESCRIBE <urn:a>");
+        assert_eq!(
+            result.bindings.unwrap(),
+            [json!({
+                "subject": "<urn:a>", "predicate": "<urn:age>", "object": "100"
+            })]
+        );
+    }
+
+    #[test]
+    fn hash_nodes_and_blank_nodes_join_without_truncating_their_identity() {
+        let graph = GraphDB::memory().unwrap();
+        let mut hash = [0; 32];
+        hash[31] = 1;
         graph
             .insert(Triple::new(
-                NodeId::named("alice"),
-                Predicate::named("name"),
-                Value::literal("Alice"),
+                NodeId::Hash(hash),
+                Predicate::named("urn:link"),
+                GraphValue::Node(NodeId::Blank(42)),
             ))
             .unwrap();
         graph
             .insert(Triple::new(
-                NodeId::named("bob"),
-                Predicate::named("name"),
-                Value::literal("Bob"),
+                NodeId::Blank(42),
+                Predicate::named("urn:back"),
+                GraphValue::Node(NodeId::Hash(hash)),
             ))
             .unwrap();
-
-        // Test FILTER with equality
-        let query_str =
-            r#"SELECT ?s WHERE { ?s <http://example.org/name> ?o . FILTER(?o = "Alice") }"#;
-        let query = super::super::parse_sparql(query_str).unwrap();
-        let result = execute_query(&graph, &query).unwrap();
-
-        assert_eq!(result.result_type, "bindings");
-        // The filter implementation is complete
-        // Note: BGP matching may need refinement for full predicate/object matching
-        assert!(result.bindings.is_some());
-    }
-
-    #[test]
-    fn test_filter_comparison_numeric() {
-        // Test numeric comparison in filter expression directly
-        let mut binding = HashMap::new();
-        binding.insert("age".to_string(), "25".to_string());
-
-        use spargebra::term::{Literal, Variable};
-
-        // Test: ?age > 18
-        let var_age = Variable::new("age").unwrap();
-        let expr = Expression::Greater(
-            Box::new(Expression::Variable(var_age)),
-            Box::new(Expression::Literal(Literal::new_simple_literal("18"))),
+        let iri = format!("<urn:hash:{:064x}>", 1);
+        let result = query(
+            &graph,
+            &format!("SELECT ?s ?b WHERE {{ ?s <urn:link> ?b . ?b <urn:back> {iri} }}"),
         );
-
-        let result = evaluate_filter_expression(&expr, &binding).unwrap();
-        assert!(result); // 25 > 18 should be true
-    }
-
-    #[test]
-    fn test_filter_regex() {
-        // Test regex in filter expression directly
-        let mut binding = HashMap::new();
-        binding.insert("name".to_string(), "John Smith".to_string());
-
-        use spargebra::algebra::Function;
-        use spargebra::term::{Literal, Variable};
-
-        // Test: REGEX(?name, "^John")
-        let var_name = Variable::new("name").unwrap();
-        let pattern = Literal::new_simple_literal("^John");
-
-        let expr = Expression::FunctionCall(
-            Function::Regex,
-            vec![Expression::Variable(var_name), Expression::Literal(pattern)],
-        );
-
-        let result = evaluate_filter_expression(&expr, &binding).unwrap();
-        assert!(result); // "John Smith" matches "^John"
-    }
-
-    #[test]
-    fn test_filter_logical_and() {
-        // Test AND logic in filter expression directly
-        let mut binding = HashMap::new();
-        binding.insert("age".to_string(), "25".to_string());
-
-        use spargebra::term::{Literal, Variable};
-
-        // Test: ?age >= 18 && ?age <= 30
-        let var_age = Variable::new("age").unwrap();
-        let expr = Expression::And(
-            Box::new(Expression::GreaterOrEqual(
-                Box::new(Expression::Variable(var_age.clone())),
-                Box::new(Expression::Literal(Literal::new_simple_literal("18"))),
-            )),
-            Box::new(Expression::LessOrEqual(
-                Box::new(Expression::Variable(var_age)),
-                Box::new(Expression::Literal(Literal::new_simple_literal("30"))),
-            )),
-        );
-
-        let result = evaluate_filter_expression(&expr, &binding).unwrap();
-        assert!(result); // 25 >= 18 && 25 <= 30 should be true
-    }
-
-    #[test]
-    fn test_filter_not_equal() {
-        // Test NOT with equality in filter expression directly
-        let mut binding = HashMap::new();
-        binding.insert("city".to_string(), "LA".to_string());
-
-        use spargebra::term::{Literal, Variable};
-
-        // Test: NOT(?city = "NYC") which is equivalent to ?city != "NYC"
-        let var_city = Variable::new("city").unwrap();
-        let expr = Expression::Not(Box::new(Expression::Equal(
-            Box::new(Expression::Variable(var_city)),
-            Box::new(Expression::Literal(Literal::new_simple_literal("NYC"))),
-        )));
-
-        let result = evaluate_filter_expression(&expr, &binding).unwrap();
-        assert!(result); // "LA" != "NYC" should be true
-    }
-
-    #[test]
-    fn test_evaluate_filter_bound() {
-        let mut binding = HashMap::new();
-        binding.insert("x".to_string(), "value".to_string());
-
-        // Create a BOUND(?x) expression
-        use spargebra::term::Variable;
-        let var = Variable::new("x").unwrap();
-        let expr = Expression::Bound(var.clone());
-
-        let result = evaluate_filter_expression(&expr, &binding).unwrap();
-        assert!(result);
-
-        // Test unbound variable
-        let var_y = Variable::new("y").unwrap();
-        let expr_y = Expression::Bound(var_y);
-        let result_y = evaluate_filter_expression(&expr_y, &binding).unwrap();
-        assert!(!result_y);
+        assert_eq!(result.bindings.unwrap(), [json!({"s":iri,"b":"_:b42"})]);
     }
 }
