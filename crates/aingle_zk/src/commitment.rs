@@ -288,8 +288,12 @@ mod tests {
         let data = b"secret value";
         let commitment = HashCommitment::commit(data);
 
-        // Should verify with correct data
+        // Independent commitments to the same input must use fresh salts.
+        let second = HashCommitment::commit(data);
+        assert_ne!(commitment.salt, second.salt);
+        assert_ne!(commitment.hash, second.hash);
         assert!(commitment.verify(data));
+        assert!(second.verify(data));
 
         // Should not verify with wrong data
         assert!(!commitment.verify(b"wrong value"));
@@ -298,12 +302,15 @@ mod tests {
     #[test]
     fn test_hash_commitment_deterministic() {
         let data = b"test data";
-        let salt = [1u8; 32];
+        let salt: [u8; 32] = rand::random();
+        let original = HashCommitment::commit_with_salt(data, salt);
+        let repeated = HashCommitment::commit_with_salt(data, salt);
+        assert_eq!(original, repeated);
 
-        let c1 = HashCommitment::commit_with_salt(data, salt);
-        let c2 = HashCommitment::commit_with_salt(data, salt);
-
-        assert_eq!(c1.hash, c2.hash);
+        let mut other_salt = salt;
+        other_salt[0] ^= 1;
+        let different = HashCommitment::commit_with_salt(data, other_salt);
+        assert_ne!(original.hash, different.hash);
     }
 
     #[test]

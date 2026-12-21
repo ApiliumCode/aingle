@@ -70,7 +70,7 @@ pub async fn mount(
             parents: dag.tips()?,
             seq: state.next_dag_seq(&author, Some(dag)),
             author,
-            timestamp: chrono::Utc::now(),
+            timestamp: aingle_time::Timestamp::now(),
             payload,
             signature: None,
         };

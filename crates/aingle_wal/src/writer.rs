@@ -12,7 +12,7 @@
 
 use crate::entry::{WalEntry, WalEntryKind};
 use crate::segment::{self, WalSegment, DEFAULT_MAX_SEGMENT_SIZE};
-use chrono::Utc;
+use aingle_time::Timestamp;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,7 +70,7 @@ impl WalWriter {
     /// Append a mutation to the WAL.
     pub fn append(&self, kind: WalEntryKind) -> io::Result<WalEntry> {
         let seq = self.next_seq.fetch_add(1, Ordering::SeqCst);
-        let timestamp = Utc::now();
+        let timestamp = Timestamp::now();
 
         let prev_hash = {
             let guard = self

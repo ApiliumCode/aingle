@@ -194,7 +194,7 @@ pub async fn create_triple(
             parents,
             author: dag_author,
             seq: dag_seq,
-            timestamp: chrono::Utc::now(),
+            timestamp: aingle_time::Timestamp::now(),
             payload: aingle_graph::dag::DagPayload::TripleInsert {
                 triples: vec![aingle_graph::dag::TripleInsertPayload {
                     subject: req.subject.clone(),
@@ -236,7 +236,7 @@ pub async fn create_triple(
             subject: req.subject.clone(),
             predicate: req.predicate.clone(),
             object: req.object.clone(),
-            created_at: Some(chrono::Utc::now().to_rfc3339()),
+            created_at: Some(aingle_time::Timestamp::now().to_rfc3339()),
         };
 
         let hash = dag_action_hash.unwrap_or_else(|| "raft-dag".to_string());
@@ -248,7 +248,7 @@ pub async fn create_triple(
                 .and_then(|axum::Extension(RequestNamespace(ns))| ns.clone());
             let mut audit = state.audit_log.write().await;
             audit.record(AuditEntry {
-                timestamp: chrono::Utc::now().to_rfc3339(),
+                timestamp: aingle_time::Timestamp::now().to_rfc3339(),
                 user_id: namespace.clone().unwrap_or_else(|| "anonymous".to_string()),
                 namespace,
                 action: "create".to_string(),
@@ -302,7 +302,7 @@ pub async fn create_triple(
             subject: req.subject.clone(),
             predicate: req.predicate.clone(),
             object: req.object.clone(),
-            created_at: Some(chrono::Utc::now().to_rfc3339()),
+            created_at: Some(aingle_time::Timestamp::now().to_rfc3339()),
         };
 
         let hash = triple_id.unwrap_or_else(|| "raft".to_string());
@@ -314,7 +314,7 @@ pub async fn create_triple(
                 .and_then(|axum::Extension(RequestNamespace(ns))| ns.clone());
             let mut audit = state.audit_log.write().await;
             audit.record(AuditEntry {
-                timestamp: chrono::Utc::now().to_rfc3339(),
+                timestamp: aingle_time::Timestamp::now().to_rfc3339(),
                 user_id: namespace.clone().unwrap_or_else(|| "anonymous".to_string()),
                 namespace,
                 action: "create".to_string(),
@@ -476,7 +476,7 @@ pub async fn delete_triple(
             parents,
             author: dag_author,
             seq: dag_seq,
-            timestamp: chrono::Utc::now(),
+            timestamp: aingle_time::Timestamp::now(),
             payload: aingle_graph::dag::DagPayload::TripleDelete {
                 triple_ids: vec![*triple_id.as_bytes()],
                 subjects: subject_for_dag.into_iter().collect(),

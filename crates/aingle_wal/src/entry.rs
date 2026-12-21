@@ -3,7 +3,7 @@
 
 //! WAL entry types and serialization.
 
-use chrono::{DateTime, Utc};
+use aingle_time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// A single WAL entry representing one mutation.
@@ -12,7 +12,7 @@ pub struct WalEntry {
     /// Monotonically increasing sequence number.
     pub seq: u64,
     /// Wall-clock timestamp (UTC).
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     /// The mutation kind.
     pub kind: WalEntryKind,
     /// blake3 hash of the previous entry (chain integrity).
@@ -25,7 +25,7 @@ impl WalEntry {
     /// Compute the hash for this entry's payload (kind + seq + timestamp + prev_hash).
     pub fn compute_hash(
         seq: u64,
-        timestamp: &DateTime<Utc>,
+        timestamp: &Timestamp,
         kind: &WalEntryKind,
         prev_hash: &[u8; 32],
     ) -> [u8; 32] {
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn test_compute_hash_deterministic() {
-        let ts = Utc::now();
+        let ts = Timestamp::now();
         let kind = WalEntryKind::TripleDelete {
             triple_id: [1u8; 32],
         };
@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn test_compute_hash_differs_on_seq() {
-        let ts = Utc::now();
+        let ts = Timestamp::now();
         let kind = WalEntryKind::TripleDelete {
             triple_id: [1u8; 32],
         };

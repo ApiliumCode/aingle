@@ -3,8 +3,8 @@
 
 //! JWT token handling
 
+use aingle_time::{Duration, Timestamp};
 use axum::{extract::State, Json};
-use chrono::{Duration, Utc};
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 
@@ -64,7 +64,7 @@ pub struct Claims {
 impl Claims {
     /// Create new access token claims
     pub fn new_access(user_id: &str, roles: Vec<String>) -> Self {
-        let now = Utc::now();
+        let now = Timestamp::now();
         Self {
             sub: user_id.to_string(),
             username: None,
@@ -79,7 +79,7 @@ impl Claims {
 
     /// Create new access token claims with username
     pub fn new_access_with_username(user_id: &str, username: &str, roles: Vec<String>) -> Self {
-        let now = Utc::now();
+        let now = Timestamp::now();
         Self {
             sub: user_id.to_string(),
             username: Some(username.to_string()),
@@ -99,7 +99,7 @@ impl Claims {
         roles: Vec<String>,
         namespace: String,
     ) -> Self {
-        let now = Utc::now();
+        let now = Timestamp::now();
         Self {
             sub: user_id.to_string(),
             username: Some(username.to_string()),
@@ -114,7 +114,7 @@ impl Claims {
 
     /// Create new refresh token claims with unique JTI for single-use enforcement
     pub fn new_refresh(user_id: &str) -> Self {
-        let now = Utc::now();
+        let now = Timestamp::now();
         Self {
             sub: user_id.to_string(),
             username: None,
@@ -129,7 +129,7 @@ impl Claims {
 
     /// Check if token is expired
     pub fn is_expired(&self) -> bool {
-        Utc::now().timestamp() > self.exp
+        Timestamp::now().timestamp() > self.exp
     }
 
     /// Check if user has a specific role

@@ -644,7 +644,7 @@ mod tests {
                 parents,
                 author: aingle_graph::NodeId::named("test"),
                 seq: 0,
-                timestamp: chrono::Utc::now(),
+                timestamp: aingle_time::Timestamp::now(),
                 payload: aingle_graph::dag::DagPayload::Custom {
                     payload_type: "ingest".to_string(),
                     payload_summary: "b.md ingested".to_string(),

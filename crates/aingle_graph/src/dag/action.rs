@@ -7,7 +7,7 @@
 //! forming a verifiable acyclic graph of all changes.
 
 use crate::NodeId;
-use chrono::{DateTime, Utc};
+use aingle_time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// A content-addressable hash identifying a `DagAction`.
@@ -166,7 +166,7 @@ pub struct DagAction {
     /// Per-author sequence number (monotonically increasing).
     pub seq: u64,
     /// UTC timestamp when this action was created.
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     /// The mutation payload.
     pub payload: DagPayload,
     /// Optional cryptographic signature.
@@ -248,9 +248,7 @@ mod tests {
             parents,
             author: NodeId::named("node:1"),
             seq,
-            timestamp: DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            timestamp: Timestamp::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap(),
             payload: DagPayload::TripleInsert {
                 triples: vec![TripleInsertPayload {
                     subject: "alice".into(),
@@ -309,7 +307,7 @@ mod tests {
             parents: vec![],
             author: NodeId::named("aingle:system"),
             seq: 0,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             payload: DagPayload::Genesis {
                 triple_count: 42,
                 description: "Migration from v0.5.0".into(),
@@ -328,7 +326,7 @@ mod tests {
             parents: vec![],
             author: NodeId::named("node:1"),
             seq: 1,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             payload: DagPayload::Batch {
                 ops: vec![
                     DagPayload::TripleInsert {
@@ -427,7 +425,6 @@ mod tests {
     #[test]
     fn provenance_none_is_omitted_and_hash_is_stable() {
         use crate::dag::{DagPayload, TripleInsertPayload};
-        use chrono::TimeZone;
 
         // A payload with no provenance must serialize WITHOUT a "provenance" key,
         // so DAG action hashes computed before this field existed stay identical.
@@ -471,7 +468,7 @@ mod tests {
             parents: vec![],
             author: crate::NodeId::named("node:a"),
             seq: 0,
-            timestamp: chrono::Utc.timestamp_opt(0, 0).unwrap(),
+            timestamp: aingle_time::Timestamp::from_timestamp(0, 0).unwrap(),
             payload: DagPayload::TripleInsert { triples: vec![p] },
             signature: None,
         };

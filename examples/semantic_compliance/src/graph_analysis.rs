@@ -606,7 +606,7 @@ pub struct GraphStatistics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use aingle_time::Timestamp;
 
     fn create_test_entity(id: &str, name: &str) -> Entity {
         Entity {
@@ -618,8 +618,8 @@ mod tests {
             relationships: vec![],
             risk_score: 3.0,
             risk_level: RiskLevel::Low,
-            last_checked: Utc::now(),
-            created_at: Utc::now(),
+            last_checked: Timestamp::now(),
+            created_at: Timestamp::now(),
             metadata: HashMap::new(),
         }
     }

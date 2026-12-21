@@ -5,7 +5,7 @@
 
 use crate::models::*;
 use anyhow::Result;
-use chrono::Utc;
+use aingle_time::Timestamp;
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -213,7 +213,7 @@ impl SanctionsMonitor {
             last_updated: lists.values()
                 .map(|l| l.last_updated)
                 .max()
-                .unwrap_or_else(Utc::now),
+                .unwrap_or_else(Timestamp::now),
         }
     }
 
@@ -228,11 +228,11 @@ impl SanctionsMonitor {
         let entries = Self::mock_fetch_entries(source).await?;
 
         Ok(SanctionsList {
-            id: format!("{}-{}", source.as_str(), Utc::now().timestamp()),
+            id: format!("{}-{}", source.as_str(), Timestamp::now().timestamp()),
             source: source.clone(),
             entries,
-            last_updated: Utc::now(),
-            version: format!("v{}", Utc::now().timestamp()),
+            last_updated: Timestamp::now(),
+            version: format!("v{}", Timestamp::now().timestamp()),
         })
     }
 
@@ -256,7 +256,7 @@ impl SanctionsMonitor {
                     dates_of_birth: vec![],
                     nationalities: vec![],
                     remarks: Some("Example entry for testing".to_string()),
-                    listed_date: Some(Utc::now()),
+                    listed_date: Some(Timestamp::now()),
                 },
             ],
             _ => vec![],
@@ -515,7 +515,7 @@ pub struct SanctionsStatistics {
     pub total_lists: usize,
     pub total_entries: usize,
     pub sources_loaded: Vec<String>,
-    pub last_updated: chrono::DateTime<chrono::Utc>,
+    pub last_updated: aingle_time::Timestamp,
 }
 
 // ============================================================================
@@ -568,9 +568,12 @@ mod tests {
         let score = matcher.compare_names("John Doe", "Jon Doe");
         assert!(score > 0.85);
 
-        // Different names
+        // The shared characters give this pair a Jaro-Winkler score of
+        // 0.55. It must still be below the configured matching threshold.
         let score = matcher.compare_names("John Doe", "Jane Smith");
-        assert!(score < 0.5);
+        assert!((score - 0.55).abs() < 1e-12);
+        assert!(score < matcher.config.default_threshold);
+        assert!(matcher.compare_names("John Doe", "Alice Smith") < 0.5);
     }
 
     #[test]

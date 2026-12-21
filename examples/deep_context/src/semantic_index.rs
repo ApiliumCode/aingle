@@ -358,8 +358,6 @@ pub struct IndexStats {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::DecisionStatus;
-    use chrono::Utc;
     use tempfile::TempDir;
 
     fn create_test_index() -> (SemanticIndex, TempDir) {

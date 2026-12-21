@@ -152,23 +152,26 @@ impl Default for UserStore {
 mod tests {
     use super::*;
 
+    fn random_password() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
+
     #[test]
     fn test_user_creation_and_validation() {
         let store = UserStore::new();
+        let password = random_password();
 
         let user = store
-            .create_user("testuser", "password123", vec!["user".into()])
+            .create_user("testuser", &password, vec!["user".into()])
             .unwrap();
 
         assert_eq!(user.username, "testuser");
 
-        let validated = store
-            .validate_credentials("testuser", "password123")
-            .unwrap();
+        let validated = store.validate_credentials("testuser", &password).unwrap();
         assert_eq!(validated.id, user.id);
 
-        let invalid = store.validate_credentials("testuser", "wrongpassword");
-        assert!(invalid.is_err());
+        let invalid = store.validate_credentials("testuser", &random_password());
+        assert_eq!(invalid.unwrap_err(), "Invalid credentials");
     }
 
     #[test]
@@ -176,10 +179,10 @@ mod tests {
         let store = UserStore::new();
 
         store
-            .create_user("testuser", "password123", vec!["user".into()])
+            .create_user("testuser", &random_password(), vec!["user".into()])
             .unwrap();
 
-        let duplicate = store.create_user("testuser", "password456", vec!["user".into()]);
+        let duplicate = store.create_user("testuser", &random_password(), vec!["user".into()]);
         assert!(duplicate.is_err());
         assert_eq!(duplicate.unwrap_err(), "Username already exists");
     }
@@ -187,34 +190,34 @@ mod tests {
     #[test]
     fn test_password_hashing() {
         let store = UserStore::new();
+        let password = random_password();
 
-        let hash1 = store.hash_password("password123").unwrap();
-        let hash2 = store.hash_password("password123").unwrap();
+        let hash1 = store.hash_password(&password).unwrap();
+        let hash2 = store.hash_password(&password).unwrap();
 
         // Same password should produce different hashes (due to random salt)
         assert_ne!(hash1, hash2);
 
         // Both hashes should verify correctly
-        assert!(store.verify_password("password123", &hash1).unwrap());
-        assert!(store.verify_password("password123", &hash2).unwrap());
+        assert!(store.verify_password(&password, &hash1).unwrap());
+        assert!(store.verify_password(&password, &hash2).unwrap());
     }
 
     #[test]
     fn test_user_deactivation() {
         let store = UserStore::new();
+        let password = random_password();
 
         let user = store
-            .create_user("testuser", "password123", vec!["user".into()])
+            .create_user("testuser", &password, vec!["user".into()])
             .unwrap();
 
-        assert!(store
-            .validate_credentials("testuser", "password123")
-            .is_ok());
+        assert!(store.validate_credentials("testuser", &password).is_ok());
 
         store.deactivate_user(&user.id).unwrap();
 
-        let result = store.validate_credentials("testuser", "password123");
-        assert!(result.is_err());
+        let result = store.validate_credentials("testuser", &password);
+        assert_eq!(result.unwrap_err(), "Invalid credentials");
     }
 
     #[test]
@@ -222,7 +225,7 @@ mod tests {
         let store = UserStore::new();
 
         let user = store
-            .create_user("testuser", "password123", vec!["user".into()])
+            .create_user("testuser", &random_password(), vec!["user".into()])
             .unwrap();
 
         let found = store.get_user_by_username("testuser");

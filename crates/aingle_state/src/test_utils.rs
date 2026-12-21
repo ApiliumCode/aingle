@@ -14,7 +14,7 @@ use shrinkwraprs::Shrinkwrap;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use tempdir::TempDir;
+use tempfile::TempDir;
 
 use crate::prelude::Store;
 use crate::prelude::Txn;
@@ -54,7 +54,7 @@ pub fn test_p2p_metrics_env() -> TestEnv {
 }
 
 fn test_env(kind: DbKind) -> TestEnv {
-    let tmpdir = Arc::new(TempDir::new("aingle-test-environments").unwrap());
+    let tmpdir = Arc::new(TempDir::with_prefix("aingle-test-environments").unwrap());
     TestEnv {
         env: EnvWrite::test(&tmpdir, kind, test_keystore()).expect("Couldn't create test database"),
         tmpdir,
@@ -63,13 +63,13 @@ fn test_env(kind: DbKind) -> TestEnv {
 
 /// Create a fresh set of test environments with a new TempDir and custom KeystoreSender
 pub fn test_envs_with_keystore(keystore: KeystoreSender) -> TestEnvs {
-    let tempdir = TempDir::new("aingle-test-environments").unwrap();
+    let tempdir = TempDir::with_prefix("aingle-test-environments").unwrap();
     TestEnvs::with_keystore(tempdir, keystore)
 }
 
 /// Create a fresh set of test environments with a new TempDir
 pub fn test_environments() -> TestEnvs {
-    let tempdir = TempDir::new("aingle-test-environments").unwrap();
+    let tempdir = TempDir::with_prefix("aingle-test-environments").unwrap();
     TestEnvs::new(tempdir)
 }
 

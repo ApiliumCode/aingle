@@ -233,14 +233,14 @@ mod tests {
     use super::*;
     use crate::dag::TripleInsertPayload;
     use crate::NodeId;
-    use chrono::Utc;
+    use aingle_time::Timestamp;
 
     fn make_action(seq: u64, parents: Vec<DagActionHash>) -> DagAction {
         DagAction {
             parents,
             author: NodeId::named("node:1"),
             seq,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             payload: DagPayload::TripleInsert {
                 triples: vec![TripleInsertPayload {
                     subject: format!("s{}", seq),
@@ -323,7 +323,7 @@ mod tests {
             parents: vec![h1, h2],
             author: NodeId::named("node:1"),
             seq: 3,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             payload: DagPayload::Noop,
             signature: None,
         };
@@ -366,7 +366,7 @@ mod tests {
             parents: vec![],
             author: NodeId::named("aingle:system"),
             seq: 0,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             payload: DagPayload::Genesis {
                 triple_count: 10,
                 description: "test".into(),

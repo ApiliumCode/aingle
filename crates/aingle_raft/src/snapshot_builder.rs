@@ -28,7 +28,9 @@ pub struct CortexSnapshotBuilder {
 }
 
 impl RaftSnapshotBuilder<C> for CortexSnapshotBuilder {
-    async fn build_snapshot(&mut self) -> Result<SnapshotOf<C>, io::Error> {
+    type SnapshotData = Cursor<Vec<u8>>;
+
+    async fn build_snapshot(&mut self) -> Result<SnapshotOf<C, Self::SnapshotData>, io::Error> {
         // Acquire both locks simultaneously for an atomic snapshot
         let graph = self.graph.read().await;
         let memory = self.memory.read().await;
@@ -95,12 +97,9 @@ impl RaftSnapshotBuilder<C> for CortexSnapshotBuilder {
 
         let data = snapshot.to_bytes().map_err(io::Error::other)?;
 
-        let snapshot_id = format!("snap-{}-{}", last_applied_term, last_applied_index);
-
         let meta = SnapshotMeta {
             last_log_id: self.last_applied,
             last_membership: self.last_membership.clone(),
-            snapshot_id,
         };
 
         Ok(Snapshot {

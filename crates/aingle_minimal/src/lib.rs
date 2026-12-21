@@ -141,7 +141,7 @@
 //! | `rocksdb` | RocksDB storage backend (faster) | rocksdb |
 //! | `webrtc` | WebRTC transport for browsers | webrtc, bytes |
 //! | `ble` | Bluetooth LE for Desktop (macOS/Linux/Windows) | btleplug, uuid |
-//! | `ble-esp32` | Bluetooth LE for ESP32 devices | esp32-nimble |
+//! | `ble-esp32` | BLE driver interface for ESP32 firmware | Driver supplied by the application |
 //! | `hw_wallet` | Hardware wallet support (Ledger/Trezor) | ledger-transport-hid |
 //! | `ai_memory` | Ineru memory system for agents | ineru |
 //! | `smart_agents` | Kaneru agents integration | kaneru |
@@ -161,12 +161,14 @@
 //!
 //! ## ESP32 Setup (ble-esp32 feature)
 //!
-//! To compile for ESP32 with Bluetooth LE support:
+//! Enable `ble-esp32` and pass a hardware driver to `BleManager::with_driver`.
+//! The firmware example includes a NimBLE driver in `examples/esp32_ble_node/src/nimble.rs`.
+//! Its Cargo manifest and lockfile pin the ESP-IDF dependencies independently.
 //!
 //! ### 1. Install ESP-IDF Toolchain
 //! ```bash
 //! # Install espup (ESP Rust toolchain installer)
-//! cargo install espup
+//! cargo install espup ldproxy espflash
 //! espup install
 //!
 //! # Source the environment
@@ -184,7 +186,8 @@
 //!
 //! ### 3. Build for ESP32
 //! ```bash
-//! cargo build --target xtensa-esp32-espidf --features ble-esp32
+//! cd examples/esp32_ble_node
+//! cargo +esp build --locked --release --target xtensa-esp32-espidf
 //! ```
 
 #![cfg_attr(feature = "no_std", no_std)]
@@ -192,7 +195,7 @@
 #[cfg(feature = "no_std")]
 extern crate alloc;
 
-#[cfg(feature = "ble")]
+#[cfg(any(feature = "ble", feature = "ble-esp32"))]
 pub mod bluetooth;
 #[cfg(feature = "coap")]
 pub mod coap;
@@ -246,8 +249,10 @@ pub use storage_factory::DynamicStorage;
 pub use storage_trait::{StorageBackend, StorageStats};
 
 // Re-exports
-#[cfg(feature = "ble")]
+#[cfg(any(feature = "ble", feature = "ble-esp32"))]
 pub use bluetooth::{BleConfig, BleManager, BlePeer, BleState, BleStats};
+#[cfg(feature = "ble-esp32")]
+pub use bluetooth::{BleDriver, BleFuture, BleNotifications};
 #[cfg(feature = "coap")]
 pub use coap::{CoapConfig, CoapServer};
 pub use config::{Config, GossipConfig, MeshMode, PowerMode, StorageConfig, TransportConfig};

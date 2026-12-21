@@ -651,7 +651,7 @@ pub async fn post_create_dag_action(
         .tips()
         .map_err(|e| Error::Internal(e.to_string()))?;
 
-    let timestamp = chrono::Utc::now();
+    let timestamp = aingle_time::Timestamp::now();
     let mut action = aingle_graph::dag::DagAction {
         parents,
         author: dag_author,
@@ -980,14 +980,14 @@ mod tests {
     use super::*;
     use aingle_graph::dag::{DagAction, DagPayload, Provenance, TripleInsertPayload};
     use aingle_graph::NodeId;
-    use chrono::Utc;
+    use aingle_time::Timestamp;
 
     fn test_action(payload: DagPayload) -> DagAction {
         DagAction {
             parents: vec![],
             author: NodeId::named("node:test"),
             seq: 0,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             payload,
             signature: None,
         }

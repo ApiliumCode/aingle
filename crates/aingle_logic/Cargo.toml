@@ -1,6 +1,6 @@
 [package]
 name = "aingle_logic"
-version = "0.10.0"
+version = "0.11.0"
 description = "Proof-of-Logic validation engine for AIngle semantic graphs"
 license = "Apache-2.0 OR LicenseRef-Commercial"
 repository = "https://github.com/ApiliumCode/aingle"
@@ -20,7 +20,7 @@ owl = []
 
 [dependencies]
 # Graph database
-aingle_graph = { version = "0.10", path = "../aingle_graph" }
+aingle_graph = { version = "0.11.0", path = "../aingle_graph" }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
@@ -33,7 +33,7 @@ thiserror = "2.0"
 log = "0.4"
 
 # Time for temporal rules
-chrono = { version = "0.4", features = ["serde"] }
+aingle_time = { version = "0.11.0", path = "../aingle_time" }
 
 # Collections
 indexmap = { version = "2.13", features = ["serde"] }

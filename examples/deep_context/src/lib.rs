@@ -217,7 +217,7 @@ output_dir = "docs/decisions"
 
         md.push_str(&format!("# {}: {}\n\n", decision.id, decision.title));
         md.push_str(&format!("- **Status:** {}\n", decision.status.as_str()));
-        md.push_str(&format!("- **Date:** {}\n", decision.timestamp.format("%Y-%m-%d")));
+        md.push_str(&format!("- **Date:** {}\n", decision.timestamp.date()));
         md.push_str(&format!("- **Author:** {}\n", decision.author));
 
         if !decision.tags.is_empty() {
@@ -321,7 +321,7 @@ output_dir = "docs/decisions"
                     decision.id,
                     decision.id,
                     decision.title,
-                    decision.timestamp.format("%Y-%m-%d")
+                    decision.timestamp.date()
                 ));
             }
             md.push_str("\n");
@@ -335,7 +335,7 @@ output_dir = "docs/decisions"
                     decision.id,
                     decision.id,
                     decision.title,
-                    decision.timestamp.format("%Y-%m-%d")
+                    decision.timestamp.date()
                 ));
             }
             md.push_str("\n");
@@ -349,7 +349,7 @@ output_dir = "docs/decisions"
                     decision.id,
                     decision.id,
                     decision.title,
-                    decision.timestamp.format("%Y-%m-%d")
+                    decision.timestamp.date()
                 ));
             }
             md.push_str("\n");
@@ -363,7 +363,7 @@ output_dir = "docs/decisions"
                     decision.id,
                     decision.id,
                     decision.title,
-                    decision.timestamp.format("%Y-%m-%d")
+                    decision.timestamp.date()
                 ));
             }
             md.push_str("\n");

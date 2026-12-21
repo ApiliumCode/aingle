@@ -47,9 +47,9 @@ pub fn fake_saf_zomes(uid: &str, zomes: Vec<(ZomeName, SafWasm)>) -> SafFile {
 }
 
 /// Save a Saf to a file and return the path and tempdir that contains it
-pub async fn write_fake_saf_file(saf: SafFile) -> anyhow::Result<(PathBuf, tempdir::TempDir)> {
+pub async fn write_fake_saf_file(saf: SafFile) -> anyhow::Result<(PathBuf, tempfile::TempDir)> {
     let bundle = SafBundle::from_saf_file(saf).await?;
-    let tmp_dir = tempdir::TempDir::new("fake_saf")?;
+    let tmp_dir = tempfile::TempDir::with_prefix("fake_saf")?;
     let mut path: PathBuf = tmp_dir.path().into();
     path.push("test-saf.saf");
     bundle.write_to_file(&path).await?;

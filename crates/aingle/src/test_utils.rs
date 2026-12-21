@@ -42,7 +42,7 @@ use kitsune_p2p::KitsuneP2pConfig;
 use rusqlite::named_params;
 use std::sync::Arc;
 use std::time::Duration;
-use tempdir::TempDir;
+use tempfile::TempDir;
 use tokio::sync::mpsc;
 
 pub use itertools;

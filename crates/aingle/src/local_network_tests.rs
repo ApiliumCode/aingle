@@ -27,7 +27,7 @@ use aingle_zome_types::ZomeCallResponse;
 use kitsune_p2p::KitsuneP2pConfig;
 use matches::assert_matches;
 use shrinkwraprs::Shrinkwrap;
-use tempdir::TempDir;
+use tempfile::TempDir;
 use test_case::test_case;
 use tokio_helper;
 use tracing::debug_span;

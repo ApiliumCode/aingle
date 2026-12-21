@@ -2950,7 +2950,7 @@ mod policy_enforcement_tests {
             parents,
             author: aingle_graph::NodeId::named("node:1"),
             seq: 1,
-            timestamp: chrono::Utc::now(),
+            timestamp: aingle_time::Timestamp::now(),
             payload,
             signature: None,
         };

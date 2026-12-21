@@ -6,7 +6,7 @@
 //! This module integrates with aingle_zk to verify different types of
 //! zero-knowledge proofs.
 
-use chrono::{DateTime, Utc};
+use aingle_time::Timestamp;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -52,7 +52,7 @@ pub struct VerificationResult {
     /// Type of proof verified
     pub proof_type: ProofType,
     /// Timestamp of verification
-    pub verified_at: DateTime<Utc>,
+    pub verified_at: Timestamp,
     /// Verification details/messages
     pub details: Vec<String>,
     /// Time taken to verify (microseconds)
@@ -65,7 +65,7 @@ impl VerificationResult {
         Self {
             valid: true,
             proof_type,
-            verified_at: Utc::now(),
+            verified_at: Timestamp::now(),
             details: vec!["Proof verification succeeded".to_string()],
             verification_time_us,
         }
@@ -76,7 +76,7 @@ impl VerificationResult {
         Self {
             valid: false,
             proof_type,
-            verified_at: Utc::now(),
+            verified_at: Timestamp::now(),
             details: vec![format!("Verification failed: {}", reason)],
             verification_time_us,
         }

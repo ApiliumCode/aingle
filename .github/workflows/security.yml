@@ -16,6 +16,9 @@ on:
       - '**/Cargo.lock'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   # Pinned on purpose: see the note in ci.yml.
   RUST_VERSION: "1.97.0"
@@ -38,7 +41,7 @@ jobs:
         run: cargo install cargo-audit --locked
 
       - name: Run cargo-audit
-        run: cargo audit --json > audit-report.json
+        run: cargo audit --deny warnings --json > audit-report.json
 
       - name: Upload audit report
         uses: actions/upload-artifact@v7

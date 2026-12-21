@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use aingle_time::Timestamp;
 use clap::{Parser, Subcommand};
 use colored::*;
 use deep_context::models::{Alternative, DecisionQuery};
@@ -436,13 +436,13 @@ fn cmd_query(
 
     // Parse dates
     let since_date = since
-        .map(|s| s.parse::<DateTime<Utc>>())
+        .map(|s| s.parse::<Timestamp>())
         .transpose()
         .ok()
         .flatten();
 
     let until_date = until
-        .map(|s| s.parse::<DateTime<Utc>>())
+        .map(|s| s.parse::<Timestamp>())
         .transpose()
         .ok()
         .flatten();
@@ -627,7 +627,7 @@ fn print_decision(decision: &deep_context::models::ArchitecturalDecision) {
         "│ {:<58} │",
         format!(
             "Date: {} | Author: {}",
-            decision.timestamp.format("%Y-%m-%d"),
+            decision.timestamp.date(),
             decision.author
         )
     );
@@ -661,7 +661,7 @@ fn print_decision_summary(decision: &deep_context::models::ArchitecturalDecision
         "│ {:<58} │",
         format!(
             "Date: {} | Author: {}",
-            decision.timestamp.format("%Y-%m-%d"),
+            decision.timestamp.date(),
             decision.author.split('@').next().unwrap_or(&decision.author)
         )
     );
@@ -694,7 +694,8 @@ fn print_decision_detailed(decision: &deep_context::models::ArchitecturalDecisio
     println!("{}", format!("# {}: {}", decision.id, decision.title).cyan().bold());
     println!();
     println!("Status:    {}", decision.status.as_str().green());
-    println!("Date:      {}", decision.timestamp.format("%Y-%m-%d %H:%M:%S"));
+    let (h, m, s) = decision.timestamp.as_hms();
+    println!("Date:      {} {h:02}:{m:02}:{s:02}", decision.timestamp.date());
     println!("Author:    {}", decision.author);
 
     if !decision.tags.is_empty() {
@@ -741,7 +742,7 @@ fn print_text_timeline(timeline: &[deep_context::git_integration::TimelineEvent]
     println!();
 
     for event in timeline {
-        let date = event.timestamp.format("%Y-%m-%d").to_string();
+        let date = event.timestamp.date().to_string();
         let event_type = match event.event_type {
             deep_context::git_integration::TimelineEventType::DecisionMade => "Decision Made".green(),
             deep_context::git_integration::TimelineEventType::DecisionImplemented => {
@@ -778,7 +779,8 @@ fn print_visual_timeline(timeline: &[deep_context::git_integration::TimelineEven
     let mut current_month: Option<String> = None;
 
     for event in timeline {
-        let month = event.timestamp.format("%Y-%m").to_string();
+        let date = event.timestamp.date();
+        let month = format!("{:04}-{:02}", date.year(), date.month() as u8);
 
         if current_month.as_ref() != Some(&month) {
             println!("{} │", month.cyan());

@@ -1,6 +1,6 @@
 [package]
 name = "aingle_minimal"
-version = "0.10.0"
+version = "0.11.0"
 description = "Ultra-light AIngle node for IoT devices (<1MB RAM)"
 license = "Apache-2.0 OR LicenseRef-Commercial"
 repository = "https://github.com/ApiliumCode/aingle"
@@ -22,8 +22,8 @@ coap = ["dep:coap-lite"]
 mesh = []
 # Enable Bluetooth LE transport (Desktop: btleplug)
 ble = ["dep:btleplug", "dep:uuid"]
-# Enable Bluetooth LE for ESP32 (embedded: esp32-nimble)
-ble-esp32 = ["dep:esp32-nimble"]
+# Enable the embedded BLE interface. Firmware selects the board driver.
+ble-esp32 = []
 # Enable LoRa transport
 lora = []
 # Enable hardware wallet support (Ledger)
@@ -86,7 +86,7 @@ if-addrs = { version = "0.13", optional = true }
 webrtc = { version = "0.21.4", default-features = false, features = ["runtime-smol", "crypto-ring"], optional = true }
 bytes = { version = "1.11", optional = true }
 # WebSocket signaling server for WebRTC
-async-tungstenite = { version = "0.27", features = ["async-std-runtime"], optional = true }
+async-tungstenite = { version = "0.35", features = ["smol-runtime"], optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["sink"], optional = true }
 
 # QUIC transport (reliable encrypted UDP)
@@ -96,9 +96,6 @@ quinn = { version = "0.11", default-features = false, features = ["runtime-smol"
 # Bluetooth LE for IoT mesh
 btleplug = { version = "0.11", optional = true }
 uuid = { version = "1.21", optional = true }
-
-# ESP32 NimBLE for embedded BLE (requires ESP-IDF)
-esp32-nimble = { version = "0.8", optional = true }
 
 # Hardware wallet support (Ledger)
 ledger-transport = { version = "0.11", optional = true }
@@ -112,7 +109,7 @@ log = "0.4"
 env_logger = "0.11"
 
 # Time
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+aingle_time = { version = "0.11.0", path = "../aingle_time" }
 
 # Semantic versioning for OTA
 semver = "1.0"
@@ -122,10 +119,10 @@ embedded-hal = { version = "1.0", optional = true }
 embedded-hal-async = { version = "1.0", optional = true }
 
 # AI Memory (Ineru)
-ineru = { version = "0.7.7", path = "../ineru", optional = true }
+ineru = { version = "0.7.8", path = "../ineru", optional = true }
 
 # Kaneru (AI Agent Framework)
-kaneru = { version = "0.7", path = "../kaneru", optional = true }
+kaneru = { version = "0.7.3", path = "../kaneru", optional = true }
 
 # REST API server (lightweight HTTP)
 tiny_http = { version = "0.12", optional = true }
