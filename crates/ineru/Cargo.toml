@@ -45,7 +45,7 @@ rusqlite = { version = "0.41", default-features = false, features = ["bundled", 
 # Optional: real neural embeddings (multilingual-e5-small via ONNX).
 # default-features off → no hf-hub network deps; ort-load-dynamic → onnxruntime
 # is loaded from a runtime path we ship, not downloaded/linked at build time.
-fastembed = { version = "5", default-features = false, features = ["ort-load-dynamic"], optional = true }
+fastembed = { version = "7", default-features = false, features = ["ort-load-dynamic"], optional = true }
 
 [dev-dependencies]
 criterion = "0.5"
