@@ -592,8 +592,7 @@ async fn cmd_audit(
     println!("├─ Average Response Time: {:.1} minutes", report.statistics.avg_response_time);
     println!("└─ Regulatory Actions:");
     println!("   ├─ SARs Filed: {}", report.statistics.regulatory_actions.sars_filed);
-    println!("   ├─ Accounts Frozen: {}", report.statistics.regulatory_actions.accounts_frozen);
-    println!("   ├─ Accounts Closed: {}", report.statistics.regulatory_actions.accounts_closed);
+    println!("   ├─ Account actions: see JSON report");
     println!("   └─ Enhanced Due Diligence: {}", report.statistics.regulatory_actions.edd_initiated);
     println!();
 
