@@ -250,11 +250,20 @@ jobs:
       - name: Test aingle_minimal with all transports
         run: cargo test --locked -p aingle_minimal --features "sqlite,coap,quic,webrtc,rest"
 
+      - name: Test the firmware BLE driver interface on the host
+        run: cargo test --locked -p aingle_minimal --features sqlite,ble-esp32 --lib bluetooth::tests
+
       - name: Test range proofs
         run: cargo test --locked -p aingle_zk --lib --features bulletproofs
 
       - name: Test the contract runtime
         run: cargo test --locked -p aingle_contracts --lib
+
+      - name: Test UTC wire compatibility and signed history
+        run: |
+          cargo test --locked -p aingle_time --features graphql
+          cargo test --locked -p aingle_graph --features dag-sign --lib dag::store
+          cargo test --locked -p aingle_graph -p aingle_wal --features aingle_graph/dag-sign --test timestamp_compat
 
       - name: Test authenticated Raft joins and replication
         run: |
@@ -285,7 +294,11 @@ jobs:
         run: cargo install cargo-audit --locked
 
       - name: Run security audit
-        run: cargo audit
+        run: |
+          cargo audit --deny warnings
+          for lock in crates/aingle_sqlite/Cargo.lock crates/test_utils/wasm/wasm_workspace/Cargo.lock examples/semantic_compliance/Cargo.lock examples/esp32_ble_node/Cargo.lock; do
+            cargo audit --deny warnings --no-fetch --file "$lock"
+          done
 
   # Code coverage (optional, doesn't block CI)
   coverage:
