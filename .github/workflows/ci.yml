@@ -251,7 +251,9 @@ jobs:
         run: cargo test --locked -p aingle_minimal --features "sqlite,coap,quic,webrtc,rest"
 
       - name: Test the firmware BLE driver interface on the host
-        run: cargo test --locked -p aingle_minimal --features sqlite,ble-esp32 --lib bluetooth::tests
+        run: |
+          cargo test --locked -p aingle_minimal --features sqlite,ble-esp32 --lib bluetooth::tests
+          cargo test --locked -p aingle_minimal --features sqlite,ble-esp32 --doc
 
       - name: Test range proofs
         run: cargo test --locked -p aingle_zk --lib --features bulletproofs

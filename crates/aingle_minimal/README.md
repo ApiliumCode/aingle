@@ -107,15 +107,17 @@ aingle-minimal run --rest-port 19080
 
 The `ble-esp32` feature exposes `BleDriver` and `BleManager::with_driver`.
 The [firmware example](https://github.com/ApiliumCode/aingle/tree/main/examples/esp32_ble_node)
-owns the NimBLE implementation, ESP-IDF configuration and lockfile. Its
-`src/nimble.rs` connects the hardware to the manager as follows.
+owns the NimBLE implementation, ESP-IDF configuration and lockfile. Pass
+`nimble::NimbleDriver::default()` from the firmware to the startup function.
 
 ```rust
-mod nimble;
-use aingle_minimal::{BleConfig, BleManager};
+# #[cfg(feature = "ble-esp32")]
+async fn start_ble(
+    driver: impl aingle_minimal::BleDriver + 'static,
+) -> aingle_minimal::Result<aingle_minimal::BleManager> {
+    use aingle_minimal::{BleConfig, BleManager};
 
-async fn start_ble() -> aingle_minimal::Result<BleManager> {
-    let mut ble = BleManager::with_driver(BleConfig::default(), nimble::NimbleDriver::default());
+    let mut ble = BleManager::with_driver(BleConfig::default(), driver);
     ble.init().await?;
     ble.start().await?;
     Ok(ble)
