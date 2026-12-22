@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.11.0] - Unreleased
 
 ### Breaking changes
+- The standalone legacy conductor now connects to Lair 0.9 over IPC.
+  [Migrate a Lair 0.0.11 store](tools/lair_migrate/README.md)
+  into a separate directory before starting the new service. Existing
+  signing, TLS and raw X25519 identities are preserved. This migration
+  does not apply to the graph storage used by the 13 release packages.
 - Replace `chrono::DateTime<Utc>` with `aingle_time::Timestamp` across the
   graph, WAL, proofs and Córtex. Use `Timestamp::now()`, parse RFC 3339 with
   `str::parse` and use `aingle_time::Duration` for arithmetic.
@@ -18,17 +23,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps the existing snapshot identifiers and append response format.
   A write with an uncertain outcome now returns HTTP 409. Verify the
   committed state before retrying.
-- The standalone Wasm fixtures and SQLite use the same MessagePack codec.
-  Update legacy hosts and guests together. The new reader accepts old unit
-  variants, but 0.14-only readers may reject new ones.
 
 ### Changed
+- Run the [standalone conductor](crates/aingle/vendor/README.md) with Wasmer
+  7.6 and Rust 1.99. The release workspace still supports Rust 1.91.
+  Windows uses V8. The native backend supports metering on Linux.
+- Require a fresh per-connection proof before registering a Kitsune Direct
+  control socket. Use `bind_control_handle()` on the running instance.
+- Build and verify ESP32, ESP32-C3 and ESP32-S3 application images against
+  the large single-app layout. On Xtensa, match bindgen to the GCC ABI.
+- Move the standalone conductor tools to Clap 4 and maintained YAML parsing.
+  Use `-H` or `--hash` with `register-saf`. The `-h` flag displays help.
 - Run WebRTC signaling on smol. ESP32 BLE uses esp32-nimble 0.13 and
-  heapless 0.9.4. The board driver lives in the firmware example.
+  heapless 0.9.4. The BLE firmware uses a volatile, bounded store without
+  SQLite and selects the large single-app layout on 4 MiB boards.
   Firmware workspaces need the temporary build-time patch
   shown in the ESP32 example until the upstream macro drops Chrono.
-- Check all five tracked lockfiles for new Cargo Audit warnings in CI
-  and before release. Remove the obsolete async-std exception.
+- Preserve existing graph records with grovedb-bincode and the pinned
+  hydra-sled fork. The public storage feature remains `sled-backend`.
+- Run local E5 embeddings directly with Morpheme and ONNX Runtime. Keep
+  the existing model layout, prefixes, batching and normalized mean pooling.
+  A failed ONNX Runtime load is reported once per process. Correct the
+  shared library path and restart before retrying.
+  The unused Candle feature names remain available for compatibility.
+- Standalone Wasm guests and SQLite write MessagePack unit variants in
+  the 0.14 map format and read both map and string representations.
+- Audit all tracked lockfiles in CI and before release without
+  advisory exceptions. Standalone QUIC and proxy manifests now select
+  the Rustls ring provider without inheriting a parent workspace. The
+  legacy proxy waits for peer verification before writing application data.
+- Upgrade Git bindings in the Deep Context example and include its
+  standalone lockfile in the dependency audit.
+- Keep the historical conductor, sandbox, state and Kitsune tools outside
+  the release. They need a compatible Wasmer host and a separate migration
+  of the legacy keystore before they can be deployed.
 
 ### Security
 - Córtex validates Raft votes, log continuity and snapshot metadata before

@@ -34,16 +34,16 @@ itertools = { version = "0.10" }
 lazy_static = "1.4.0"
 mockall = "0.11"
 mr_bundle = { path = "../mr_bundle", features = ["packing"], version = "0.0.1" }
-must_future = "0.1.1"
+must_future = { version = "0.1.2", path = "../aingle_keystore/vendor/must_future" }
 nanoid = "0.4"
-observability = { version = "0.1", package = "aingle-observability" }
+observability = { version = "0.1.0", package = "aingle-observability", path = "../aingle_keystore/vendor/aingle-observability" }
 rand = "0.9"
 regex = "1.12"
 rusqlite = { version = "0.41"}
 serde = { version = "1.0", features = [ "derive", "rc" ] }
 serde_bytes = "0.11"
 serde_derive = "1.0"
-serde_yml = "0.0.12"
+serde_yml = { package = "yaml_serde", version = "0.10" }
 shrinkwraprs = "0.3.0"
 strum = "0.26"
 strum_macros = "0.26"

@@ -102,11 +102,16 @@ pub struct SyncManager {
 impl SyncManager {
     /// Create a new sync manager
     pub fn new(sync_interval: Duration) -> Self {
+        Self::with_history_limit(sync_interval, 10_000)
+    }
+
+    pub(crate) fn with_history_limit(sync_interval: Duration, limit: usize) -> Self {
+        let max_local_hashes = limit.clamp(1, 10_000);
         Self {
             peer_states: HashMap::new(),
             sync_interval,
-            local_hashes: Vec::with_capacity(1000),
-            max_local_hashes: 10000,
+            local_hashes: Vec::with_capacity(max_local_hashes.min(1_000)),
+            max_local_hashes,
         }
     }
 
@@ -119,7 +124,8 @@ impl SyncManager {
     pub fn add_local_hash(&mut self, hash: Hash) {
         if self.local_hashes.len() >= self.max_local_hashes {
             // Remove oldest hashes (first half)
-            self.local_hashes.drain(..self.max_local_hashes / 2);
+            self.local_hashes
+                .drain(..(self.max_local_hashes / 2).max(1));
         }
         self.local_hashes.push(hash);
     }

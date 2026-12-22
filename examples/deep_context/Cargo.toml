@@ -18,13 +18,12 @@ path = "src/main.rs"
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-bincode = { version = "2.0", features = ["serde"] }
+bincode = { package = "grovedb-bincode", version = "2.1.0", default-features = false, features = ["std", "serde"] }
 
 # CLI
 clap = { version = "4.5", features = ["derive", "cargo"] }
 colored = "2.1"
 dialoguer = "0.11"
-indicatif = "0.17"
 
 # Time
 aingle_time = { version = "0.11.0", path = "../../crates/aingle_time" }
@@ -37,11 +36,11 @@ thiserror = "2.0"
 walkdir = "2.4"
 
 # Git integration
-git2 = "0.18"
+git2 = "0.22"
 regex = "1.10"
 
 # Storage
-sled = "0.34"
+sled = { package = "hydra-sled", version = "=0.34.7-hydra.1" }
 
 # UUID generation
 uuid = { version = "1.6", features = ["v4", "serde"] }
@@ -54,17 +53,14 @@ blake3 = "1.5"
 # For now, we'll use minimal implementations
 indexmap = { version = "2.0", features = ["serde"] }
 
-# AI/Semantic similarity (simplified for example)
-# In production, this would use aingle_ai for embeddings
-rust-bert = { version = "0.21", optional = true }
-
 # Logging
 env_logger = "0.11"
 log = "0.4"
 
 [features]
 default = []
-ai = ["rust-bert"]  # Enable AI-powered semantic search
+# Retained for callers. Search uses the local implementation.
+ai = []
 
 [dev-dependencies]
 tempfile = "3.10"

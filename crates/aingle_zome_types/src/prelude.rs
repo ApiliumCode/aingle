@@ -48,7 +48,7 @@ pub use x_salsa20_poly1305::*;
 #[cfg(feature = "full-saf-def")]
 pub use crate::zome::inline_zome::error::*;
 #[cfg(feature = "full-saf-def")]
-pub use crate::zome::inline_zome::*;
+pub use crate::zome::inline_zome::{InlineZome, InlineZomeFn};
 
 #[cfg(feature = "fixturators")]
 pub use crate::fixt::*;

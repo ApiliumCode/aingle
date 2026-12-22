@@ -45,8 +45,10 @@ pub struct ConductorConfig {
     /// keys for new instances
     pub dpki: Option<DpkiConfig>,
 
-    /// Optional path for keystore directory.  If not specified will use the default provided
-    /// by the [ConfigBuilder]()https://docs.rs/lair_keystore_api/0.0.1-alpha.4/lair_keystore_api/struct.ConfigBuilder.html)
+    /// Lair 0.9 configuration file or the directory containing
+    /// `lair-keystore-config.yaml`. Start the matching server first.
+    /// Required unless a client is injected or a test keystore is used.
+    /// A legacy store must be migrated offline into a new directory.
     pub keystore_path: Option<PathBuf>,
 
     /// Configure how the conductor should prompt the user for the passphrase to lock/unlock keystores.

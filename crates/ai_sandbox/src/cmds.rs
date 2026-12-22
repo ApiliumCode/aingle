@@ -5,10 +5,14 @@ use std::path::PathBuf;
 
 use aingle_p2p::kitsune_p2p::KitsuneP2pConfig;
 use aingle_p2p::kitsune_p2p::TransportConfig;
-use structopt::StructOpt;
+use clap::Parser;
 use url2::Url2;
 
-#[derive(Debug, StructOpt, Clone)]
+fn parse_url(input: &str) -> Result<Url2, String> {
+    Url2::try_parse(input).map_err(|error| error.to_string())
+}
+
+#[derive(Debug, Parser, Clone)]
 // This creates a new aingle sandbox
 // which is a
 // - conductor config
@@ -16,18 +20,18 @@ use url2::Url2;
 // - keystore
 pub struct Create {
     /// Number of conductor sandboxes to create.
-    #[structopt(short, long, default_value = "1")]
+    #[clap(short, long, default_value = "1")]
     pub num_sandboxes: usize,
 
-    #[structopt(subcommand)]
+    #[clap(subcommand)]
     /// Add an optional network config
     pub network: Option<NetworkCmd>,
     /// Set a root directory for conductor sandboxes to be placed into.
     /// Defaults to the system's temp directory.
     /// This directory must already exist.
-    #[structopt(long)]
+    #[clap(long)]
     pub root: Option<PathBuf>,
-    #[structopt(short, long)]
+    #[clap(short, long)]
     /// Specify the directory name for each sandbox that is created.
     /// By default, new sandbox directories get a random name
     /// like "kAOXQlilEtJKlTM_W403b".
@@ -38,7 +42,7 @@ pub struct Create {
     pub directories: Vec<PathBuf>,
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 pub enum NetworkCmd {
     Network(Network),
 }
@@ -51,19 +55,19 @@ impl NetworkCmd {
     }
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 pub struct Network {
-    #[structopt(subcommand)]
+    #[clap(subcommand)]
     /// Set the type of network.
     pub transport: NetworkType,
-    #[structopt(short, long, parse(from_str = Url2::parse))]
+    #[clap(short, long, value_parser = parse_url)]
     /// Optionally set a bootstrap service URL.
     /// A bootstrap service can used for peers to discover each other without
     /// prior knowledge of each other.
     pub bootstrap: Option<Url2>,
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 pub enum NetworkType {
     /// A transport that uses the local memory transport protocol.
     Mem,
@@ -73,45 +77,45 @@ pub enum NetworkType {
     Mdns,
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 pub struct Quic {
-    #[structopt(short, long, parse(from_str = Url2::parse))]
+    #[clap(short, long, value_parser = parse_url)]
     /// To which network interface / port should we bind?
     /// Default: "kitsune-quic://0.0.0.0:0".
     pub bind_to: Option<Url2>,
-    #[structopt(short, long)]
+    #[clap(short, long)]
     /// If you have port-forwarding set up,
     /// or wish to apply a vanity domain name,
     /// you may need to override the local NIC ip.
     /// Default: None = use NIC ip.
     pub override_host: Option<String>,
-    #[structopt(short, long)]
+    #[clap(short = 'O', long)]
     /// If you have port-forwarding set up,
     /// you may need to override the local NIC port.
     /// Default: None = use NIC port.
     pub override_port: Option<u16>,
-    #[structopt(short, parse(from_str = Url2::parse))]
+    #[clap(short, value_parser = parse_url)]
     /// Run through an external proxy at this url.
     pub proxy: Option<Url2>,
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 pub struct Existing {
-    #[structopt(short, long, value_delimiter = ",")]
+    #[clap(short, long, value_delimiter = ',')]
     /// Paths to existing sandbox directories.
     /// For example `ai run -e=/tmp/kAOXQlilEtJKlTM_W403b,/tmp/kddsajkaasiIII_sJ`.
     pub existing_paths: Vec<PathBuf>,
-    #[structopt(short, long, conflicts_with_all = &["last", "indices"])]
+    #[clap(short, long, conflicts_with_all = &["last", "indices"])]
     /// Run all the existing conductor sandboxes.
     pub all: bool,
-    #[structopt(short, long, conflicts_with_all = &["all", "indices"])]
+    #[clap(short, long, conflicts_with_all = &["all", "indices"])]
     /// Run the last created conductor sandbox.
     pub last: bool,
     /// Run a selection of existing conductor sandboxes.
     /// Existing sandboxes are visible via `ai list`.
     /// Use the index to choose which sandboxes to use.
     /// For example `ai run 1 3 5` or `ai run 1`
-    #[structopt(conflicts_with_all = &["all", "last"])]
+    #[clap(conflicts_with_all = &["all", "last"])]
     pub indices: Vec<usize>,
 }
 

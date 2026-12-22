@@ -159,9 +159,7 @@ mod tests {
 
         let (harness, _evt) = spawn_test_harness_quic().await?;
 
-        // Create a p2p config with a local proxy that rejects proxying anyone else
-        // and binds to `kitsune-quic://0.0.0.0:0`.
-        // This allows the OS to assign an interface / port.
+        // Let the OS choose an available port on loopback for the test proxy.
         harness.add_space().await?;
         let (_, p2p) = harness.add_direct_agent("DIRECT".into()).await?;
 

@@ -39,10 +39,10 @@ pub mod wasm_test {
         let test_cache = aingle_state::test_utils::test_cache_env();
         let env = test_env.env();
         let author = fake_agent_pubkey_1();
-        crate::test_utils::fake_genesis(env.clone())
+        crate::test_utils::fake_genesis(env.clone()).await.unwrap();
+        let workspace = HostFnWorkspace::new(env.clone(), test_cache.env(), author)
             .await
             .unwrap();
-        let workspace = HostFnWorkspace::new(env.clone(), test_cache.env(), author).await.unwrap();
 
         let mut host_access = fixt!(ZomeCallHostAccess);
         host_access.workspace = workspace;
@@ -55,8 +55,8 @@ pub mod wasm_test {
         assert_eq!(
             &alice.as_ref(),
             &[
-                65, 17, 71, 31, 48, 10, 48, 208, 3, 220, 71, 246, 83, 246, 74, 221, 3, 123, 54, 48,
-                160, 192, 179, 207, 115, 6, 19, 53, 233, 231, 167, 75,
+                165, 160, 24, 200, 199, 45, 169, 0, 86, 203, 8, 4, 229, 94, 79, 33, 118, 92, 45,
+                227, 59, 12, 41, 225, 12, 162, 80, 138, 239, 144, 99, 16
             ]
         );
         let bob: X25519PubKey = crate::call_test_ribosome!(
@@ -68,8 +68,8 @@ pub mod wasm_test {
         assert_eq!(
             &bob.as_ref(),
             &[
-                139, 250, 5, 51, 172, 9, 244, 251, 44, 226, 178, 145, 1, 252, 128, 237, 27, 225,
-                11, 171, 153, 205, 115, 228, 72, 211, 110, 41, 115, 48, 251, 98
+                39, 98, 158, 1, 108, 121, 94, 19, 46, 94, 140, 137, 36, 49, 25, 57, 45, 185, 72,
+                115, 137, 101, 203, 192, 56, 91, 253, 47, 127, 249, 114, 31
             ],
         );
         let carol: X25519PubKey = crate::call_test_ribosome!(
@@ -81,8 +81,8 @@ pub mod wasm_test {
         assert_eq!(
             &carol.as_ref(),
             &[
-                211, 158, 23, 148, 162, 67, 112, 72, 185, 58, 136, 103, 76, 164, 39, 200, 83, 124,
-                57, 64, 234, 36, 102, 209, 80, 32, 77, 68, 108, 242, 71, 41
+                170, 124, 184, 175, 199, 205, 218, 142, 149, 104, 195, 107, 103, 153, 77, 191, 219,
+                85, 192, 56, 174, 244, 61, 67, 123, 94, 201, 149, 45, 100, 175, 88
             ],
         );
 

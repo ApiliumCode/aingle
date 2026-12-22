@@ -2,28 +2,32 @@
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
 /// Option Parsing
-#[derive(structopt::StructOpt, Debug)]
-#[structopt(name = "kitsune-p2p-proxy")]
+#[derive(clap::Parser, Debug)]
+#[command(name = "kitsune-p2p-proxy", disable_help_flag = true)]
 pub struct Opt {
+    /// Print help.
+    #[arg(long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+
     /// Generate a new self-signed certificate file/priv key and exit.
     /// Danger - this cert is written unencrypted to disk.
-    #[structopt(long)]
+    #[arg(long)]
     pub danger_gen_unenc_cert: Option<std::path::PathBuf>,
 
     /// Use a dangerous unencryted tls cert/priv key for this proxy.
-    #[structopt(long)]
+    #[arg(long)]
     pub danger_use_unenc_cert: Option<std::path::PathBuf>,
 
     /// To which network interface / port should we bind?
     /// Default: "kitsune-quic://0.0.0.0:0".
-    #[structopt(short = "b", long)]
+    #[arg(short = 'b', long)]
     pub bind_to: Option<String>,
 
     /// If you have port-forwarding set up,
     /// or wish to apply a vanity domain name,
     /// you may need to override the local NIC ip.
     /// Default: None = use NIC ip.
-    #[structopt(short = "h", long)]
+    #[arg(short = 'h', long)]
     pub override_host: Option<String>,
 }
 

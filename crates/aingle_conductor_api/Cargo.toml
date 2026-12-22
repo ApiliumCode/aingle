@@ -21,12 +21,14 @@ aingle_types = { version = "0.0.1", path = "../aingle_types" }
 aingle_zome_types = { version = ">=0.0.1", path = "../aingle_zome_types" }
 serde = { version = "1.0", features = [ "derive" ] }
 serde_derive = "1.0"
-serde_yml = "0.0.12"
-structopt = "0.3"
+serde_yml = { package = "yaml_serde", version = "0.10" }
 tracing = "0.1"
 thiserror = "2.0"
 url2 = "0.0.6"
 
 [dev-dependencies]
 matches = {version = "0.1.8"}
-observability = { version = "0.1", package = "aingle-observability" }
+observability = { version = "0.1.0", package = "aingle-observability", path = "../aingle_keystore/vendor/aingle-observability" }
+
+[patch.crates-io]
+aingle_middleware_bytes = { path = "../aingle_sqlite/vendor/aingle_middleware_bytes" }

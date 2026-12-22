@@ -7,10 +7,19 @@ mod tests {
     use futures::stream::StreamExt;
     use kitsune_p2p_types::transport::*;
 
+    fn loopback_config() -> ConfigListenerQuic {
+        ConfigListenerQuic::default().set_bind_to(Some(url2!("kitsune-quic://127.0.0.1:0")))
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn test_message() {
+        let tls = kitsune_p2p_types::tls::TlsConfig::new_ephemeral()
+            .await
+            .unwrap();
         let (listener1, _events1) = spawn_transport_listener_quic(
-            ConfigListenerQuic::default().set_override_host(Some("127.0.0.1")),
+            loopback_config()
+                .set_override_host(Some("127.0.0.1"))
+                .set_tls(Some((tls.cert, tls.cert_priv_key))),
         )
         .await
         .unwrap();
@@ -19,7 +28,7 @@ mod tests {
         assert_eq!("127.0.0.1", bound1.host_str().unwrap());
         println!("listener1 bound to: {}", bound1);
 
-        let (listener2, mut events2) = spawn_transport_listener_quic(ConfigListenerQuic::default())
+        let (listener2, mut events2) = spawn_transport_listener_quic(loopback_config())
             .await
             .unwrap();
 
@@ -50,17 +59,16 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_large_message() {
-        let (listener1, _events1) = spawn_transport_listener_quic(
-            ConfigListenerQuic::default().set_override_host(Some("127.0.0.1")),
-        )
-        .await
-        .unwrap();
+        let (listener1, _events1) =
+            spawn_transport_listener_quic(loopback_config().set_override_host(Some("127.0.0.1")))
+                .await
+                .unwrap();
 
         let bound1 = listener1.bound_url().await.unwrap();
         assert_eq!("127.0.0.1", bound1.host_str().unwrap());
         println!("listener1 bound to: {}", bound1);
 
-        let (listener2, mut events2) = spawn_transport_listener_quic(ConfigListenerQuic::default())
+        let (listener2, mut events2) = spawn_transport_listener_quic(loopback_config())
             .await
             .unwrap();
 

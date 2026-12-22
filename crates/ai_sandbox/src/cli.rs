@@ -1,17 +1,17 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
-//! Definitions of StructOpt options for use in the CLI
+//! Definitions of Parser options for use in the CLI
 
 use crate::cmds::*;
 use aingle_types::prelude::InstalledAppId;
+use clap::Parser;
 use std::path::Path;
 use std::path::PathBuf;
-use structopt::StructOpt;
 
 const DEFAULT_APP_ID: &str = "test-app";
 
-#[derive(Debug, StructOpt)]
+#[derive(Debug, Parser)]
 /// Helper for generating, running, and interacting with AIngle Conductor "sandboxes".
 ///
 /// A sandbox is a directory containing a conductor config, databases, and keystore,
@@ -19,34 +19,34 @@ const DEFAULT_APP_ID: &str = "test-app";
 /// Everything you need to quickly run your app in aingle,
 /// or create complex multi-conductor sandboxes for testing.
 pub struct AinSandbox {
-    #[structopt(subcommand)]
+    #[clap(subcommand)]
     command: AinSandboxSubcommand,
     /// Force the admin port that ai uses to talk to aingle to a specific value.
     /// For example `ai -f=9000,9001 run`
     /// This must be set on each run or the port will change if it's in use.
-    #[structopt(short, long, value_delimiter = ",")]
+    #[clap(short, long, value_delimiter = ',')]
     force_admin_ports: Vec<u16>,
     /// Set the path to the aingle binary.
-    #[structopt(short, long, env = "AI_AINGLE_PATH", default_value = "aingle")]
+    #[clap(short, long, env = "AI_AINGLE_PATH", default_value = "aingle")]
     aingle_path: PathBuf,
 }
 
 /// The list of subcommands for `ai sandbox`
-#[derive(Debug, StructOpt)]
-#[structopt(setting = structopt::clap::AppSettings::InferSubcommands)]
+#[derive(Debug, Parser)]
+#[clap(infer_subcommands = true)]
 pub enum AinSandboxSubcommand {
     /// Generate one or more new AIngle Conductor sandbox(es) for later use.
     ///
     /// A single app will be installed as part of this sandbox.
     /// See the help for the `<safs>` argument below to learn how to define the app to be installed.
     Generate {
-        #[structopt(short, long, default_value = DEFAULT_APP_ID)]
+        #[clap(short, long, default_value = DEFAULT_APP_ID)]
         /// ID for the installed app.
         /// This is just a String to identify the app by.
         app_id: InstalledAppId,
 
         /// (flattened)
-        #[structopt(flatten)]
+        #[clap(flatten)]
         create: Create,
 
         /// Automatically run the sandbox(es) that were created.
@@ -59,7 +59,7 @@ pub enum AinSandboxSubcommand {
         /// Or, use `ai generate -r` to run without attaching any app interfaces.
         ///
         /// This follows the same structure as `ai run --ports`
-        #[structopt(short, long, value_delimiter = ",")]
+        #[clap(short, long, value_delimiter = ',')]
         run: Option<Vec<u16>>,
 
         /// A hApp bundle to install.
@@ -74,8 +74,8 @@ pub enum AinSandboxSubcommand {
     /// List sandboxes found in `$(pwd)/.ai`.
     List {
         /// Show more verbose information.
-        #[structopt(short, long, parse(from_occurrences))]
-        verbose: usize,
+        #[clap(short, long, action = clap::ArgAction::Count)]
+        verbose: u8,
     },
 
     /// Clean (completely remove) sandboxes that are listed in the `$(pwd)/.ai` file.
@@ -86,18 +86,18 @@ pub enum AinSandboxSubcommand {
 }
 
 /// Options for running a sandbox
-#[derive(Debug, StructOpt)]
+#[derive(Debug, Parser)]
 pub struct Run {
     /// Optionally specifies app interface ports to bind when running.
     /// This allows your UI to talk to the conductor.
     /// For example, `ai -p=0,9000,0` will create three app interfaces.
     /// Important: Interfaces are persistent. If you add an interface
     /// it will be there next time you run the conductor.
-    #[structopt(short, long, value_delimiter = ",")]
+    #[clap(short, long, value_delimiter = ',')]
     ports: Vec<u16>,
 
     /// (flattened)
-    #[structopt(flatten)]
+    #[clap(flatten)]
     existing: Existing,
 }
 
@@ -150,7 +150,7 @@ impl AinSandbox {
             AinSandboxSubcommand::Call(call) => crate::calls::call(&self.aingle_path, call).await?,
             // AinSandboxSubcommand::Task => todo!("Running custom tasks is coming soon"),
             AinSandboxSubcommand::List { verbose } => {
-                crate::save::list(std::env::current_dir()?, verbose)?
+                crate::save::list(std::env::current_dir()?, verbose.into())?
             }
             AinSandboxSubcommand::Clean => {
                 crate::save::clean(std::env::current_dir()?, Vec::new())?

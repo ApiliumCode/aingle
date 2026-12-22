@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
 use aingle_cli_bundle::AinSafBundle;
-use structopt::StructOpt;
+use clap::Parser;
 
 /// Main `ai-saf` executable entrypoint.
 #[tokio::main]
 pub async fn main() -> anyhow::Result<()> {
-    AinSafBundle::from_args().run().await
+    AinSafBundle::parse().run().await
 }

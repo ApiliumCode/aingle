@@ -6,6 +6,18 @@ use super::RibosomeT;
 use aingle_types::prelude::*;
 use std::sync::Arc;
 
+// Cortex and the ADK own independent Rust types for the same MessagePack ABI.
+// Keep the zome-facing trait independent of the product workspace.
+fn cortex_abi<T, U>(value: &T) -> Result<U, aingle_wasmer_host::WasmError>
+where
+    T: serde::Serialize + std::fmt::Debug,
+    U: serde::de::DeserializeOwned + std::fmt::Debug,
+{
+    Ok(aingle_middleware_bytes::decode(
+        &aingle_middleware_bytes::encode(value)?,
+    )?)
+}
+
 pub struct HostFnApi<Ribosome: RibosomeT> {
     ribosome: Arc<Ribosome>,
     call_context: Arc<CallContext>,
@@ -183,4 +195,46 @@ host_fn_api_impls! {
     fn memory_recall (zt::graph::MemoryRecallInput) -> zt::graph::MemoryRecallOutput;
     fn memory_remember (zt::graph::MemoryRememberInput) -> zt::graph::MemoryRememberOutput;
 
+}
+
+#[cfg(test)]
+mod cortex_tests {
+    use super::cortex_abi;
+    use aingle_cortex::wasm_types as cortex;
+    use aingle_zome_types::graph as guest;
+
+    #[test]
+    fn cortex_abi_preserves_graph_filters_and_memory_results() {
+        let query = guest::GraphQueryInput {
+            pattern: Some(guest::TriplePattern {
+                object: Some(guest::ObjectValue::Number(12.5)),
+                ..Default::default()
+            }),
+            subject: Some("subject".into()),
+            predicate: None,
+            limit: Some(10),
+        };
+        let request: cortex::GraphQueryInput = cortex_abi(&query).unwrap();
+        assert_eq!(request.subject, query.subject);
+        assert_eq!(request.limit, query.limit);
+        assert_eq!(
+            request.pattern.unwrap().object,
+            Some(cortex::ObjectValue::Number(12.5))
+        );
+
+        let response = cortex::MemoryRecallOutput {
+            results: vec![cortex::MemoryResult {
+                id: "one".into(),
+                data: "example".into(),
+                entry_type: "fact".into(),
+                tags: vec!["tag".into()],
+                importance: 0.75,
+                created_at: "2026-01-01T00:00:00Z".into(),
+            }],
+        };
+        let result: guest::MemoryRecallOutput = cortex_abi(&response).unwrap();
+        assert_eq!(result.results.len(), 1);
+        assert_eq!(result.results[0].tags, response.results[0].tags);
+        assert_eq!(result.results[0].importance, response.results[0].importance);
+    }
 }

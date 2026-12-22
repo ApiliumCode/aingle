@@ -15,9 +15,7 @@ either = "1.5"
 fallible-iterator = "0.3"
 ai_fixt = { version = "^0.0.1", path = "../ai_fixt" }
 futures = "0.3"
-ghost_actor = "0.3.0-alpha.1"
-adk = { version = "^0.0.1", path = "../adk" }
-adk_derive = { version = "^0.0.1", path = "../adk_derive" }
+ghost_actor = { version = "0.3.0-alpha.6", path = "../aingle_keystore/vendor/ghost_actor" }
 ai_hash = { version = ">=0.0.1", path = "../ai_hash", features = ["full"] }
 aingle_sqlite = { version = "0.0.1", path = "../aingle_sqlite" }
 aingle_p2p = { version = "0.0.1", path = "../aingle_p2p" }
@@ -25,7 +23,7 @@ aingle_middleware_bytes = "=0.0.3"
 aingle_state = { version = "0.0.1", path = "../aingle_state" }
 aingle_types = { version = "0.0.1", path = "../aingle_types" }
 aingle_zome_types = { version = ">=0.0.1", path = "../aingle_zome_types" }
-observability = { version = "0.1", package = "aingle-observability" }
+observability = { version = "0.1.0", package = "aingle-observability", path = "../aingle_keystore/vendor/aingle-observability" }
 kitsune_p2p = { version = "0.0.1", path = "../kitsune_p2p/kitsune_p2p" }
 serde = { version = "1.0", features = [ "derive" ] }
 serde_derive = "1.0"

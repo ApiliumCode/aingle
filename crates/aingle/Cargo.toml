@@ -8,6 +8,15 @@ repository = "https://github.com/ApiliumCode/aingle"
 documentation = "https://docs.rs/aingle"
 authors = ["Apilium Technologies <hello@apilium.com>"]
 edition = "2018"
+rust-version = "1.99"
+
+# The legacy conductor has a newer runtime toolchain than the product workspace.
+[workspace]
+members = ["vendor/aingle_wasmer_host", "vendor/shared-buffer", "vendor/wasmer-derive"]
+resolver = "2"
+
+[workspace.dependencies]
+wasmer = { version = "=7.6.0", default-features = false, features = ["wat", "demangle"] }
 
 [dependencies]
 anyhow = "1.0"
@@ -16,26 +25,25 @@ base64 = "0.22"
 byteorder = "1.3.4"
 cfg-if = "0.1"
 derive_more = "0.99.3"
-directories = "2.0.2"
 either = "1.5.0"
 fallible-iterator = "0.3.0"
 ai_fixt = { version = "^0.0.1", path = "../ai_fixt" }
 futures = "0.3.32"
-ghost_actor = "0.3.0-alpha.1"
+ghost_actor = { version = "0.3.0-alpha.6", path = "../aingle_keystore/vendor/ghost_actor" }
 ai_hash = { version = ">=0.0.1", path = "../ai_hash", features = ["full"] }
 aingle_cascade = { version = "0.0.1", path = "../aingle_cascade" }
 aingle_conductor_api = { version = "0.0.1", path = "../aingle_conductor_api" }
-aingle_ai = { version = "0.7", path = "../aingle_ai", optional = true }
+aingle_ai = { version = "0.11", path = "../aingle_ai", optional = true }
 aingle_keystore = { version = "0.0.1", path = "../aingle_keystore" }
 aingle_p2p = { version = "0.0.1", path = "../aingle_p2p" }
 aingle_sqlite = { version = "0.0.1", path = "../aingle_sqlite" }
 aingle_middleware_bytes = "=0.0.3"
 aingle_state = { version = "0.0.1", path = "../aingle_state" }
 aingle_types = { version = "0.0.1", path = "../aingle_types" }
-aingle_cortex = { version = "0.10", path = "../aingle_cortex", default-features = false, features = ["rest"] }
-aingle_wasmer_host = "0.0.1"
+aingle_cortex = { version = "0.11", path = "../aingle_cortex", default-features = false, features = ["rest"] }
+aingle_wasmer_host = { path = "vendor/aingle_wasmer_host" }
 aingle_websocket = { version = "0.0.1", path = "../aingle_websocket" }
-wasmer = "=7.0.1"
+wasmer = { workspace = true }
 aingle_zome_types = { version = ">=0.0.1", path = "../aingle_zome_types" }
 human-panic = "2.0.6"
 kitsune_p2p = { version = "0.0.1", path = "../kitsune_p2p/kitsune_p2p" }
@@ -43,23 +51,22 @@ kitsune_p2p_types = { version = "0.0.1", path = "../kitsune_p2p/types" }
 lazy_static = "1.4.0"
 mockall = "0.11"
 mr_bundle = { version = "0.0.1", path = "../mr_bundle" }
-must_future = "0.1.1"
+must_future = { version = "0.1.2", path = "../aingle_keystore/vendor/must_future" }
 nanoid = "0.4"
 num_cpus = "1.8"
-observability = { version = "0.1", package = "aingle-observability" }
+observability = { version = "0.1.0", package = "aingle-observability", path = "../aingle_keystore/vendor/aingle-observability" }
 once_cell = "1.4.1"
 parking_lot = "0.12"
-predicates = "1.0.4"
 rand = "0.9"
 ring = "0.17"
 # Ensure rustls uses ring crypto provider for TLS
-rustls = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.41" }
 serde = { version = "1.0", features = [ "derive" ] }
 serde_json = { version = "1.0", features = [ "preserve_order" ] }
-serde_yml = "0.0.12"
+serde_yml = { package = "yaml_serde", version = "0.10" }
 shrinkwraprs = "0.3.0"
-structopt = "0.3.11"
+clap = { version = "4.5", features = ["derive", "env"] }
 strum = "0.26"
 tempfile = "3"
 thiserror = "2.0"
@@ -70,15 +77,14 @@ toml = "0.9.10"
 tracing = "0.1"
 tracing-futures = "0.2.4"
 tracing-subscriber = "0.3"
-url = "1.7.2"
 url2 = "0.0.6"
-url_serde = "0.2.0"
 uuid = { version = "1", features = [ "serde", "v4" ] }
 crypto_secretbox = "0.1"
 
 # Dependencies for test_utils: keep in sync with below
 aingle_wasm_test_utils = { version = "0.0.1", path = "../test_utils/wasm", optional = true }
-adk = { version = "0.0.1", path = "../adk", optional = true }
+# Native test utilities do not link the guest's WebAssembly imports.
+adk = { version = "0.0.1", path = "../adk", optional = true, features = ["mock"] }
 matches = {version = "0.1.8", optional = true }
 aingle_test_wasm_common = { version = "0.0.1", path = "../test_utils/wasm_common", optional = true  }
 unwrap_to = { version = "0.1.0", optional = true }
@@ -89,6 +95,7 @@ sd-notify = "0.3.0"
 
 
 [dev-dependencies]
+predicates = "3"
 time = "0.3.47"
 anyhow = "1.0"
 assert_cmd = "2.1"
@@ -100,7 +107,7 @@ test-case = "3.3"
 
 # Dependencies for test_utils: keep in sync with above
 aingle_wasm_test_utils = { version = "0.0.1", path = "../test_utils/wasm", optional = false }
-adk = { version = "0.0.1", path = "../adk", optional = false }
+adk = { version = "0.0.1", path = "../adk", features = ["mock"] }
 matches = {version = "0.1.8", optional = false }
 aingle_test_wasm_common = { version = "0.0.1", path = "../test_utils/wasm_common", optional = false  }
 unwrap_to = { version = "0.1.0", optional = false }
@@ -157,3 +164,11 @@ no-deps = ['aingle_sqlite/no-deps']
 
 # Enable AI integration layer (Ineru, Nested Learning, Kaneru)
 ai-integration = ['aingle_ai']
+
+[patch.crates-io]
+linker-utils = { path = "vendor/linker-utils" }
+wasmer = { path = "vendor/wasmer" }
+shared-buffer = { path = "vendor/shared-buffer" }
+wasmer-derive = { path = "vendor/wasmer-derive" }
+aingle_middleware_bytes = { path = "../aingle_sqlite/vendor/aingle_middleware_bytes" }
+aingle_wasmer_guest = { git = "https://github.com/ApiliumCode/aingle-wasmer.git", rev = "d1406b8fc6d8240722095b5223659bc330c2eb6b" }

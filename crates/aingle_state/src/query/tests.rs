@@ -5,8 +5,7 @@ use crate::prelude::mutations_helpers::insert_valid_authored_op;
 use crate::scratch::Scratch;
 use ::ai_fixt::prelude::*;
 use ai_hash::*;
-use aingle_sqlite::rusqlite::TransactionBehavior;
-use aingle_sqlite::rusqlite::{Transaction, NO_PARAMS};
+use aingle_sqlite::rusqlite::{Transaction, TransactionBehavior};
 use aingle_sqlite::{rusqlite::Connection, schema::SCHEMA_CELL};
 use aingle_types::sgd_op::OpOrder;
 use aingle_types::sgd_op::SgdOpHashed;
@@ -216,24 +215,24 @@ async fn insert_op_equivalence() {
 
     // Query the DB on conn1
     let entries1: Vec<u8> = conn1
-        .query_row("SELECT * FROM Entry", NO_PARAMS, |row| row.get("hash"))
+        .query_row("SELECT * FROM Entry", [], |row| row.get("hash"))
         .unwrap();
     let headers1: Vec<u8> = conn1
-        .query_row("SELECT * FROM Header", NO_PARAMS, |row| row.get("hash"))
+        .query_row("SELECT * FROM Header", [], |row| row.get("hash"))
         .unwrap();
     let ops1: Vec<u8> = conn1
-        .query_row("SELECT * FROM SgdOp", NO_PARAMS, |row| row.get("hash"))
+        .query_row("SELECT * FROM SgdOp", [], |row| row.get("hash"))
         .unwrap();
 
     // Query the DB on conn2
     let entries2: Vec<u8> = conn2
-        .query_row("SELECT * FROM Entry", NO_PARAMS, |row| row.get("hash"))
+        .query_row("SELECT * FROM Entry", [], |row| row.get("hash"))
         .unwrap();
     let headers2: Vec<u8> = conn2
-        .query_row("SELECT * FROM Header", NO_PARAMS, |row| row.get("hash"))
+        .query_row("SELECT * FROM Header", [], |row| row.get("hash"))
         .unwrap();
     let ops2: Vec<u8> = conn2
-        .query_row("SELECT * FROM SgdOp", NO_PARAMS, |row| row.get("hash"))
+        .query_row("SELECT * FROM SgdOp", [], |row| row.get("hash"))
         .unwrap();
 
     assert_eq!(entries1, entries2);

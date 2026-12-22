@@ -16,7 +16,7 @@ use crate::fixt::UpdateFixturator;
 use crate::prelude::*;
 use ::ai_fixt::prelude::*;
 use ai_hash::fixt::HeaderHashFixturator;
-use ai_hash::*;
+
 use aingle_zome_types::Entry;
 use aingle_zome_types::HeaderHashed;
 use observability;

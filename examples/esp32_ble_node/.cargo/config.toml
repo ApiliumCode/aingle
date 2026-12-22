@@ -1,3 +1,11 @@
+[env]
+# Xtensa GCC uses a 16-bit wchar_t. Match that ABI in the generated bindings.
+BINDGEN_EXTRA_CLANG_ARGS_xtensa_esp32_espidf = "-fshort-wchar"
+BINDGEN_EXTRA_CLANG_ARGS_xtensa_esp32s3_espidf = "-fshort-wchar"
+# ESP-IDF must find the NimBLE sdkconfig even with an external target directory.
+CARGO_WORKSPACE_DIR = { value = "", relative = true }
+ESP_IDF_SDKCONFIG_DEFAULTS = { value = "sdkconfig.defaults", relative = true }
+
 [target.'cfg(target_os = "espidf")']
 linker = "ldproxy"
 rustflags = ["--cfg", "espidf_time64"]

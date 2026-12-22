@@ -32,7 +32,7 @@ pub trait KdEntrySignedExt: Sized {
 
 async fn check_sig_and_hash(e: &KdEntrySigned) -> KdResult<()> {
     let data = e.as_data_to_sign_ref();
-    let data = sodoken::BufRead::from(data.to_vec());
+    let data: Arc<[u8]> = Arc::from(data);
 
     let sig = e.as_signature_ref();
     let sig = Arc::new(*sig);

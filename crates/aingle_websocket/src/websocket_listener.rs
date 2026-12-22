@@ -195,15 +195,15 @@ async fn websocket_bind(
 )> {
     let addr = url_to_addr(&addr, config.scheme).await?;
     let socket = match &addr {
-        SocketAddr::V4(_) => net2::TcpBuilder::new_v4()?,
-        SocketAddr::V6(_) => net2::TcpBuilder::new_v6()?,
-    }
-    .reuse_address(true)?
-    .bind(addr)?
-    .listen(config.max_pending_connections as i32)?;
-    socket.set_nonblocking(true)?;
-    let local_addr = addr_to_url(socket.local_addr()?, config.scheme);
-    let listener = tokio::net::TcpListener::from_std(socket)?;
+        SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+        SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+    };
+    // SO_REUSEADDR on Windows also allows a second listener on a live port.
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)?;
+    let listener = socket.listen(config.max_pending_connections as u32)?;
+    let local_addr = addr_to_url(listener.local_addr()?, config.scheme);
     let listener_stream = tokio_stream::wrappers::TcpListenerStream::new(listener);
 
     // Setup proper shutdown

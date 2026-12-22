@@ -24,54 +24,53 @@ async fn main() {
 
     let recv_handle = recv_socket.take_handle().unwrap();
 
-    let rl = std::sync::Arc::new(linefeed::Interface::new("echo_client").unwrap());
-    rl.set_report_signal(linefeed::terminal::Signal::Interrupt, true);
-    rl.set_prompt("echo_client> ").unwrap();
-
-    let rl_t = rl.clone();
-    tokio::task::spawn(async move {
+    let receive = tokio::spawn(async move {
         while let Some((msg, resp)) = recv_socket.next().await {
             let msg: BroadcastMessage = msg.try_into().unwrap();
-            writeln!(rl_t, "Received: {}", msg.0).unwrap();
+            println!("Received: {}", msg.0);
             if resp.is_request() {
-                writeln!(rl_t, "This client doesn't take requests: {:?}", msg).unwrap();
+                eprintln!("This client doesn't take requests");
             }
         }
     });
 
-    loop {
-        let res = rl.read_line_step(Some(std::time::Duration::from_millis(100)));
-        match res {
-            Ok(Some(line)) => match line {
-                linefeed::reader::ReadResult::Input(s) => {
-                    if s.starts_with("req ") {
-                        let mut s = s.splitn(2, ' ');
-                        let resp: ResponseMessage = send_socket
-                            .request(BroadcastMessage(s.nth(1).unwrap().to_string()))
-                            .await
-                            .unwrap();
-                        writeln!(rl, "Request response: {}", resp.0).unwrap();
-                    } else {
-                        send_socket.signal(BroadcastMessage(s)).await.unwrap();
-                    }
-                }
-                linefeed::reader::ReadResult::Eof => {
-                    eprintln!("\nEof");
-                    break;
-                }
-                linefeed::reader::ReadResult::Signal(s) => {
-                    eprintln!("\nSignal: {:?}", s);
-                    recv_handle.close();
-                    eprintln!("\nShutting down...");
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    break;
-                }
-            },
-            Err(e) => {
-                eprintln!("{:?}", e);
+    // A terminal read can outlive the socket. Keep it off the runtime so a
+    // disconnect or Ctrl-C can still finish while stdin is waiting for input.
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Write};
+        let stdin = std::io::stdin();
+        let mut lines = stdin.lock().lines();
+        loop {
+            print!("echo_client> ");
+            if std::io::stdout().flush().is_err() {
                 break;
             }
-            Ok(None) => {}
+            let Some(line) = lines.next() else { break };
+            if tx.blocking_send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    tokio::pin!(receive);
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            _ = &mut receive => break,
+            input = rx.recv() => {
+                let Some(Ok(line)) = input else { break };
+                if let Some(request) = line.strip_prefix("req ") {
+                    let response: ResponseMessage = send_socket
+                        .request(BroadcastMessage(request.to_owned()))
+                        .await
+                        .unwrap();
+                    println!("Request response: {}", response.0);
+                } else {
+                    send_socket.signal(BroadcastMessage(line)).await.unwrap();
+                }
+            }
         }
     }
+    recv_handle.close();
 }

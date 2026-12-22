@@ -20,15 +20,14 @@ persistent = []
 wasm = []
 # Compression for memory entries
 compression = []
-# Real neural embeddings via fastembed (ONNX). ort loaded dynamically at
+# Real neural embeddings via ONNX. ort loaded dynamically at
 # runtime from a controlled path (no build-time binary download, no network).
-neural-embeddings = ["dep:fastembed"]
+neural-embeddings = ["dep:ort", "dep:morpheme"]
 
 [dependencies]
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-bincode = "2.0"
 
 # Crypto for hashing
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
@@ -43,9 +42,9 @@ log = "0.4"
 rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache", "fallible_uint"], optional = true }
 
 # Optional: real neural embeddings (multilingual-e5-small via ONNX).
-# default-features off → no hf-hub network deps; ort-load-dynamic → onnxruntime
-# is loaded from a runtime path we ship, not downloaded/linked at build time.
-fastembed = { version = "5", default-features = false, features = ["ort-load-dynamic"], optional = true }
+# Load ONNX Runtime from the deployment at runtime. Model artifacts stay local.
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "api-24", "load-dynamic"], optional = true }
+morpheme = { version = "0.5.0", default-features = false, optional = true }
 
 [dev-dependencies]
 criterion = "0.5"

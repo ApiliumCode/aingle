@@ -34,27 +34,27 @@ use crate::expect_match;
 use crate::ports::get_admin_ports;
 use crate::run::run_async;
 use crate::CmdRunner;
-use structopt::StructOpt;
+use clap::Parser;
 
 #[doc(hidden)]
-#[derive(Debug, StructOpt)]
+#[derive(Debug, Parser)]
 pub struct Call {
-    #[structopt(short, long, conflicts_with_all = &["existing_paths", "indices"], value_delimiter = ",")]
+    #[clap(short, long, conflicts_with_all = &["existing_paths", "indices"], value_delimiter = ',')]
     /// Ports to running conductor admin interfaces.
     /// If this is empty existing sandboxes will be used.
     /// Cannot be combined with existing sandboxes.
     pub running: Vec<u16>,
-    #[structopt(flatten)]
+    #[clap(flatten)]
     pub existing: Existing,
-    #[structopt(subcommand)]
+    #[clap(subcommand)]
     /// The admin request you want to make.
     pub call: AdminRequestCli,
 }
 
-// Docs have different use for structopt
+// Docs have different use for clap
 // so documenting everything doesn't make sense.
 #[allow(missing_docs)]
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 pub enum AdminRequestCli {
     AddAdminWs(AddAdminWs),
     AddAppWs(AddAppWs),
@@ -81,7 +81,7 @@ pub enum AdminRequestCli {
     AddAgents,
     ListAgents(ListAgents),
 }
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 /// Calls AdminRequest::AddAdminInterfaces
 /// and adds another admin interface.
 pub struct AddAdminWs {
@@ -90,7 +90,7 @@ pub struct AddAdminWs {
     pub port: Option<u16>,
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 /// Calls AdminRequest::AttachAppInterface
 /// and adds another app interface.
 pub struct AddAppWs {
@@ -99,25 +99,25 @@ pub struct AddAppWs {
     pub port: Option<u16>,
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 /// Calls AdminRequest::RegisterSaf
 /// and registers a Saf. You can only use a path or a hash not both.
 pub struct RegisterSaf {
-    #[structopt(short, long)]
+    #[clap(short, long)]
     /// UID to override when installing this Saf
     pub uid: Option<String>,
-    #[structopt(short, long)]
+    #[clap(short = 'P', long)]
     /// Properties to override when installing this Saf
     pub properties: Option<PathBuf>,
-    #[structopt(short, long, conflicts_with = "hash", required_unless = "hash")]
+    #[clap(short, long, conflicts_with = "hash", required_unless_present = "hash")]
     /// Path to a SafBundle file.
     pub path: Option<PathBuf>,
-    #[structopt(short, long, parse(try_from_str = parse_saf_hash), required_unless = "path")]
+    #[clap(short = 'H', long, value_parser = parse_saf_hash, required_unless_present = "path")]
     /// Hash of an existing saf you want to register.
     pub hash: Option<SafHash>,
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 /// Calls AdminRequest::InstallApp
 /// and installs a new app.
 ///
@@ -125,20 +125,20 @@ pub struct RegisterSaf {
 /// yet supported.
 /// CellNicks are set to `my-app-0`, `my-app-1` etc.
 pub struct InstallApp {
-    #[structopt(short, long, default_value = "test-app")]
+    #[clap(short, long, default_value = "test-app")]
     /// Sets the InstalledAppId.
     pub app_id: String,
-    #[structopt(short = "i", long, parse(try_from_str = parse_agent_key))]
+    #[clap(short = 'i', long, value_parser = parse_agent_key)]
     /// If not set then a key will be generated.
     /// Agent key is Base64 (same format that is used in logs).
     /// e.g. `uhCAk71wNXTv7lstvi4PfUr_JDvxLucF9WzUgWPNIEZIoPGMF4b_o`
     pub agent_key: Option<AgentPubKey>,
-    #[structopt(required = true, min_values = 1, parse(try_from_str = parse_saf_hash))]
+    #[clap(required = true, num_args = 1.., value_parser = parse_saf_hash)]
     /// The saf hashes to use in this app.
     pub safs: Vec<SafHash>,
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 /// Calls AdminRequest::InstallAppBundle
 /// and installs a new app.
 ///
@@ -146,17 +146,17 @@ pub struct InstallApp {
 /// yet supported.
 /// CellNicks are set to `my-app-0`, `my-app-1` etc.
 pub struct InstallAppBundle {
-    #[structopt(short, long)]
+    #[clap(short, long)]
     /// Sets the InstalledAppId.
     pub app_id: Option<String>,
 
-    #[structopt(short, long, parse(try_from_str = parse_agent_key))]
+    #[clap(short = 'i', long, value_parser = parse_agent_key)]
     /// If not set then a key will be generated.
     /// Agent key is Base64 (same format that is used in logs).
     /// e.g. `uhCAk71wNXTv7lstvi4PfUr_JDvxLucF9WzUgWPNIEZIoPGMF4b_o`
     pub agent_key: Option<AgentPubKey>,
 
-    #[structopt(required = true)]
+    #[clap(required = true)]
     /// Location of the *.happ bundle file to install.
     pub path: PathBuf,
 
@@ -164,7 +164,7 @@ pub struct InstallAppBundle {
     pub uid: Option<Uid>,
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 /// Calls AdminRequest::ActivateApp
 /// and activates the installed app.
 pub struct ActivateApp {
@@ -172,7 +172,7 @@ pub struct ActivateApp {
     pub app_id: String,
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 /// Calls AdminRequest::DeactivateApp
 /// and deactivates the installed app.
 pub struct DeactivateApp {
@@ -180,39 +180,39 @@ pub struct DeactivateApp {
     pub app_id: String,
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 /// Calls AdminRequest::DumpState
 /// and dumps the current cell's state.
 /// TODO: Add pretty print.
 /// TODO: Default to dumping all cell state.
 pub struct DumpState {
-    #[structopt(parse(try_from_str = parse_saf_hash))]
+    #[clap(value_parser = parse_saf_hash)]
     /// The saf hash half of the cell id to dump.
     pub saf: SafHash,
-    #[structopt(parse(try_from_str = parse_agent_key))]
+    #[clap(value_parser = parse_agent_key)]
     /// The agent half of the cell id to dump.
     pub agent_key: AgentPubKey,
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 /// Calls AdminRequest::RequestAgentInfo
 /// and pretty prints the agent info on
 /// this conductor.
 pub struct ListAgents {
-    #[structopt(short, long, parse(try_from_str = parse_agent_key), requires = "saf")]
+    #[clap(short, long, value_parser = parse_agent_key, requires = "saf")]
     /// Optionally request agent info for a particular cell id.
     pub agent_key: Option<AgentPubKey>,
-    #[structopt(short, long, parse(try_from_str = parse_saf_hash), requires = "agent_key")]
+    #[clap(short, long, value_parser = parse_saf_hash, requires = "agent_key")]
     /// Optionally request agent info for a particular cell id.
     pub saf: Option<SafHash>,
 }
 
-#[derive(Debug, StructOpt, Clone)]
+#[derive(Debug, Parser, Clone)]
 /// Calls AdminRequest::ListApps
 /// and pretty prints the list of apps
 /// installed in this conductor.
 pub struct ListApps {
-    #[structopt(short, long, parse(try_from_str = parse_status_filter))]
+    #[clap(short, long, value_parser = parse_status_filter)]
     /// Optionally request agent info for a particular cell id.
     pub status: Option<AppStatusFilter>,
 }

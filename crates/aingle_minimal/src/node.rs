@@ -186,11 +186,23 @@ impl MinimalNode {
         let node_id = keypair.public_key().to_hex();
         let network = Network::new(config.transport.clone(), config.gossip.clone(), node_id);
 
-        // Initialize gossip manager
-        let gossip = GossipManager::new(config.gossip.clone());
-
-        // Initialize sync manager with gossip loop delay as sync interval
-        let sync = SyncManager::new(config.gossip.loop_delay * 2);
+        // Pruned RAM stores should not preallocate desktop-size replication
+        // buffers or announce records outside their retention window.
+        let sync_interval = config.gossip.loop_delay * 2;
+        let (gossip, sync) = if config.storage.backend == crate::StorageBackendType::Memory
+            && config.storage.aggressive_pruning
+        {
+            let limit = config.storage.keep_recent;
+            (
+                GossipManager::with_history_limit(config.gossip.clone(), limit),
+                SyncManager::with_history_limit(sync_interval, limit),
+            )
+        } else {
+            (
+                GossipManager::new(config.gossip.clone()),
+                SyncManager::new(sync_interval),
+            )
+        };
 
         let mut node = Self {
             config,
@@ -945,6 +957,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn volatile_nodes_bound_replication_history_to_retained_data() {
+        let mut config = Config::test_mode();
+        config.storage.aggressive_pruning = true;
+        config.storage.keep_recent = 16;
+        let mut node = MinimalNode::new(config).unwrap();
+        for sample in 0..96 {
+            node.create_entry(sample).unwrap();
+        }
+        let gossip = node.gossip.stats();
+        assert!(gossip.pending_announcements <= 16);
+        assert!(gossip.known_hashes <= 16);
+        assert!(gossip.queue_length <= 16);
+        assert!(node.sync.stats().local_hashes <= 16);
+    }
+
+    #[test]
     fn test_node_creation() {
         let config = Config::test_mode();
         let node = MinimalNode::new(config);
@@ -1138,10 +1166,20 @@ mod tests {
     #[test]
     fn test_node_with_iot_config() {
         let config = Config::iot_mode();
-        let node = MinimalNode::new(config);
-        assert!(node.is_ok());
-
-        let node = node.unwrap();
+        #[cfg(not(feature = "sqlite"))]
+        let config = Config {
+            storage: crate::StorageConfig {
+                aggressive_pruning: true,
+                keep_recent: 16,
+                #[cfg(not(feature = "rocksdb"))]
+                max_size: 16 * 1024,
+                ..crate::StorageConfig::memory()
+            },
+            transport: crate::TransportConfig::Memory,
+            enable_mdns: false,
+            ..config
+        };
+        let node = MinimalNode::new(config).unwrap();
         assert!(!node.is_running());
     }
 

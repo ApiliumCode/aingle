@@ -3,6 +3,9 @@
 
 //! All the components you need to build a AIngle Conductor
 
+// The conductor's nested async workflows exceed the default layout query depth.
+#![recursion_limit = "256"]
+
 // Toggle this to see what needs to be eventually refactored (as warnings).
 #![allow(deprecated)]
 // We have a lot of usages of type aliases to `&String`, which clippy objects to.

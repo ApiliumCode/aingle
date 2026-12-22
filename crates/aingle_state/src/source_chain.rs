@@ -723,8 +723,10 @@ pub mod tests {
     use super::*;
     use crate::prelude::*;
     use ::ai_fixt::prelude::*;
-    use adk::prelude::*;
+    use ai_hash::EntryHash;
+    use aingle_zome_types::prelude::*;
     use matches::assert_matches;
+    use std::collections::BTreeSet;
 
     use crate::source_chain::SourceChainResult;
     use aingle_zome_types::Entry;

@@ -205,7 +205,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_tx2_digest() {
-        let d: Tx2Cert = vec![0xdb; 32].into();
+        let d: Tx2Cert = [0xdb; 32].into();
         println!("raw_debug: {:?}", d);
         println!("as_digest: {:?}", d.as_digest());
         println!("as_bytes: {:?}", d.as_bytes());

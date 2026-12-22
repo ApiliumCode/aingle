@@ -8,6 +8,7 @@ use ghost_actor::dependencies::tracing;
 use kitsune_p2p_types::config::KitsuneP2pTuningParams;
 use kitsune_p2p_types::dependencies::serde_json;
 use std::collections::HashMap;
+use std::convert::TryInto;
 
 /// Wrap a transport listener sender/receiver in kitsune proxy logic.
 pub async fn spawn_kitsune_proxy_listener(
@@ -304,10 +305,15 @@ impl InternalHandler for InnerListen {
             base_url
         );
         let accept_proxy_cb = self.accept_proxy_cb.clone();
-        let proxy_url = ProxyUrl::new(self.this_url.as_base().as_str(), cert_digest.0.into())?;
+        let digest: [u8; 32] = cert_digest
+            .0
+            .as_slice()
+            .try_into()
+            .map_err(|_| TransportError::from("Invalid proxy certificate digest"))?;
+        let proxy_url = ProxyUrl::new(self.this_url.as_base().as_str(), digest.into())?;
         let i_s = self.i_s.clone();
         Ok(async move {
-            if !accept_proxy_cb(vec![32].into()).await {
+            if !accept_proxy_cb(proxy_url.digest()).await {
                 write
                     .send(ProxyWire::failure("Proxy Request Rejected".into()))
                     .await
