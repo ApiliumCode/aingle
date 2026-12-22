@@ -24,7 +24,7 @@ dag = ["cluster", "aingle_graph/dag", "aingle_graph/dag-sign", "aingle_raft/dag"
 mcp = ["dep:rmcp", "dep:schemars"]
 mcp-http = ["mcp", "rmcp/transport-streamable-http-server", "rmcp/server-side-http"]
 mcp-oauth = ["mcp-http", "dep:jsonwebtoken"]
-# Real neural embeddings: forwards to ineru's fastembed-backed embedder.
+# Real neural embeddings: forwards to ineru's ONNX embedder.
 # Off by default — default cortex build stays hash-only (MSRV 1.83 unaffected).
 neural-embeddings = ["ineru/neural-embeddings"]
 full =["rest", "graphql", "sparql", "auth", "dag"]
@@ -121,7 +121,7 @@ aingle_raft = { version = "0.11.0", path = "../aingle_raft", optional = true }
 openraft = { version = "0.10.2", features = ["serde", "type-alias"], optional = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"], optional = true }
 
-sled = "0.34"
+sled = { package = "hydra-sled", version = "=0.34.7-hydra.1" }
 dirs = "6"
 mdns-sd = { version = "0.18", optional = true }
 if-addrs = { version = "0.13", optional = true }

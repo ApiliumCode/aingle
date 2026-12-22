@@ -32,7 +32,7 @@ full = ["sled-backend", "rocksdb-backend", "sqlite-backend", "rdf", "crdt"]
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-bincode = { version = "2.0.1", features = ["serde"] }
+bincode = { package = "grovedb-bincode", version = "2.1.0", default-features = false, features = ["std", "serde"] }
 
 # Hashing
 blake3 = "1.8"
@@ -50,7 +50,7 @@ log = "0.4"
 aingle_time = { version = "0.11.0", path = "../aingle_time" }
 
 # Storage backends (optional)
-sled = { version = "0.34", optional = true }
+sled = { package = "hydra-sled", version = "=0.34.7-hydra.1", optional = true }
 rocksdb = { version = "0.24", optional = true }
 rusqlite = { version = "0.41", features = ["bundled", "cache", "fallible_uint"], optional = true }
 
