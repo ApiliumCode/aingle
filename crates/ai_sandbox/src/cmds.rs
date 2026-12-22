@@ -85,7 +85,7 @@ pub struct Quic {
     /// you may need to override the local NIC ip.
     /// Default: None = use NIC ip.
     pub override_host: Option<String>,
-    #[structopt(short, long)]
+    #[structopt(short = "O", long)]
     /// If you have port-forwarding set up,
     /// you may need to override the local NIC port.
     /// Default: None = use NIC port.

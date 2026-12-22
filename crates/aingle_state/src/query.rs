@@ -206,7 +206,7 @@ impl<'stmt> Store for Txn<'stmt, '_> {
     }
 
     fn contains_entry(&self, hash: &EntryHash) -> StateQueryResult<bool> {
-        let exists = self.txn.query_row_named(
+        let exists = self.txn.query_row(
             "
             SELECT 
             EXISTS(
@@ -234,7 +234,7 @@ impl<'stmt> Store for Txn<'stmt, '_> {
     }
 
     fn contains_header(&self, hash: &HeaderHash) -> StateQueryResult<bool> {
-        let exists = self.txn.query_row_named(
+        let exists = self.txn.query_row(
             "
             SELECT 
             EXISTS(
@@ -262,7 +262,7 @@ impl<'stmt> Store for Txn<'stmt, '_> {
     }
 
     fn get_header(&self, hash: &HeaderHash) -> StateQueryResult<Option<SignedHeaderHashed>> {
-        let shh = self.txn.query_row_named(
+        let shh = self.txn.query_row(
             "
             SELECT 
             Header.blob, Header.hash
@@ -273,10 +273,10 @@ impl<'stmt> Store for Txn<'stmt, '_> {
                 ":hash": hash,
             },
             |row| {
-                let header = from_blob::<SignedHeader>(row.get(row.column_index("blob")?)?);
+                let header = from_blob::<SignedHeader>(row.get("blob")?);
                 Ok(header.and_then(|header| {
                     let SignedHeader(header, signature) = header;
-                    let hash: HeaderHash = row.get(row.column_index("hash")?)?;
+                    let hash: HeaderHash = row.get("hash")?;
                     let header = HeaderHashed::with_pre_hashed(header, hash);
                     let shh = SignedHeaderHashed::with_presigned(header, signature);
                     Ok(shh)
@@ -300,7 +300,7 @@ impl<'stmt> Store for Txn<'stmt, '_> {
 
 impl<'stmt> Txn<'stmt, '_> {
     fn get_exact_element(&self, hash: &HeaderHash) -> StateQueryResult<Option<Element>> {
-        let element = self.txn.query_row_named(
+        let element = self.txn.query_row(
             "
             SELECT 
             Header.blob AS header_blob, Header.hash, Entry.blob as entry_blob
@@ -313,13 +313,13 @@ impl<'stmt> Txn<'stmt, '_> {
                 ":hash": hash,
             },
             |row| {
-                let header = from_blob::<SignedHeader>(row.get(row.column_index("header_blob")?)?);
+                let header = from_blob::<SignedHeader>(row.get("header_blob")?);
                 Ok(header.and_then(|header| {
                     let SignedHeader(header, signature) = header;
-                    let hash: HeaderHash = row.get(row.column_index("hash")?)?;
+                    let hash: HeaderHash = row.get("hash")?;
                     let header = HeaderHashed::with_pre_hashed(header, hash);
                     let shh = SignedHeaderHashed::with_presigned(header, signature);
-                    let entry: Option<Vec<u8>> = row.get(row.column_index("entry_blob")?)?;
+                    let entry: Option<Vec<u8>> = row.get("entry_blob")?;
                     let entry = match entry {
                         Some(entry) => Some(from_blob::<Entry>(entry)?),
                         None => None,
@@ -335,7 +335,7 @@ impl<'stmt> Txn<'stmt, '_> {
         }
     }
     fn get_any_element(&self, hash: &EntryHash) -> StateQueryResult<Option<Element>> {
-        let element = self.txn.query_row_named(
+        let element = self.txn.query_row(
             "
             SELECT 
             Header.blob AS header_blob, Header.hash, Entry.blob as entry_blob
@@ -348,13 +348,13 @@ impl<'stmt> Txn<'stmt, '_> {
                 ":hash": hash,
             },
             |row| {
-                let header = from_blob::<SignedHeader>(row.get(row.column_index("header_blob")?)?);
+                let header = from_blob::<SignedHeader>(row.get("header_blob")?);
                 Ok(header.and_then(|header| {
                     let SignedHeader(header, signature) = header;
-                    let hash: HeaderHash = row.get(row.column_index("hash")?)?;
+                    let hash: HeaderHash = row.get("hash")?;
                     let header = HeaderHashed::with_pre_hashed(header, hash);
                     let shh = SignedHeaderHashed::with_presigned(header, signature);
-                    let entry: Option<Vec<u8>> = row.get(row.column_index("entry_blob")?)?;
+                    let entry: Option<Vec<u8>> = row.get("entry_blob")?;
                     let entry = match entry {
                         Some(entry) => Some(from_blob::<Entry>(entry)?),
                         None => None,
@@ -599,7 +599,7 @@ impl<'stmt, 'iter, Q: Query> QueryStmt<'stmt, Q> {
                 if params.is_empty() {
                     Ok(Box::new(fallible_iterator::convert(std::iter::empty())) as StmtIter<T>)
                 } else {
-                    let iter = stmt.query_and_then_named(params, move |r| map_fn(r))?;
+                    let iter = stmt.query_and_then(params, move |r| map_fn(r))?;
                     Ok(Box::new(fallible_iterator::convert(iter)) as StmtIter<T>)
                 }
             }
@@ -615,7 +615,7 @@ pub fn row_blob_and_hash_to_header(
     move |row| {
         let header = from_blob::<SignedHeader>(row.get(blob_index)?)?;
         let SignedHeader(header, signature) = header;
-        let hash: HeaderHash = row.get(row.column_index(hash_index)?)?;
+        let hash: HeaderHash = row.get(hash_index)?;
         let header = HeaderHashed::with_pre_hashed(header, hash);
         let shh = SignedHeaderHashed::with_presigned(header, signature);
         Ok(shh)
@@ -649,7 +649,7 @@ pub fn get_entry_from_db(
     txn: &Transaction,
     entry_hash: &EntryHash,
 ) -> StateQueryResult<Option<Entry>> {
-    let entry = txn.query_row_named(
+    let entry = txn.query_row(
         "
         SELECT Entry.blob AS entry_blob FROM Entry
         WHERE hash = :entry_hash
@@ -657,11 +657,7 @@ pub fn get_entry_from_db(
         named_params! {
             ":entry_hash": entry_hash,
         },
-        |row| {
-            Ok(from_blob::<Entry>(
-                row.get(row.column_index("entry_blob")?)?,
-            ))
-        },
+        |row| Ok(from_blob::<Entry>(row.get("entry_blob")?)),
     );
     if let Err(aingle_sqlite::rusqlite::Error::QueryReturnedNoRows) = &entry {
         Ok(None)

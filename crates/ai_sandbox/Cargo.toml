@@ -38,3 +38,7 @@ walkdir = "2"
 assert_cmd = "2.1"
 matches = "0.1"
 portpicker = "0.1.0"
+
+# The published middleware requires rmp-serde 0.14, which cannot build with rmp 0.8.15.
+[patch.crates-io]
+aingle_middleware_bytes = { path = "../aingle_sqlite/vendor/aingle_middleware_bytes" }

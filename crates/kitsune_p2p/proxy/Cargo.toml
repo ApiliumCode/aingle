@@ -27,7 +27,7 @@ nanoid = "0.4"
 observability = { version = "0.1", package = "aingle-observability" }
 parking_lot = "0.12"
 rmp-serde = "1"
-rustls = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
 serde = { version = "1", features = [ "derive" ] }
 serde_bytes = "0.11"
@@ -38,7 +38,7 @@ tracing-subscriber = "0.3"
 
 [dev-dependencies]
 criterion = "0.5"
-crossterm = "0.19"
+crossterm = "0.29"
 
 [[bench]]
 name = "old_proxy_thru"

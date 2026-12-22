@@ -85,7 +85,3 @@ invalid_html_tags = "allow"
 broken_intra_doc_links = "allow"
 invalid_rust_codeblocks = "allow"
 redundant_explicit_links = "allow"
-
-# Workspace dependencies - ensure rustls uses ring crypto provider
-[workspace.dependencies]
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

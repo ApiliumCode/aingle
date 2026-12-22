@@ -25,14 +25,14 @@ ghost_actor = "0.3.0-alpha.1"
 ai_hash = { version = ">=0.0.1", path = "../ai_hash", features = ["full"] }
 aingle_cascade = { version = "0.0.1", path = "../aingle_cascade" }
 aingle_conductor_api = { version = "0.0.1", path = "../aingle_conductor_api" }
-aingle_ai = { version = "0.7", path = "../aingle_ai", optional = true }
+aingle_ai = { version = "0.11", path = "../aingle_ai", optional = true }
 aingle_keystore = { version = "0.0.1", path = "../aingle_keystore" }
 aingle_p2p = { version = "0.0.1", path = "../aingle_p2p" }
 aingle_sqlite = { version = "0.0.1", path = "../aingle_sqlite" }
 aingle_middleware_bytes = "=0.0.3"
 aingle_state = { version = "0.0.1", path = "../aingle_state" }
 aingle_types = { version = "0.0.1", path = "../aingle_types" }
-aingle_cortex = { version = "0.10", path = "../aingle_cortex", default-features = false, features = ["rest"] }
+aingle_cortex = { version = "0.11", path = "../aingle_cortex", default-features = false, features = ["rest"] }
 aingle_wasmer_host = "0.0.1"
 aingle_websocket = { version = "0.0.1", path = "../aingle_websocket" }
 wasmer = "=7.0.1"
@@ -53,7 +53,7 @@ predicates = "1.0.4"
 rand = "0.9"
 ring = "0.17"
 # Ensure rustls uses ring crypto provider for TLS
-rustls = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.41" }
 serde = { version = "1.0", features = [ "derive" ] }
 serde_json = { version = "1.0", features = [ "preserve_order" ] }
@@ -70,9 +70,7 @@ toml = "0.9.10"
 tracing = "0.1"
 tracing-futures = "0.2.4"
 tracing-subscriber = "0.3"
-url = "1.7.2"
 url2 = "0.0.6"
-url_serde = "0.2.0"
 uuid = { version = "1", features = [ "serde", "v4" ] }
 crypto_secretbox = "0.1"
 

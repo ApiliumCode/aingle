@@ -78,6 +78,19 @@ mod tests {
     }
 
     #[test]
+    fn legacy_guests_can_read_unit_variants_at_any_depth() {
+        let latest = GetStrategy::Latest;
+        assert_eq!(encode(&latest).unwrap(), b"\x81\xa6Latest\xc0");
+        let nested = vec![Some((latest, 1_u8))];
+        let wire = b"\x91\x92\x81\xa6Latest\xc0\x01";
+        assert_eq!(encode(&nested).unwrap(), wire);
+        assert_eq!(
+            decode::<_, Vec<Option<(GetStrategy, u8)>>>(wire).unwrap(),
+            nested
+        );
+    }
+
+    #[test]
     fn messagepack_preserves_header_tuples_and_named_entry_fields() {
         let timestamp = Timestamp(1_588_706_164, 266_431_045);
         let fixture = b"\x92\xce\x5e\xb1\xbb\x74\xce\x0f\xe1\x6a\x45";

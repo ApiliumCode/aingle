@@ -40,7 +40,6 @@ base64 = {version = "0.22", optional = true}
 [dev-dependencies]
 anyhow = "1.0"
 ai_fixt = { version = "^0.0.1", path = "../ai_fixt" }
-adk = { version = "^0.0.1", path = "../adk" }
 aingle_wasm_test_utils = { path = "../test_utils/wasm", version = "0.0.1" }
 matches = "0.1.8"
 observability = { version = "0.1", package = "aingle-observability" }
@@ -58,3 +57,7 @@ test_utils = [
     "tempfile",
     "base64",
 ]
+
+[patch.crates-io]
+# Use the same MessagePack codec as the SQLite crate.
+aingle_middleware_bytes = { path = "../aingle_sqlite/vendor/aingle_middleware_bytes" }

@@ -127,12 +127,22 @@ macro_rules! fresh_reader_test {
 macro_rules! print_stmts_test {
     ($env: expr, $f: expr) => {{
         let mut conn = $env.conn().unwrap();
-        conn.trace(Some(|s| println!("{}", s)));
+        use $crate::rusqlite::trace::{TraceEvent, TraceEventCodes};
+        conn.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(|event: TraceEvent<'_>| {
+                if let TraceEvent::Stmt(_, sql) = event {
+                    println!("{}", sql);
+                }
+            }),
+        )
+        .unwrap();
         let r = $crate::db::ReadManager::with_reader(&mut conn, |r| {
             $crate::error::DatabaseResult::Ok($f(r))
         })
         .unwrap();
-        conn.trace(None);
+        conn.trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+            .unwrap();
         r
     }};
 }
