@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
 use aingle_cli_bundle::AinAppBundle;
-use structopt::StructOpt;
+use clap::Parser;
 
 /// Main `ai-app` executable entrypoint.
 #[tokio::main]
 pub async fn main() -> anyhow::Result<()> {
-    AinAppBundle::from_args().run().await
+    AinAppBundle::parse().run().await
 }

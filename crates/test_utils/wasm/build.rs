@@ -91,11 +91,8 @@ fn main() {
 
 /// Return the list of local path dependencies specified in the Cargo.toml
 fn parse_cargo_toml_local_dependency_paths() -> Vec<String> {
-    let cargo_toml: toml::Value = std::fs::read_to_string("Cargo.toml")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let mut table = toml_table(cargo_toml);
+    let contents = std::fs::read_to_string("Cargo.toml").unwrap();
+    let mut table: toml::Table = toml::from_str(&contents).unwrap();
 
     let deps: Vec<_> = match (
         table.remove("dependencies"),

@@ -127,7 +127,7 @@ pub use ports::force_admin_port;
 /// and ansi colors.
 macro_rules! msg {
     ($($arg:tt)*) => ({
-        use ansi_term::Color::*;
+        use nu_ansi_term::Color::*;
         print!("{} ", Blue.bold().paint("ai-sandbox:"));
         println!($($arg)*);
     })

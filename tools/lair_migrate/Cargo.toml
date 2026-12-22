@@ -1,0 +1,26 @@
+[package]
+name = "aingle-lair-migrate"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0 OR LicenseRef-Commercial"
+description = "Offline migration of AIngle Lair keystores"
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+lair_keystore = { path = "vendor/lair_keystore" }
+lair_keystore_api = { path = "../../crates/aingle_keystore/vendor/lair_keystore_api" }
+rpassword = "7"
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+aingle_keystore = { path = "../../crates/aingle_keystore" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+zeroize = "1"
+tempfile = "3"
+url = "2"
+dunce = "1"
+
+[patch.crates-io]
+aingle_middleware_bytes = { path = "../../crates/aingle_sqlite/vendor/aingle_middleware_bytes" }

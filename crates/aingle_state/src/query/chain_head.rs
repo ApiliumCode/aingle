@@ -38,7 +38,7 @@ impl Query for ChainHeadQuery {
         .into()
     }
 
-    fn params(&self) -> Vec<Params> {
+    fn params(&self) -> Vec<Params<'_>> {
         let params = named_params! {
             ":author": self.0,
         };

@@ -96,8 +96,6 @@ async fn main() {
     };
 
     println!("[cli-chat: start]");
-    println!("[cli-chat: username: {}]", username);
-    println!("[cli-chat: proxy_url: {}]", proxy_url);
 
     let conf = QuicConfig::default();
     let f = tx2_quic_adapter(conf).await.unwrap();
@@ -116,7 +114,6 @@ async fn main() {
     let ep_hnd = ep.handle().clone();
 
     let raw_addr = ep_hnd.local_addr().unwrap();
-    println!("[cli-chat: local raw addr: {}]", raw_addr);
 
     let _ = ep_hnd
         .get_connection(
@@ -129,7 +126,6 @@ async fn main() {
     let local_digest = ProxyUrl::from(raw_addr.as_str());
     let local_digest = local_digest.digest();
     let local_addr = ProxyUrl::new(proxy_url.as_base().as_str(), local_digest).unwrap();
-    println!("[cli-chat: local proxy addr: {}]", local_addr);
     println!("\n--- local proxy addr - share this one ---");
     println!("{}", local_addr);
     println!("--- ----- ----- ---- - ----- ---- --- ---\n");
@@ -186,13 +182,12 @@ async fn main() {
             if line.len() > 60 {
                 write!(
                     stdout,
-                    "{}>... {}",
-                    username,
+                    ">... {}",
                     line.chars().skip(line.len() - 60).collect::<String>()
                 )
                 .unwrap();
             } else {
-                write!(stdout, "{}> {}", username, line).unwrap();
+                write!(stdout, "> {}", line).unwrap();
             }
             stdout.flush().unwrap();
         }};
@@ -286,7 +281,7 @@ async fn main() {
                         }
                     }
                     send_output
-                        .send(Evt::Output(format!("{} says: {}", username, line)))
+                        .send(Evt::Output(format!("You: {}", line)))
                         .await
                         .unwrap();
                     line.clear();

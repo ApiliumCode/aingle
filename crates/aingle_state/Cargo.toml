@@ -42,7 +42,7 @@ anyhow = "1.0"
 ai_fixt = { version = "^0.0.1", path = "../ai_fixt" }
 aingle_wasm_test_utils = { path = "../test_utils/wasm", version = "0.0.1" }
 matches = "0.1.8"
-observability = { version = "0.1", package = "aingle-observability" }
+observability = { version = "0.1.0", package = "aingle-observability", path = "../aingle_keystore/vendor/aingle-observability" }
 pretty_assertions = "1.4"
 
 tempfile = "3"

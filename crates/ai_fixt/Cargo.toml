@@ -12,7 +12,7 @@ categories = [ "development-tools::testing" ]
 edition = "2018"
 
 [dependencies]
-aingle_middleware_bytes = "=0.0.3"
+aingle_middleware_bytes = { version = "=0.0.3", path = "../aingle_sqlite/vendor/aingle_middleware_bytes" }
 lazy_static = "1.4"
 parking_lot = "0.12"
 paste = { package = "pastey", version = "0.2.3" }

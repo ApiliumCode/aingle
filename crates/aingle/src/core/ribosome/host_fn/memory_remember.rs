@@ -17,8 +17,8 @@ pub fn memory_remember(
 ) -> Result<MemoryRememberOutput, WasmError> {
     let client = CortexInternalClient::new(CortexClientConfig::default());
 
-    tokio_helper::block_forever_on(async move {
-        client.memory_remember(input).await
-    })
-    .map_err(|e| WasmError::Host(format!("memory_remember failed: {}", e)))
+    let input = super::cortex_abi(&input)?;
+    let output = tokio_helper::block_forever_on(async move { client.memory_remember(input).await })
+        .map_err(|e| WasmError::Host(format!("memory_remember failed: {}", e)))?;
+    super::cortex_abi(&output)
 }

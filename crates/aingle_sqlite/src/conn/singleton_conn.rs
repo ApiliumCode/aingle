@@ -46,7 +46,7 @@ impl SConn {
         }
     }
 
-    pub fn inner(&mut self) -> SwanSong<MutexGuard<Connection>> {
+    pub fn inner(&mut self) -> SwanSong<'_, MutexGuard<'_, Connection>> {
         let kind = self.kind.clone();
         tracing::trace!("lock attempt {}", &kind);
         let guard = self

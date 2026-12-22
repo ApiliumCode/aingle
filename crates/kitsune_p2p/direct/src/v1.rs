@@ -17,7 +17,6 @@ use kitsune_p2p::*;
 use kitsune_p2p_types::config::KitsuneP2pTuningParams;
 use kitsune_p2p_types::dependencies::ghost_actor;
 use kitsune_p2p_types::tx2::tx2_utils::*;
-use std::collections::HashSet;
 
 /// Config for v1 impl of KitsuneDirect
 pub struct KitsuneDirectV1Config {
@@ -37,6 +36,12 @@ pub type CloseCb = Box<dyn FnOnce(u32, &str) -> BoxFuture<'static, ()> + 'static
 
 /// run a v1 quick proxy instance, returning the url
 pub async fn new_quick_proxy_v1() -> KdResult<(TxUrl, KitsuneDirectDriver, CloseCb)> {
+    quick_proxy_at("kitsune-quic://0.0.0.0:0".into()).await
+}
+
+pub(crate) async fn quick_proxy_at(
+    bind_to: TxUrl,
+) -> KdResult<(TxUrl, KitsuneDirectDriver, CloseCb)> {
     use crate::dependencies::*;
     use kitsune_p2p_proxy::tx2::*;
     use kitsune_p2p_transport_quic::tx2::*;
@@ -59,10 +64,7 @@ pub async fn new_quick_proxy_v1() -> KdResult<(TxUrl, KitsuneDirectDriver, Close
     let f = tx2_proxy(f, conf).map_err(KdError::other)?;
 
     let mut proxy = f
-        .bind(
-            "kitsune-quic://0.0.0.0:0".into(),
-            tuning_params.implicit_timeout(),
-        )
+        .bind(bind_to, tuning_params.implicit_timeout())
         .await
         .map_err(KdError::other)?;
 
@@ -81,6 +83,13 @@ pub async fn new_quick_proxy_v1() -> KdResult<(TxUrl, KitsuneDirectDriver, Close
 pub async fn new_kitsune_direct_v1(
     conf: KitsuneDirectV1Config,
 ) -> KdResult<(KitsuneDirect, KitsuneDirectDriver)> {
+    direct_at(conf, None).await
+}
+
+pub(crate) async fn direct_at(
+    conf: KitsuneDirectV1Config,
+    bind_to: Option<kitsune_p2p_types::dependencies::url2::Url2>,
+) -> KdResult<(KitsuneDirect, KitsuneDirectDriver)> {
     let KitsuneDirectV1Config {
         persist,
         proxy,
@@ -93,7 +102,7 @@ pub async fn new_kitsune_direct_v1(
 
     sub_config.transport_pool.push(TransportConfig::Proxy {
         sub_transport: Box::new(TransportConfig::Quic {
-            bind_to: None,
+            bind_to,
             override_host: None,
             override_port: None,
         }),
@@ -110,8 +119,13 @@ pub async fn new_kitsune_direct_v1(
 
     let mut logic_chan = <LogicChan<()>>::new(tuning_params.concurrent_limit_per_thread);
 
-    let (srv, srv_evt) = new_srv(Default::default(), ui_port).await?;
-    let kdirect = Kd1::new(srv.clone(), persist, p2p);
+    let control_key =
+        ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &ring::rand::SystemRandom::new())
+            .map_err(|_| KdError::from("control key generation failed"))?;
+    let (srv, srv_evt) =
+        crate::srv::with_control_key(Default::default(), ui_port, Some(control_key.clone()))
+            .await?;
+    let kdirect = Kd1::new(srv.clone(), persist, p2p, control_key);
 
     logic_chan
         .handle()
@@ -143,7 +157,6 @@ pub async fn new_kitsune_direct_v1(
 struct Kd1Inner {
     srv: KdSrv,
     p2p: ghost_actor::GhostSender<actor::KitsuneP2p>,
-    auth_set: HashSet<Uniq>,
 }
 
 #[derive(Clone)]
@@ -151,6 +164,7 @@ struct Kd1 {
     uniq: Uniq,
     persist: KdPersist,
     inner: Share<Kd1Inner>,
+    control_key: ring::hmac::Key,
 }
 
 impl Kd1 {
@@ -158,15 +172,13 @@ impl Kd1 {
         srv: KdSrv,
         persist: KdPersist,
         p2p: ghost_actor::GhostSender<actor::KitsuneP2p>,
+        control_key: ring::hmac::Key,
     ) -> Arc<Self> {
         Arc::new(Self {
             uniq: Uniq::default(),
             persist,
-            inner: Share::new(Kd1Inner {
-                srv,
-                p2p,
-                auth_set: HashSet::new(),
-            }),
+            control_key,
+            inner: Share::new(Kd1Inner { srv, p2p }),
         })
     }
 }
@@ -216,19 +228,9 @@ impl AsKitsuneDirect for Kd1 {
     }
 
     fn bind_control_handle(&self) -> BoxFuture<'static, KdResult<(KdHnd, KdHndEvtStream)>> {
-        let ws_addr = self.get_ui_addr().unwrap();
-
-        // TODO - this should also be configured in v1 conf
-        let pass = sodoken::BufWriteSized::<4>::new_mem_locked().unwrap();
-        pass.write_lock().copy_from_slice(&[1, 2, 3, 4]);
-        let pass = pass.to_read_sized();
-
-        async move {
-            new_handle_ws(ws_addr, pass.into())
-                .await
-                .map_err(KdError::other)
-        }
-        .boxed()
+        let addr = self.get_ui_addr();
+        let key = self.control_key.clone();
+        async move { crate::handle_ws::connect_control(addr?, key).await }.boxed()
     }
 }
 
@@ -272,47 +274,17 @@ async fn handle_srv_events(
                             tracing::error!(?err, "http respond error");
                         }
                     }
-                    KdSrvEvt::WebsocketConnected { con } => {
-                        if let Err(err) = srv.websocket_send(con, KdApi::HelloReq {
-                            msg_id: "".to_string(),
-                            salt: vec![1, 2, 3, 4].into_boxed_slice().into(),
-                        }).await {
-                            tracing::error!(?err, "ws send error");
-                        }
-                    }
+                    // The service only registers authenticated control sockets.
+                    KdSrvEvt::WebsocketConnected { .. } => {}
                     KdSrvEvt::WebsocketMessage { con, data } => {
                         let msg_id = data.msg_id().to_string();
-                        if let KdApi::HelloRes { .. } = data {
-                            let _ = kdirect.inner.share_mut(|i, _| {
-                                i.auth_set.insert(con);
-                                Ok(())
-                            });
-                            return;
-                        }
-                        match kdirect.inner.share_mut(|i, _| {
-                            Ok(i.auth_set.contains(&con))
-                        }) {
-                            Ok(true) => (),
-                            _ => {
-                                if let Err(err) = srv.websocket_send(con, KdApi::ErrorRes {
-                                    msg_id,
-                                    reason: "unauthenticated".to_string(),
-                                }).await {
-                                    tracing::error!(?err, "ws send error");
-                                }
-                                return;
-                            }
-                        }
                         let exec = |msg_id, fut| async {
                             let res: KdResult<KdApi> = fut.await;
                             let api = match res {
                                 Ok(api) => api,
                                 Err(err) => {
                                     let reason = format!("{:?}", err);
-                                    KdApi::ErrorRes {
-                                        msg_id,
-                                        reason,
-                                    }
+                                    KdApi::ErrorRes { msg_id, reason }
                                 }
                             };
                             if let Err(err) = srv.websocket_send(con, api).await {
@@ -320,23 +292,25 @@ async fn handle_srv_events(
                             }
                         };
                         match data {
-                            KdApi::HelloRes { .. } => unreachable!(),
+                            KdApi::HelloReq { .. } | KdApi::HelloRes { .. } => return,
                             KdApi::User { user } => {
                                 tracing::debug!(?user, "recv user data");
                             }
-                            KdApi::KeypairGetOrCreateTaggedReq {
-                                msg_id,
-                                tag: _,
-                                ..
-                            } => {
+                            KdApi::KeypairGetOrCreateTaggedReq { msg_id, tag: _, .. } => {
                                 // TODO - tagging!!!
-                                exec(msg_id.clone(), async {
-                                    let pub_key = kdirect.persist.generate_signing_keypair().await.map_err(KdError::other)?;
-                                    Ok(KdApi::KeypairGetOrCreateTaggedRes {
-                                        msg_id,
-                                        pub_key,
-                                    })
-                                }.boxed()).await;
+                                exec(
+                                    msg_id.clone(),
+                                    async {
+                                        let pub_key = kdirect
+                                            .persist
+                                            .generate_signing_keypair()
+                                            .await
+                                            .map_err(KdError::other)?;
+                                        Ok(KdApi::KeypairGetOrCreateTaggedRes { msg_id, pub_key })
+                                    }
+                                    .boxed(),
+                                )
+                                .await;
                             }
                             KdApi::AppJoinReq {
                                 msg_id,
@@ -344,26 +318,42 @@ async fn handle_srv_events(
                                 agent,
                                 ..
                             } => {
-                                exec(msg_id.clone(), async {
-                                    kdirect.inner.share_mut(|i, _| {
-                                        Ok(i.p2p.join(root.to_kitsune_space(), agent.to_kitsune_agent()))
-                                    }).map_err(KdError::other)?.await.map_err(KdError::other)?;
-                                    Ok(KdApi::AppJoinRes {
-                                        msg_id,
-                                    })
-                                }.boxed()).await;
+                                exec(
+                                    msg_id.clone(),
+                                    async {
+                                        kdirect
+                                            .inner
+                                            .share_mut(|i, _| {
+                                                Ok(i.p2p.join(
+                                                    root.to_kitsune_space(),
+                                                    agent.to_kitsune_agent(),
+                                                ))
+                                            })
+                                            .map_err(KdError::other)?
+                                            .await
+                                            .map_err(KdError::other)?;
+                                        Ok(KdApi::AppJoinRes { msg_id })
+                                    }
+                                    .boxed(),
+                                )
+                                .await;
                             }
                             KdApi::AgentInfoStoreReq {
-                                msg_id,
-                                agent_info,
-                                ..
+                                msg_id, agent_info, ..
                             } => {
-                                exec(msg_id.clone(), async {
-                                    kdirect.persist.store_agent_info(agent_info).await.map_err(KdError::other)?;
-                                    Ok(KdApi::AgentInfoStoreRes {
-                                        msg_id,
-                                    })
-                                }.boxed()).await;
+                                exec(
+                                    msg_id.clone(),
+                                    async {
+                                        kdirect
+                                            .persist
+                                            .store_agent_info(agent_info)
+                                            .await
+                                            .map_err(KdError::other)?;
+                                        Ok(KdApi::AgentInfoStoreRes { msg_id })
+                                    }
+                                    .boxed(),
+                                )
+                                .await;
                             }
                             KdApi::AgentInfoGetReq {
                                 msg_id,
@@ -371,26 +361,37 @@ async fn handle_srv_events(
                                 agent,
                                 ..
                             } => {
-                                exec(msg_id.clone(), async {
-                                    let agent_info = kdirect.persist.get_agent_info(root, agent).await.map_err(KdError::other)?;
-                                    Ok(KdApi::AgentInfoGetRes {
-                                        msg_id,
-                                        agent_info,
-                                    })
-                                }.boxed()).await;
+                                exec(
+                                    msg_id.clone(),
+                                    async {
+                                        let agent_info = kdirect
+                                            .persist
+                                            .get_agent_info(root, agent)
+                                            .await
+                                            .map_err(KdError::other)?;
+                                        Ok(KdApi::AgentInfoGetRes { msg_id, agent_info })
+                                    }
+                                    .boxed(),
+                                )
+                                .await;
                             }
-                            KdApi::AgentInfoQueryReq {
-                                msg_id,
-                                root,
-                                ..
-                            } => {
-                                exec(msg_id.clone(), async {
-                                    let agent_info_list = kdirect.persist.query_agent_info(root).await.map_err(KdError::other)?;
-                                    Ok(KdApi::AgentInfoQueryRes {
-                                        msg_id,
-                                        agent_info_list,
-                                    })
-                                }.boxed()).await;
+                            KdApi::AgentInfoQueryReq { msg_id, root, .. } => {
+                                exec(
+                                    msg_id.clone(),
+                                    async {
+                                        let agent_info_list = kdirect
+                                            .persist
+                                            .query_agent_info(root)
+                                            .await
+                                            .map_err(KdError::other)?;
+                                        Ok(KdApi::AgentInfoQueryRes {
+                                            msg_id,
+                                            agent_info_list,
+                                        })
+                                    }
+                                    .boxed(),
+                                )
+                                .await;
                             }
                             KdApi::MessageSendReq {
                                 msg_id,
@@ -401,26 +402,41 @@ async fn handle_srv_events(
                                 binary,
                                 ..
                             } => {
-                                exec(msg_id.clone(), async {
-                                    let space = root.to_kitsune_space();
-                                    let to_agent = to_agent.to_kitsune_agent();
-                                    let from_agent = from_agent.to_kitsune_agent();
-                                    let content = content.to_string().into_bytes();
-                                    let mut payload = Vec::with_capacity(4 + content.len() + binary.len());
-                                    let binary_len = (binary.len() as u32).to_le_bytes();
-                                    payload.extend_from_slice(&binary_len);
-                                    payload.extend_from_slice(&binary);
-                                    payload.extend_from_slice(&content);
-                                    let res = kdirect.inner.share_mut(move |i, _| {
-                                        Ok(i.p2p.rpc_single(space, to_agent, from_agent, payload, None))
-                                    }).map_err(KdError::other)?.await.map_err(KdError::other)?;
-                                    if res != b"success" {
-                                        return Err(format!("unexpected: {}", String::from_utf8_lossy(&res)).into());
+                                exec(
+                                    msg_id.clone(),
+                                    async {
+                                        let space = root.to_kitsune_space();
+                                        let to_agent = to_agent.to_kitsune_agent();
+                                        let from_agent = from_agent.to_kitsune_agent();
+                                        let content = content.to_string().into_bytes();
+                                        let mut payload =
+                                            Vec::with_capacity(4 + content.len() + binary.len());
+                                        let binary_len = (binary.len() as u32).to_le_bytes();
+                                        payload.extend_from_slice(&binary_len);
+                                        payload.extend_from_slice(&binary);
+                                        payload.extend_from_slice(&content);
+                                        let res = kdirect
+                                            .inner
+                                            .share_mut(move |i, _| {
+                                                Ok(i.p2p.rpc_single(
+                                                    space, to_agent, from_agent, payload, None,
+                                                ))
+                                            })
+                                            .map_err(KdError::other)?
+                                            .await
+                                            .map_err(KdError::other)?;
+                                        if res != b"success" {
+                                            return Err(format!(
+                                                "unexpected: {}",
+                                                String::from_utf8_lossy(&res)
+                                            )
+                                            .into());
+                                        }
+                                        Ok(KdApi::MessageSendRes { msg_id })
                                     }
-                                    Ok(KdApi::MessageSendRes {
-                                        msg_id,
-                                    })
-                                }.boxed()).await;
+                                    .boxed(),
+                                )
+                                .await;
                             }
                             KdApi::EntryAuthorReq {
                                 msg_id,
@@ -430,20 +446,34 @@ async fn handle_srv_events(
                                 binary,
                                 ..
                             } => {
-                                exec(msg_id.clone(), async {
-                                    if author != content.author {
-                                        return Err("author mismatch".into());
+                                exec(
+                                    msg_id.clone(),
+                                    async {
+                                        if author != content.author {
+                                            return Err("author mismatch".into());
+                                        }
+                                        let entry_signed = KdEntrySigned::from_content_with_binary(
+                                            &kdirect.persist,
+                                            content,
+                                            &binary,
+                                        )
+                                        .await?;
+                                        // TODO - someday this should actually
+                                        //        publish... for now, we are just
+                                        //        relying on gossip
+                                        kdirect
+                                            .persist
+                                            .store_entry(root, author, entry_signed.clone())
+                                            .await
+                                            .map_err(KdError::other)?;
+                                        Ok(KdApi::EntryAuthorRes {
+                                            msg_id,
+                                            entry_signed,
+                                        })
                                     }
-                                    let entry_signed = KdEntrySigned::from_content_with_binary(&kdirect.persist, content, &binary).await?;
-                                    // TODO - someday this should actually
-                                    //        publish... for now, we are just
-                                    //        relying on gossip
-                                    kdirect.persist.store_entry(root, author, entry_signed.clone()).await.map_err(KdError::other)?;
-                                    Ok(KdApi::EntryAuthorRes {
-                                        msg_id,
-                                        entry_signed,
-                                    })
-                                }.boxed()).await;
+                                    .boxed(),
+                                )
+                                .await;
                             }
                             KdApi::EntryGetReq {
                                 msg_id,
@@ -452,30 +482,40 @@ async fn handle_srv_events(
                                 hash,
                                 ..
                             } => {
-                                exec(msg_id.clone(), async {
-                                    let entry_signed = kdirect.persist.get_entry(root, agent, hash).await.map_err(KdError::other)?;
-                                    Ok(KdApi::EntryGetRes {
-                                        msg_id,
-                                        entry_signed,
-                                    })
-                                }.boxed()).await;
+                                exec(
+                                    msg_id.clone(),
+                                    async {
+                                        let entry_signed = kdirect
+                                            .persist
+                                            .get_entry(root, agent, hash)
+                                            .await
+                                            .map_err(KdError::other)?;
+                                        Ok(KdApi::EntryGetRes {
+                                            msg_id,
+                                            entry_signed,
+                                        })
+                                    }
+                                    .boxed(),
+                                )
+                                .await;
                             }
-                            KdApi::EntryGetChildrenReq {
-                                //msg_id,
-                                //root,
-                                //parent,
-                                //kind,
-                                ..
-                            } => {
-                                // TODO -- FIXME
-                                unimplemented!("TODO")
+                            KdApi::EntryGetChildrenReq { .. } => {
+                                let _ = srv
+                                    .websocket_send(
+                                        con,
+                                        KdApi::ErrorRes {
+                                            msg_id,
+                                            reason: "entryGetChildren is unsupported".into(),
+                                        },
+                                    )
+                                    .await;
                             }
                             oth => {
                                 let reason = format!("unexpected {}", oth);
-                                if let Err(err) = srv.websocket_send(con, KdApi::ErrorRes {
-                                    msg_id,
-                                    reason,
-                                }).await {
+                                if let Err(err) = srv
+                                    .websocket_send(con, KdApi::ErrorRes { msg_id, reason })
+                                    .await
+                                {
                                     tracing::error!(?err, "ws send error");
                                 }
                             }

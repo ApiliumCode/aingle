@@ -24,6 +24,9 @@ anyhow = "1.0"
 futures = "0.3"
 aingle_cli_bundle = { path = "../ai_bundle", version = "0.0.1" }
 aingle_cli_sandbox = { path = "../ai_sandbox", version = "0.0.1" }
-observability = { version = "0.1", package = "aingle-observability" }
-structopt = "0.3"
+observability = { version = "0.1.0", package = "aingle-observability", path = "../aingle_keystore/vendor/aingle-observability" }
+clap = { version = "4.5", features = ["derive", "env"] }
 tokio = { version = "1", features = [ "full" ] }
+
+[patch.crates-io]
+aingle_middleware_bytes = { path = "../aingle_sqlite/vendor/aingle_middleware_bytes" }

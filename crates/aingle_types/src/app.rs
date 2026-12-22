@@ -625,7 +625,7 @@ impl AppSlot {
 }
 
 #[cfg(test)]
-mod tests {
+mod app_tests {
     use super::{ActiveApp, AppSlot};
     use crate::prelude::*;
     use ::ai_fixt::prelude::*;

@@ -7,7 +7,10 @@ use kitsune_p2p_direct_api::kd_sys_kind::{self, *};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_direct_sanity() {
-    let (proxy, driver, proxy_close) = new_quick_proxy_v1().await.unwrap();
+    let bind = kitsune_p2p_types::dependencies::url2::url2!("kitsune-quic://127.0.0.1:0");
+    let (proxy, driver, proxy_close) = crate::v1::quick_proxy_at(bind.clone().into())
+        .await
+        .unwrap();
     tokio::task::spawn(driver);
 
     let conf = KitsuneDirectV1Config {
@@ -16,18 +19,17 @@ async fn test_direct_sanity() {
         ui_port: 0,
     };
 
-    let (kd, driver) = new_kitsune_direct_v1(conf).await.unwrap();
+    let (kd, driver) = crate::v1::direct_at(conf, Some(bind)).await.unwrap();
 
     tokio::task::spawn(driver);
 
     let ws_addr = kd.get_ui_addr().unwrap();
     println!("ws_addr: {}", ws_addr);
 
-    let pass = sodoken::BufWriteSized::<4>::new_mem_locked().unwrap();
-    pass.write_lock().copy_from_slice(&[1, 2, 3, 4]);
-    let pass = pass.to_read_sized();
-
-    let (hnd, mut hnd_evt) = new_handle_ws(ws_addr, pass.into()).await.unwrap();
+    let mut unrelated = sodoken::LockedArray::new(32).unwrap();
+    sodoken::random::randombytes_buf(&mut unrelated.lock()).unwrap();
+    assert!(new_handle_ws(ws_addr, unrelated).await.is_err());
+    let (hnd, mut hnd_evt) = kd.bind_control_handle().await.unwrap();
 
     let (m_s, mut m_r) = tokio::sync::mpsc::channel(32);
     tokio::task::spawn(async move {
@@ -120,4 +122,25 @@ async fn test_direct_sanity() {
     proxy_close(0, "").await;
     hnd.close(0, "").await;
     kd.close(0, "").await;
+}
+
+#[tokio::test]
+async fn signing_and_hashes_match_the_direct_wire_format() {
+    let store = new_persist_mem();
+    let author = store.generate_signing_keypair().await.unwrap();
+    let data = b"kitsune-direct-test";
+    let sig = store.sign(author.clone(), data).await.unwrap();
+    assert!(
+        author
+            .verify_signature(data.to_vec().into(), sig.clone())
+            .await
+    );
+    assert!(!author.verify_signature(b"other".to_vec().into(), sig).await);
+    // BLAKE2b-256 plus the folded 16-byte location digest.
+    let expected: KdHash = [
+        127, 199, 170, 11, 11, 195, 243, 241, 171, 21, 121, 35, 186, 110, 108, 63, 20, 219, 97, 94,
+        39, 195, 140, 61, 32, 17, 127, 5, 132, 1, 151, 24, 255, 164, 226, 102,
+    ]
+    .into();
+    assert_eq!(KdHash::from_data(data).await.unwrap(), expected);
 }

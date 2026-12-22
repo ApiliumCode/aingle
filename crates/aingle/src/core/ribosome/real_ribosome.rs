@@ -88,12 +88,7 @@ use std::sync::Arc;
 use wasmer::{AsStoreMut, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module, Store};
 
 /// Global module cache for compiled WASM modules
-static MODULE_CACHE: Lazy<ModuleCache> = Lazy::new(|| {
-    // Use a filesystem cache path based on the data directory
-    let cache_path = directories::ProjectDirs::from("ai", "aingle", "aingle")
-        .map(|dirs| dirs.cache_dir().join("wasm_cache"));
-    ModuleCache::new(cache_path)
-});
+static MODULE_CACHE: Lazy<ModuleCache> = Lazy::new(ModuleCache::default);
 
 /// The only RealRibosome is a Wasm ribosome.
 /// note that this is cloned on every invocation so keep clones cheap!
@@ -160,45 +155,8 @@ impl RealRibosome {
         let instance = Instance::new(&mut store, &module, &imports)
             .map_err(|e| RibosomeError::WasmError(WasmError::Guest(e.to_string())))?;
 
-        // Initialize the Env with memory, allocate, and deallocate from instance exports
-        {
-            let memory = instance
-                .exports
-                .get_memory("memory")
-                .map_err(|e| {
-                    RibosomeError::WasmError(WasmError::Guest(format!(
-                        "Failed to get memory: {}",
-                        e
-                    )))
-                })?
-                .clone();
-
-            let allocate = instance
-                .exports
-                .get_typed_function::<i32, i32>(&store, "__ai__allocate_1")
-                .map_err(|e| {
-                    RibosomeError::WasmError(WasmError::Guest(format!(
-                        "Failed to get allocate: {}",
-                        e
-                    )))
-                })?;
-
-            let deallocate = instance
-                .exports
-                .get_typed_function::<(i32, i32), ()>(&store, "__ai__deallocate_1")
-                .map_err(|e| {
-                    RibosomeError::WasmError(WasmError::Guest(format!(
-                        "Failed to get deallocate: {}",
-                        e
-                    )))
-                })?;
-
-            // Update the Env in the FunctionEnv
-            let env_mut = func_env.as_mut(&mut store);
-            env_mut.env.memory = Some(memory);
-            env_mut.env.allocate = Some(allocate);
-            env_mut.env.deallocate = Some(deallocate);
-        }
+        let env = Env::from_instance(&store, &instance)?;
+        func_env.as_mut(&mut store).env = env;
 
         Ok((store, instance))
     }

@@ -180,124 +180,54 @@ mod tests {
         assert_eq!(result[0].i64(), Some(20010));
     }
 
-    /// Load the actual test_wasm_zome_info.wasm and try to call __zome_info via table
+    /// Exercise a compiled ADK guest, including an indirect host call and its reply.
     #[test]
     fn test_real_wasm_zome_info() {
-        use std::fs;
-        use wasmer::{Engine, Imports};
+        use ::ai_fixt::prelude::*;
+        use aingle_types::prelude::SafWasm;
+        use aingle_wasm_test_utils::TestWasm;
+        use aingle_wasmer_host::{guest, Env, ModuleCache};
+        use aingle_zome_types::prelude::*;
+        use std::sync::Arc;
+        use wasmer::{AsStoreMut, Imports, RuntimeError};
 
-        let wasm_path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../test_utils/wasm/wasm_workspace/target/wasm32-unknown-unknown/release/test_wasm_zome_info.wasm"
-        );
-
-        let wasm_bytes = fs::read(wasm_path).expect("Failed to read WASM file");
-        println!("Loaded WASM file: {} bytes", wasm_bytes.len());
-
-        let engine = Engine::default();
-        let mut store = Store::new(engine);
-        let env = TestEnv::default();
-        let func_env = FunctionEnv::new(&mut store, env);
-
-        let module = Module::new(&store, &wasm_bytes).expect("Failed to create module");
-
-        // Create all required imports with the same signature (i32, i32) -> i64
+        let wasm: SafWasm = TestWasm::ZomeInfo.into();
+        let cache = ModuleCache::default();
+        let module = cache.get([0; 32], &wasm.code()).unwrap();
+        let mut store = Store::new(cache.engine().clone());
+        let env = FunctionEnv::new(&mut store, Env::default());
+        let expected = fixt!(ZomeInfo);
         let mut imports = Imports::new();
-
-        // Helper to create a host function
-        let create_host_fn =
-            |store: &mut Store, func_env: &FunctionEnv<TestEnv>, name: &'static str| {
+        for import in module.imports() {
+            let function = if import.name() == "__zome_info" {
+                let info = expected.clone();
                 Function::new_typed_with_env(
-                    store,
-                    func_env,
-                    move |mut _env: FunctionEnvMut<TestEnv>,
-                          _ptr: i32,
-                          _len: i32|
-                          -> Result<i64, wasmer::RuntimeError> {
-                        println!("Host function {} called", name);
-                        // Return success result (would normally be ptr/len encoded)
-                        Ok(0)
+                    &mut store,
+                    &env,
+                    move |mut env: FunctionEnvMut<Env>, ptr: i32, len: i32| {
+                        let (data, mut store) = env.data_and_store_mut();
+                        data.consume_guest_input::<()>(&mut store, ptr as u32, len as u32)
+                            .map_err(|error| RuntimeError::new(error.to_string()))?;
+                        data.move_data_to_guest(&mut store, &info)
+                            .map(|packed| packed as i64)
+                            .map_err(|error| RuntimeError::new(error.to_string()))
                     },
                 )
+            } else {
+                Function::new_typed(&mut store, |_: i32, _: i32| -> Result<i64, RuntimeError> {
+                    Err(RuntimeError::new("unexpected host call"))
+                })
             };
-
-        // Define all imports the module needs
-        let import_names = [
-            "__get_agent_activity",
-            "__query",
-            "__sign",
-            "__sign_ephemeral",
-            "__verify_signature",
-            "__create",
-            "__update",
-            "__delete",
-            "__hash_entry",
-            "__get",
-            "__get_details",
-            "__agent_info",
-            "__app_info",
-            "__saf_info",
-            "__zome_info",
-            "__call_info",
-            "__create_link",
-            "__delete_link",
-            "__get_links",
-            "__get_link_details",
-            "__call",
-            "__call_remote",
-            "__emit_signal",
-            "__remote_signal",
-            "__random_bytes",
-            "__sys_time",
-            "__schedule",
-            "__sleep",
-            "__trace",
-            "__create_x25519_keypair",
-            "__x_salsa20_poly1305_decrypt",
-            "__x_salsa20_poly1305_encrypt",
-            "__x_25519_x_salsa20_poly1305_encrypt",
-            "__x_25519_x_salsa20_poly1305_decrypt",
-        ];
-
-        for name in import_names {
-            imports.define("env", name, create_host_fn(&mut store, &func_env, name));
+            imports.define(import.module(), import.name(), function);
         }
 
-        println!("Attempting to instantiate module...");
-        let instance = Instance::new(&mut store, &module, &imports);
-
-        match instance {
-            Ok(inst) => {
-                println!("Module instantiated successfully!");
-
-                // Try to get and call the __ai__allocate_1 function to verify basics work
-                match inst.exports.get_function("__ai__allocate_1") {
-                    Ok(alloc) => {
-                        println!("Found __ai__allocate_1, calling...");
-                        let result = alloc.call(&mut store, &[Value::I32(100)]);
-                        println!("__ai__allocate_1 result: {:?}", result);
-                    }
-                    Err(e) => println!("Could not get __ai__allocate_1: {}", e),
-                }
-
-                // Now try to call the zome_info export if it exists
-                match inst.exports.get_function("zome_info") {
-                    Ok(func) => {
-                        println!("Found zome_info export, attempting to call...");
-                        // The function expects (ptr, len) and returns i64
-                        let result = func.call(&mut store, &[Value::I32(0), Value::I32(0)]);
-                        match result {
-                            Ok(r) => println!("zome_info returned: {:?}", r),
-                            Err(e) => println!("zome_info call FAILED: {}", e),
-                        }
-                    }
-                    Err(e) => println!("Could not get zome_info: {}", e),
-                }
-            }
-            Err(e) => {
-                panic!("Failed to instantiate module: {}", e);
-            }
-        }
+        let instance = Arc::new(Instance::new(&mut store, &module, &imports).unwrap());
+        let guest_env = Env::from_instance(&store, &instance).unwrap();
+        *env.as_mut(&mut store) = guest_env;
+        let input = aingle_middleware_bytes::encode(&()).unwrap();
+        let bytes = guest::call(&mut store.as_store_mut(), instance, "zome_info", input).unwrap();
+        let actual: ZomeInfo = aingle_middleware_bytes::decode(&bytes).unwrap();
+        assert_eq!(actual, expected);
     }
 
     /// Test with multiple imports and a larger table - mirrors real aingle scenario

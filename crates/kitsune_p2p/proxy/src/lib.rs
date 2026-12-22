@@ -12,18 +12,8 @@ use kitsune_p2p_types::dependencies::ghost_actor;
 use kitsune_p2p_types::dependencies::url2;
 use kitsune_p2p_types::metrics::metric_task;
 use kitsune_p2p_types::transport::*;
-use lair_keystore_api::actor::*;
+use kitsune_p2p_types::{tls::cert_digest, CertDigest};
 use std::sync::Arc;
-
-pub(crate) fn blake2b_32(data: &[u8]) -> Vec<u8> {
-    blake2b_simd::Params::new()
-        .hash_length(32)
-        .to_state()
-        .update(data)
-        .finalize()
-        .as_bytes()
-        .to_vec()
-}
 
 pub mod tx2;
 
@@ -37,6 +27,7 @@ mod wire_read;
 mod wire_write;
 
 mod tls_cli;
+pub mod tls_file;
 mod tls_srv;
 
 #[cfg(test)]

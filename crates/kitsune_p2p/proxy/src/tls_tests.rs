@@ -94,3 +94,39 @@ async fn tls_server_and_client_inner() -> TransportResult<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn tls_client_rejects_an_unexpected_leaf() -> TransportResult<()> {
+    let server = TlsConfig::new_ephemeral().await?;
+    let client = TlsConfig::new_ephemeral().await?;
+    let (server_config, _) = gen_tls_configs(&server, Default::default())?;
+    let (_, client_config) = gen_tls_configs(&client, Default::default())?;
+    let (events, _incoming) = futures::channel::mpsc::channel(10);
+    let (server_send, client_recv) = futures::channel::mpsc::channel(10);
+    let (client_send, server_recv) = futures::channel::mpsc::channel(10);
+    tls_srv::spawn_tls_server(
+        "server".into(),
+        url2::url2!("srv://localhost"),
+        server_config,
+        events,
+        server_send,
+        server_recv,
+    );
+    let ((send, recv), _peer) = kitsune_p2p_types::transport::create_transport_channel_pair();
+    let wrong = ProxyUrl::new("srv://localhost", client.cert_digest)?;
+    let result = tls_cli::spawn_tls_client(
+        "client".into(),
+        wrong,
+        client_config,
+        send,
+        recv,
+        client_send,
+        client_recv,
+    );
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), result)
+        .await
+        .expect("TLS handshake stalled")
+        .expect("no handshake result");
+    assert!(result.unwrap_err().to_string().contains("expected remote"));
+    Ok(())
+}

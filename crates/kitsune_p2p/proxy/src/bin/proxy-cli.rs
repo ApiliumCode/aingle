@@ -1,6 +1,7 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
+use clap::Parser;
 use futures::stream::StreamExt;
 use kitsune_p2p_proxy::*;
 use kitsune_p2p_transport_quic::*;
@@ -8,17 +9,20 @@ use kitsune_p2p_types::config::KitsuneP2pTuningParams;
 use kitsune_p2p_types::dependencies::ghost_actor;
 use kitsune_p2p_types::metrics::metric_task;
 use kitsune_p2p_types::transport::*;
-use structopt::StructOpt;
 
 /// Option Parsing
-#[derive(structopt::StructOpt, Debug)]
-#[structopt(name = "proxy-cli")]
+#[derive(clap::Parser, Debug)]
+#[command(name = "proxy-cli")]
 pub struct Opt {
     /// kitsune-proxy Url to connect to.
     pub proxy_url: String,
 
+    /// Local QUIC address to bind before contacting the proxy.
+    #[arg(short = 'b', long)]
+    pub bind_to: Option<String>,
+
     /// If you would like to keep pinging, set an interval here.
-    #[structopt(short = "t", long)]
+    #[arg(short = 't', long)]
     pub time_interval_ms: Option<u64>,
 }
 
@@ -36,11 +40,18 @@ async fn main() {
 }
 
 async fn inner() -> TransportResult<()> {
-    let opt = Opt::from_args();
+    let opt = Opt::parse();
 
     let tuning_params = KitsuneP2pTuningParams::default();
 
-    let (listener, events) = spawn_transport_listener_quic(ConfigListenerQuic::default()).await?;
+    let mut config = ConfigListenerQuic::default();
+    if let Some(addr) = opt.bind_to {
+        config.bind_to = Some(
+            kitsune_p2p_types::dependencies::url2::try_url2!("{}", addr)
+                .map_err(TransportError::other)?,
+        );
+    }
+    let (listener, events) = spawn_transport_listener_quic(config).await?;
 
     let proxy_config = ProxyConfig::local_proxy_server(
         TlsConfig::new_ephemeral().await?,
@@ -63,7 +74,7 @@ async fn inner() -> TransportResult<()> {
         <Result<(), ()>>::Ok(())
     });
 
-    let proxy_url = ProxyUrl::from(&opt.proxy_url);
+    let proxy_url = ProxyUrl::from_full(&opt.proxy_url)?;
 
     loop {
         println!("# Attempting to connect to {}", proxy_url);

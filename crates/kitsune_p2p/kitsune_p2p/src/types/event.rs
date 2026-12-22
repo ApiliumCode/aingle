@@ -4,7 +4,7 @@
 //! Definitions for events emited from the KitsuneP2p actor.
 
 use crate::types::agent_store::AgentInfoSigned;
-use std::{sync::Arc, time::SystemTime};
+use std::sync::Arc;
 
 /// Gather a list of op-hashes from our implementor that meet criteria.
 #[derive(Debug)]

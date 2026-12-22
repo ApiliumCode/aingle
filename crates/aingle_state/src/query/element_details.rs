@@ -43,7 +43,7 @@ impl Query for GetElementDetailsQuery {
         "
         .into()
     }
-    fn params(&self) -> Vec<Params> {
+    fn params(&self) -> Vec<Params<'_>> {
         let params = named_params! {
             ":create_type": SgdOpType::StoreElement,
             ":delete_type": SgdOpType::RegisterDeletedBy,

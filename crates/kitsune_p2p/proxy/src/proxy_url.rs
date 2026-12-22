@@ -30,6 +30,7 @@ pub struct ProxyUrl {
     #[as_ref]
     full: url2::Url2,
     base: url2::Url2,
+    digest: CertDigest,
 }
 
 impl ProxyUrl {
@@ -47,6 +48,11 @@ impl ProxyUrl {
             };
         }
         let full = url2::try_url2!("{}", full).map_err(|_| err!("parse"))?;
+        let digest = full
+            .host_str()
+            .ok_or_else(|| err!("missing peer identity"))?
+            .parse::<CertDigest>()
+            .map_err(|_| err!("invalid peer identity"))?;
         let base_scheme = match full.path_segments() {
             None => return Err(err!("read scheme")),
             Some(mut s) => match s.next() {
@@ -93,7 +99,7 @@ impl ProxyUrl {
         }
         base.set_query(full.query());
         base.set_fragment(full.fragment());
-        Ok(Self { full, base })
+        Ok(Self { full, base, digest })
     }
 
     /// Create a new proxy url from a base + tls cert digest.
@@ -131,15 +137,16 @@ impl ProxyUrl {
         }
         full.set_query(base.query());
         full.set_fragment(base.fragment());
-        Ok(Self { full, base })
+        Ok(Self {
+            full,
+            base,
+            digest: cert_digest,
+        })
     }
 
     /// Extract the cert digest from the url
     pub fn digest(&self) -> CertDigest {
-        let digest = URL_SAFE_NO_PAD
-            .decode(self.full.host_str().unwrap())
-            .unwrap();
-        digest.into()
+        self.digest.clone()
     }
 
     /// Get a short-hash / first six characters of tls digest for logging
@@ -221,6 +228,19 @@ mod tests {
     const TEST_BASE: &str = "kitsune-quic://bob:pass@1.2.3.4:443/yada1/yada2?c=bla&t=EugO96mIgrCph7QMpqJkkI5BPY5GuIP7JcCshnwh8FY&j=bla#bla";
 
     #[test]
+    fn refuses_missing_or_malformed_peer_identity() {
+        for digest in [
+            "",
+            "AA",
+            "bad!",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        ] {
+            let url = format!("kitsune-proxy://{}/kitsune-quic/h/127.0.0.1/--", digest);
+            assert!(ProxyUrl::from_full(&url).is_err());
+        }
+    }
+
+    #[test]
     fn proxy_url_from_full() {
         let u = ProxyUrl::from_full(TEST_FULL).unwrap();
         assert_eq!(TEST_FULL, u.as_full_str());
@@ -229,8 +249,8 @@ mod tests {
 
     #[test]
     fn proxy_url_from_base() {
-        let cert_digest = URL_SAFE_NO_PAD.decode(TEST_CERT).unwrap();
-        let u = ProxyUrl::new(TEST_BASE, cert_digest.into()).unwrap();
+        let cert_digest = TEST_CERT.parse::<CertDigest>().unwrap();
+        let u = ProxyUrl::new(TEST_BASE, cert_digest).unwrap();
         assert_eq!(TEST_FULL, u.as_full_str());
         assert_eq!(TEST_BASE, u.as_base_str());
     }

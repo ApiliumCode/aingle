@@ -121,7 +121,7 @@ impl LinksQuery {
         delete_query
     }
 
-    pub fn params(&self) -> Vec<Params> {
+    pub fn params(&self) -> Vec<Params<'_>> {
         {
             named_params! {
                 ":create": SgdOpType::RegisterAddLink,
@@ -163,7 +163,7 @@ impl Query for GetLinksQuery {
         self.query.query()
     }
 
-    fn params(&self) -> Vec<Params> {
+    fn params(&self) -> Vec<Params<'_>> {
         self.query.params()
     }
 

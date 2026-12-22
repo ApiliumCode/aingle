@@ -31,13 +31,13 @@ pub fn generate(
     msg!("Config {:?}", config);
     msg!(
         "Created directory at: {} {}",
-        ansi_term::Style::new()
+        nu_ansi_term::Style::new()
             .bold()
             .underline()
-            .on(ansi_term::Color::Fixed(254))
-            .fg(ansi_term::Color::Fixed(4))
+            .on(nu_ansi_term::Color::Fixed(254))
+            .fg(nu_ansi_term::Color::Fixed(4))
             .paint(dir.display().to_string()),
-        ansi_term::Style::new()
+        nu_ansi_term::Style::new()
             .bold()
             .paint("Keep this path to rerun the same sandbox")
     );

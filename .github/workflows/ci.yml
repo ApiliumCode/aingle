@@ -475,11 +475,43 @@ jobs:
         run: cargo check -p aingle_minimal --features hw_wallet
         continue-on-error: true  # HID may require USB permissions
 
+  # These workspaces have independent dependency graphs and MSRVs.
+  # Keep the newer compiler out of the release workspace.
+  legacy-runtime:
+    name: Standalone runtime
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/standalone
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install runtime toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.0"
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsodium-dev libssl-dev pkg-config perl
+      - name: Verify the Lair conversion and service binaries
+        run: |
+          cargo build --locked --manifest-path tools/lair_migrate/Cargo.toml --workspace --bins
+          cargo test --locked --manifest-path tools/lair_migrate/Cargo.toml -p aingle-lair-migrate -- --test-threads=1
+      - name: Exercise Lair IPC and the standalone command tree
+        run: |
+          cargo test --locked --manifest-path crates/aingle_keystore/Cargo.toml
+          cargo test --locked --manifest-path crates/ai/Cargo.toml --lib
+      - name: Check loopback control authentication
+        run: cargo test --locked --manifest-path crates/kitsune_p2p/direct/Cargo.toml --lib -- --test-threads=1
+      - name: Exercise the native Wasmer host
+        run: cargo +1.99.0 test --locked --manifest-path crates/aingle/Cargo.toml -p aingle_wasmer_host --lib
+
   # All required checks must pass
   ci-success:
     name: CI Success
     runs-on: ubuntu-latest
-    needs: [msrv, fmt, clippy, build, test, test-features, docs, feature-check, security-audit]
+    needs: [msrv, fmt, clippy, build, test, test-features, docs, feature-check, security-audit, legacy-runtime]
     if: always()
     steps:
       - name: Check all jobs passed
@@ -497,6 +529,11 @@ jobs:
 
           if [ "${{ needs.security-audit.result }}" != "success" ]; then
             echo "::error::Dependency audit failed"
+            exit 1
+          fi
+
+          if [ "${{ needs.legacy-runtime.result }}" != "success" ]; then
+            echo "::error::Standalone runtime checks failed"
             exit 1
           fi
 

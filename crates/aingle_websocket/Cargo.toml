@@ -11,12 +11,11 @@ edition = "2018"
 
 [dependencies]
 futures = "0.3"
-ghost_actor = "0.3.0-alpha.1"
+ghost_actor = { version = "0.3.0-alpha.6", path = "../aingle_keystore/vendor/ghost_actor" }
 aingle_middleware_bytes = "=0.0.3"
 nanoid = "0.4"
-net2 = "0.2"
 parking_lot = "0.12"
-must_future = "0.1"
+must_future = { version = "0.1.2", path = "../aingle_keystore/vendor/must_future" }
 serde = { version = "1", features = [ "derive" ] }
 serde_bytes = "0.11"
 stream-cancel = "0.8.0"
@@ -31,11 +30,13 @@ url2 = "0.0.6"
 
 [dev-dependencies]
 aingle_types = { version = "=0.0.1", path = "../aingle_types" }
-linefeed = "0.6"
 unwrap_to = "0.1.0"
-observability = { version = "0.1", package = "aingle-observability" }
+observability = { version = "0.1.0", package = "aingle-observability", path = "../aingle_keystore/vendor/aingle-observability" }
 criterion = "0.5"
 
 [[bench]]
 name = "bench"
 harness = false
+
+[patch.crates-io]
+aingle_middleware_bytes = { path = "../aingle_sqlite/vendor/aingle_middleware_bytes" }

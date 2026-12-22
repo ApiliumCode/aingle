@@ -11,31 +11,59 @@ use kitsune_p2p_types::config::KitsuneP2pTuningParams;
 use kitsune_p2p_types::tx2::tx2_utils::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use tokio_tungstenite::tungstenite;
 
-/// Create a new KitsuneDirect controller handle over the websocket channel.
+/// Authenticate a loopback controller with a 32-byte instance key.
+/// For a local v1 node use KitsuneDirect::bind_control_handle instead.
 pub async fn new_handle_ws(
     ws_addr: std::net::SocketAddr,
-    _connect_passphrase: sodoken::BufRead,
+    mut control_key: sodoken::LockedArray,
 ) -> KdResult<(KdHnd, KdHndEvtStream)> {
+    if control_key.lock().len() != 32 {
+        return Err("expected a 32-byte control key".into());
+    }
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &control_key.lock());
+    connect_control(ws_addr, key).await
+}
+
+pub(crate) async fn connect_control(
+    ws_addr: std::net::SocketAddr,
+    key: ring::hmac::Key,
+) -> KdResult<(KdHnd, KdHndEvtStream)> {
+    if !ws_addr.ip().is_loopback() {
+        return Err("control sockets require loopback".into());
+    }
     let url = format!("ws://{}", ws_addr);
 
     let (mut ws_stream, _) = tokio_tungstenite::connect_async(&url)
         .await
         .map_err(KdError::other)?;
 
-    let first = match ws_stream.next().await {
+    let timeout = std::time::Duration::from_secs(5);
+    let first = match tokio::time::timeout(timeout, ws_stream.next())
+        .await
+        .map_err(KdError::other)?
+    {
         Some(Ok(tungstenite::Message::Text(json))) => serde_json::from_str(&json),
         Some(Ok(tungstenite::Message::Binary(json))) => serde_json::from_slice(&json),
         oth => return Err(format!("unexpected: {:?}", oth).into()),
     }
     .map_err(KdError::other)?;
     match first {
-        KdApi::HelloReq { msg_id, .. } => {
-            let auth = vec![1, 2, 3, 4].into_boxed_slice().into();
+        KdApi::HelloReq { msg_id, salt } if msg_id == "control-v1" && salt.len() == 32 => {
+            let proof = ring::hmac::sign(&key, salt.as_ref());
+            let auth = proof.as_ref().to_vec().into_boxed_slice().into();
             let api = KdApi::HelloRes { msg_id, auth };
             let api = api.to_string();
-            let api = tungstenite::Message::Text(api);
+            let api = tungstenite::Message::Text(api.into());
             ws_stream.send(api).await.map_err(KdError::other)?;
+            match tokio::time::timeout(timeout, ws_stream.next())
+                .await
+                .map_err(KdError::other)?
+            {
+                Some(Ok(tungstenite::Message::Pong(nonce))) if nonce.as_ref() == salt.as_ref() => {}
+                _ => return Err("control authentication failed".into()),
+            }
         }
         oth => return Err(format!("unexpected: {:?}", oth).into()),
     }
@@ -107,7 +135,7 @@ impl Hnd {
     ) -> impl std::future::Future<Output = KdResult<KdApi>> + 'static + Send {
         let msg_id = api.msg_id().to_string();
         let api = api.to_string();
-        let api = tungstenite::Message::Text(api);
+        let api = tungstenite::Message::Text(api.into());
         let (s, r) = tokio::sync::oneshot::channel();
         let ws_write = self.inner.share_mut(move |i, _| {
             i.responses.insert(msg_id, s);

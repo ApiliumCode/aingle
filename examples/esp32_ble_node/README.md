@@ -5,7 +5,10 @@ The application passes `NimbleDriver::default()` to `BleManager::with_driver`.
 The standalone firmware workspace pins ESP-IDF dependencies in its own lockfile.
 Run the build from this directory so Cargo loads the ESP-IDF linker and SDK
 settings. On Windows, use a short output path when necessary. Xtensa builds
-require the Espressif version of libclang, including for bindgen.
+require the Espressif version of libclang, including for bindgen. The target-specific
+bindgen flags match the 16-bit wchar_t used by the Xtensa GCC toolchain. The
+release builds were checked with ESP-IDF 5.5.5, Espressif Rust 1.100.0.0 and
+Espressif libclang 22 for Xtensa, and the pinned nightly below for RISC-V.
 
 ## Features
 
@@ -18,9 +21,9 @@ require the Espressif version of libclang, including for bindgen.
 
 | Device | Target | Status |
 |--------|--------|--------|
-| ESP32 | `xtensa-esp32-espidf` | Hardware unverified |
-| ESP32-C3 | `riscv32imc-esp-espidf` | Hardware unverified |
-| ESP32-S3 | `xtensa-esp32s3-espidf` | Hardware unverified |
+| ESP32 | `xtensa-esp32-espidf` | Image verified, hardware untested |
+| ESP32-C3 | `riscv32imc-esp-espidf` | Image verified, hardware untested |
+| ESP32-S3 | `xtensa-esp32s3-espidf` | Image verified, hardware untested |
 
 ## Prerequisites
 

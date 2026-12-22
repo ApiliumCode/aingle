@@ -1,19 +1,19 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
+use clap::{Args, Parser, Subcommand};
 use kitsune_p2p_direct::prelude::*;
-use structopt::StructOpt;
 
-#[derive(Debug, StructOpt)]
+#[derive(Debug, Args)]
 struct KdOptProxy {}
 
-#[derive(Debug, StructOpt)]
+#[derive(Debug, Args)]
 struct KdOptNode {
     /// You must specify a proxy address to connect to
     proxy_url: String,
 }
 
-#[derive(Debug, StructOpt)]
+#[derive(Debug, Subcommand)]
 enum KdOptCmd {
     /// Run a KitsuneDirect compatible proxy server.
     Proxy(KdOptProxy),
@@ -22,10 +22,10 @@ enum KdOptCmd {
     Node(KdOptNode),
 }
 
-#[derive(Debug, StructOpt)]
-#[structopt(name = "kd", about = "Kitsune Direct Control CLI")]
+#[derive(Debug, Parser)]
+#[command(name = "kd", about = "Kitsune Direct Control CLI")]
 struct KdOpt {
-    #[structopt(subcommand)]
+    #[command(subcommand)]
     cmd: KdOptCmd,
 }
 
@@ -34,7 +34,7 @@ mod cmd_proxy;
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> KdResult<()> {
-    let KdOpt { cmd } = KdOpt::from_args();
+    let KdOpt { cmd } = KdOpt::parse();
 
     match cmd {
         KdOptCmd::Proxy(proxy_opt) => {

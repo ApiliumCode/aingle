@@ -1,6 +1,7 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
+use clap::Parser;
 use futures::stream::StreamExt;
 use kitsune_p2p_proxy::tx2::*;
 use kitsune_p2p_transport_quic::tx2::*;
@@ -11,23 +12,22 @@ use kitsune_p2p_types::tls::*;
 use kitsune_p2p_types::tx2::tx2_pool::*;
 use kitsune_p2p_types::tx2::tx2_pool_promote::*;
 use kitsune_p2p_types::*;
-use structopt::StructOpt;
 
 /// Option Parsing
-#[derive(structopt::StructOpt, Debug)]
-#[structopt(name = "kitsune-p2p-tx2-proxy")]
+#[derive(clap::Parser, Debug)]
+#[command(name = "kitsune-p2p-tx2-proxy")]
 pub struct Opt {
     /// Generate a new self-signed certificate file/priv key and exit.
     /// Danger - this cert is written unencrypted to disk.
-    #[structopt(long)]
+    #[arg(long)]
     pub danger_gen_unenc_cert: Option<std::path::PathBuf>,
 
     /// Use a dangerous unencryted tls cert/priv key for this proxy.
-    #[structopt(long)]
+    #[arg(long)]
     pub danger_use_unenc_cert: Option<std::path::PathBuf>,
 
     /// To which network interface / port should we bind?
-    #[structopt(short = "b", long, default_value = "kitsune-quic://0.0.0.0:0")]
+    #[arg(short = 'b', long, default_value = "kitsune-quic://0.0.0.0:0")]
     pub bind_to: String,
 }
 
@@ -41,69 +41,20 @@ async fn main() {
     }
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-struct TlsFileCert {
-    #[serde(with = "serde_bytes")]
-    pub cert: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    pub priv_key: Vec<u8>,
-    #[serde(with = "serde_bytes")]
-    pub digest: Vec<u8>,
-}
-
-impl From<TlsConfig> for TlsFileCert {
-    fn from(f: TlsConfig) -> Self {
-        Self {
-            cert: f.cert.to_vec(),
-            priv_key: f.cert_priv_key.to_vec(),
-            digest: f.cert_digest.to_vec(),
-        }
-    }
-}
-
-impl From<TlsFileCert> for TlsConfig {
-    fn from(f: TlsFileCert) -> Self {
-        Self {
-            cert: f.cert.into(),
-            cert_priv_key: f.priv_key.into(),
-            cert_digest: f.digest.into(),
-        }
-    }
-}
-
 async fn inner() -> KitsuneResult<()> {
     // TODO - FIXME - all setting via config
     let tuning_params = KitsuneP2pTuningParams::default();
 
-    let opt = Opt::from_args();
+    let opt = Opt::parse();
 
     if let Some(gen_cert) = &opt.danger_gen_unenc_cert {
-        let tls = TlsConfig::new_ephemeral().await?;
-        let gen_cert2 = gen_cert.clone();
-        tokio::task::spawn_blocking(move || {
-            let tls = TlsFileCert::from(tls);
-            let mut out = Vec::new();
-            kitsune_p2p_types::codec::rmp_encode(&mut out, &tls).map_err(KitsuneError::other)?;
-            std::fs::write(gen_cert2, &out).map_err(KitsuneError::other)?;
-            KitsuneResult::Ok(())
-        })
-        .await
-        .map_err(KitsuneError::other)??;
-        println!("Generated {:?}.", gen_cert);
+        kitsune_p2p_proxy::tls_file::generate(gen_cert).await?;
+        println!("Generated proxy certificate.");
         return Ok(());
     }
 
     let tls_conf = if let Some(use_cert) = &opt.danger_use_unenc_cert {
-        let use_cert = use_cert.clone();
-        tokio::task::spawn_blocking(move || {
-            let tls = std::fs::read(use_cert).map_err(KitsuneError::other)?;
-            let tls: TlsFileCert =
-                kitsune_p2p_types::codec::rmp_decode(&mut std::io::Cursor::new(&tls))
-                    .map_err(KitsuneError::other)?;
-            KitsuneResult::Ok(TlsConfig::from(tls))
-        })
-        .await
-        .map_err(KitsuneError::other)??
+        kitsune_p2p_proxy::tls_file::load(use_cert).await?
     } else {
         TlsConfig::new_ephemeral().await?
     };

@@ -6,12 +6,14 @@
 //! and adding base64 encoded data in a TXT record
 //!
 //! Uses libmdns crate for broadcasting
-//! Uses mdns crate for discovery
+//! Discovery preserves the order of the fragments in a Kitsune TXT record.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use mdns::RecordKind;
+use futures_core::Stream;
+use simple_dns::{rdata::RData, Name, Packet, Question, CLASS, TYPE};
+use std::convert::TryFrom;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4};
 use std::time::Duration;
 use thiserror::Error;
-use tokio_stream::{Stream, StreamExt};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -25,7 +27,10 @@ const MAX_TXT_SIZE: usize = 192;
 pub enum MdnsError {
     /// Regular MDNS error.
     #[error("Regular Mdns error: {0}")]
-    Mdns(#[from] mdns::Error),
+    Mdns(#[from] std::io::Error),
+    /// DNS request serialization failed.
+    #[error("Invalid DNS request: {0}")]
+    Dns(#[from] simple_dns::SimpleDnsError),
     /// Base64 decoding error.
     #[error("Base64 decoding error: {0}")]
     Base64(#[from] base64::DecodeError),
@@ -77,8 +82,11 @@ pub fn mdns_create_broadcast_thread(
         //println!("Entering mdns broadcasting thread...");
         // Create mdns responder
 
-        let responder = libmdns::Responder::new().unwrap();
-        let _svc = responder.register(svc_type, service_name, 0, &txts);
+        let Ok(responder) = libmdns::Responder::spawn(&tokio::runtime::Handle::current()) else {
+            can_run_clone.store(false, Ordering::Relaxed);
+            return;
+        };
+        let _svc = responder.register(&svc_type, &service_name, 0, &txts);
         // Loop forever unless termination command received
         loop {
             tokio::time::sleep(::std::time::Duration::from_secs(BROADCAST_INTERVAL_SEC)).await;
@@ -105,74 +113,171 @@ pub struct MdnsResponse {
     pub buffer: Vec<u8>,
 }
 
-/// Queries the network for the aingle service.
-/// Returns an iterator over all responses received.
-#[allow(clippy::let_and_return)]
+const MULTICAST: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
+
+fn multicast_socket() -> std::io::Result<tokio::net::UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "solaris",
+            target_os = "illumos",
+            target_os = "cygwin",
+            target_os = "nuttx",
+            target_os = "wasi"
+        ))
+    ))]
+    socket.set_reuse_port(true)?;
+    socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MULTICAST.port()).into())?;
+    socket.set_multicast_loop_v4(false)?;
+    socket.join_multicast_v4(MULTICAST.ip(), &Ipv4Addr::UNSPECIFIED)?;
+    socket.set_nonblocking(true)?;
+    tokio::net::UdpSocket::from_std(socket.into())
+}
+
+fn decode_response(bytes: &[u8], service: &str) -> Result<Option<MdnsResponse>, MdnsError> {
+    // Other services and malformed datagrams share the multicast socket.
+    let Ok(packet) = Packet::parse(bytes) else {
+        return Ok(None);
+    };
+    let records = || packet.answers.iter().chain(&packet.additional_records);
+    let expected = format!("_{service}{AI_SERVICE_PROTOCOL}.local");
+    let Some(instance) = records().find_map(|r| match &r.rdata {
+        RData::PTR(ptr) if r.name.to_string() == expected => Some(&ptr.0),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    let full_name = instance.to_string();
+    let Some(name) = full_name.strip_suffix(&format!(".{expected}")) else {
+        return Ok(None);
+    };
+    let Some(addr) = records().find_map(|r| match &r.rdata {
+        RData::A(a) => Some(IpAddr::V4(Ipv4Addr::from(a.address))),
+        RData::AAAA(a) => Some(IpAddr::V6(Ipv6Addr::from(a.address))),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    // The TXT strings are ordered fragments of one multibase value. Treating
+    // them as DNS-SD key/value properties would lose order and duplicates.
+    let Some(text) = records().find_map(|r| match &r.rdata {
+        RData::TXT(txt) if &r.name == instance => String::try_from(txt.clone()).ok(),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    let Some(payload) = text.strip_prefix('u') else {
+        return Ok(None);
+    };
+    Ok(Some(MdnsResponse {
+        service_type: service.to_owned(),
+        service_name: name.to_owned(),
+        addr,
+        buffer: URL_SAFE_NO_PAD.decode(payload)?,
+    }))
+}
+
+fn open_query(service_type: &str) -> Result<(Vec<u8>, tokio::net::UdpSocket), MdnsError> {
+    let name = format!("_{service_type}{AI_SERVICE_PROTOCOL}.local");
+    let mut query = Packet::new_query(0);
+    query.questions.push(Question::new(
+        Name::new(&name)?,
+        TYPE::PTR.into(),
+        CLASS::IN.into(),
+        false,
+    ));
+    Ok((query.build_bytes_vec()?, multicast_socket()?))
+}
+
+/// Query the network for this AIngle service until the stream is dropped.
 pub fn mdns_listen(service_type: String) -> impl Stream<Item = Result<MdnsResponse, MdnsError>> {
-    //let service_name = format!("{}.local", AI_SERVICE_TYPE);
-    let svc_type = format!("_{}{}.local", service_type, AI_SERVICE_PROTOCOL);
-    //println!("MDNS query for service type '{}'", svc_type);
-    let query = mdns::discover::all(svc_type, Duration::from_secs(QUERY_INTERVAL_SEC))
-        .expect("mdns Discover failed");
-    // Get Mdns Response stream
-    let response_stream = query.listen();
-    // Change it into a MdnsResponse stream
-    let mdns_stream = response_stream
-        // Filtering out Empty responses
-        .filter(move |res| {
-            match res {
-                Ok(response) => !response.is_empty() && response.ip_addr().is_some(),
-                Err(_) => true, // Keep errors
+    async_stream::stream! {
+        let (request, socket) = match open_query(&service_type) {
+            Ok(pair) => pair,
+            Err(error) => {
+                yield Err(error);
+                return;
             }
-        })
-        .map(|maybe_response| {
-            if let Err(e) = maybe_response {
-                return Err(MdnsError::Mdns(e));
-            }
-            let response = maybe_response.unwrap();
-            // NOTE: if response.ip_addr() is not te right address,
-            // we should give all A/AAA records found in the answers instead
-            let addr = response.ip_addr().unwrap(); // should have already been filtered out
-            let mut buffer = Vec::new();
-            let mut service_name = String::new();
-            let mut service_type = String::new();
-            //println!("Response Answer count = {}", response.answers.len());
-            for answer in response.answers {
-                match answer.kind {
-                    RecordKind::TXT(txts) => {
-                        //println!("TXT count = {}", txts.len());
-                        let mut b64 = String::new();
-                        for txt in txts {
-                            //println!("Response TXT = {:?}", txt);
-                            b64.push_str(&txt);
-                        }
-                        buffer = match URL_SAFE_NO_PAD.decode(&b64[1..]) {
-                            Err(e) => return Err(MdnsError::Base64(e)),
-                            Ok(s) => s,
-                        };
-                    }
-                    // Retrieve service name stored in PTR record
-                    RecordKind::PTR(ptr) => {
-                        //println!("PTR = {}", ptr);
-                        service_name = ptr
-                            .split('.')
-                            .next()
-                            .expect("Found service without a name")
-                            .to_string();
-                        let names: Vec<&str> = answer.name.split("._").collect();
-                        //println!("answer.name = {}", answer.name);
-                        service_type = names[0][1..].to_string();
-                    }
-                    _ => {}
+        };
+        let mut interval = tokio::time::interval(Duration::from_secs(QUERY_INTERVAL_SEC));
+        let mut bytes = vec![0; 65535];
+        loop {
+            let result = tokio::select! {
+                _ = interval.tick() => socket.send_to(&request, MULTICAST).await.map(|_| None),
+                recv = socket.recv_from(&mut bytes) => recv.map(|(count, _)| Some(count)),
+            };
+            match result {
+                Ok(None) => continue,
+                Ok(Some(count)) => if let Some(peer) = decode_response(&bytes[..count], &service_type).transpose() {
+                    yield peer;
+                },
+                Err(error) => {
+                    yield Err(error.into());
+                    return;
                 }
             }
-            Ok(MdnsResponse {
-                service_type,
-                service_name,
-                addr,
-                buffer,
-            })
-        });
-    // Done
-    mdns_stream
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use simple_dns::{
+        rdata::{PTR, TXT},
+        ResourceRecord,
+    };
+
+    fn advertisement(chunks: &[&str]) -> Vec<u8> {
+        let mut reply = Packet::new_reply(0);
+        let service = Name::new("_test._udp.local").unwrap();
+        let peer = Name::new("agent._test._udp.local").unwrap();
+        reply.answers.push(ResourceRecord::new(
+            service,
+            CLASS::IN,
+            60,
+            RData::PTR(PTR(peer.clone())),
+        ));
+        let mut text = TXT::new();
+        for chunk in chunks {
+            text.add_string(chunk).unwrap();
+        }
+        reply.answers.push(ResourceRecord::new(
+            peer.clone(),
+            CLASS::IN,
+            60,
+            RData::TXT(text),
+        ));
+        reply.additional_records.push(ResourceRecord::new(
+            peer,
+            CLASS::IN,
+            60,
+            RData::A(Ipv4Addr::LOCALHOST.into()),
+        ));
+        reply.build_bytes_vec_compressed().unwrap()
+    }
+
+    #[test]
+    fn txt_fragments_preserve_order_and_duplicates() {
+        let packet = advertisement(&["uQUJD", "QUJD", "REVG"]);
+        let peer = decode_response(&packet, "test").unwrap().unwrap();
+        assert_eq!(peer.service_name, "agent");
+        assert_eq!(peer.buffer, b"ABCABCDEF");
+        assert_eq!(peer.addr, Ipv4Addr::LOCALHOST);
+        assert!(decode_response(&packet, "different").unwrap().is_none());
+    }
+
+    #[test]
+    fn unrelated_or_malformed_packets_cannot_create_peers() {
+        for packet in [vec![0; 7], advertisement(&[""]), advertisement(&["other"])] {
+            assert!(decode_response(&packet, "test").unwrap().is_none());
+        }
+        assert!(matches!(
+            decode_response(&advertisement(&["u!"]), "test"),
+            Err(MdnsError::Base64(_))
+        ));
+    }
 }

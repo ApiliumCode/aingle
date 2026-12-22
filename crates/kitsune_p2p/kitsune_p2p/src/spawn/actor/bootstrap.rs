@@ -172,8 +172,7 @@ mod tests {
     use crate::types::KitsuneBinType;
     use crate::types::KitsuneSignature;
     use ::ai_fixt::prelude::*;
-    use kitsune_p2p_types::KitsuneError;
-    use lair_keystore_api::internal::sign_ed25519::sign_ed25519_keypair_new_from_entropy;
+    use ed25519_dalek::{Signer, SigningKey};
     use std::convert::TryInto;
     use std::sync::Arc;
 
@@ -184,9 +183,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "flaky"]
     async fn test_bootstrap() {
-        let keypair = sign_ed25519_keypair_new_from_entropy().await.unwrap();
+        let keypair = SigningKey::from_bytes(&rand::random());
         let space = fixt!(KitsuneSpace);
-        let agent = KitsuneAgent::new((*keypair.pub_key.0).clone());
+        let agent = KitsuneAgent::new(keypair.verifying_key().to_bytes().to_vec());
         let urls = fixt!(UrlList);
         let now = std::time::SystemTime::now();
         let millis = now
@@ -203,14 +202,8 @@ mod tests {
             signed_at_ms,
             expires_at_ms,
             |d| {
-                let d = Arc::new(d.to_vec());
-                async {
-                    keypair
-                        .sign(d)
-                        .await
-                        .map(|s| Arc::new(KitsuneSignature(s.0.to_vec())))
-                        .map_err(KitsuneError::other)
-                }
+                let sig = keypair.sign(d).to_bytes().to_vec();
+                async move { Ok(Arc::new(KitsuneSignature(sig))) }
             },
         )
         .await
@@ -279,12 +272,12 @@ mod tests {
         .await
         .unwrap();
 
-        let alice = sign_ed25519_keypair_new_from_entropy().await.unwrap();
-        let bob = sign_ed25519_keypair_new_from_entropy().await.unwrap();
+        let alice = SigningKey::from_bytes(&rand::random());
+        let bob = SigningKey::from_bytes(&rand::random());
 
         let mut expected: Vec<AgentInfoSigned> = Vec::new();
         for agent in vec![alice.clone(), bob.clone()] {
-            let kitsune_agent = KitsuneAgent::new((*agent.pub_key.0).clone());
+            let kitsune_agent = KitsuneAgent::new(agent.verifying_key().to_bytes().to_vec());
             let signed_at_ms = now;
             let expires_at_ms = now + 1000 * 60 * 20;
             let agent_info_signed = AgentInfoSigned::sign(
@@ -295,14 +288,8 @@ mod tests {
                 signed_at_ms,
                 expires_at_ms,
                 |d| {
-                    let d = Arc::new(d.to_vec());
-                    async {
-                        agent
-                            .sign(d)
-                            .await
-                            .map(|s| Arc::new(KitsuneSignature(s.0.to_vec())))
-                            .map_err(KitsuneError::other)
-                    }
+                    let sig = agent.sign(d).to_bytes().to_vec();
+                    async move { Ok(Arc::new(KitsuneSignature(sig))) }
                 },
             )
             .await

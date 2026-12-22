@@ -17,8 +17,8 @@ pub fn graph_query(
 ) -> Result<GraphQueryOutput, WasmError> {
     let client = CortexInternalClient::new(CortexClientConfig::default());
 
-    tokio_helper::block_forever_on(async move {
-        client.graph_query(input).await
-    })
-    .map_err(|e| WasmError::Host(format!("graph_query failed: {}", e)))
+    let input = super::cortex_abi(&input)?;
+    let output = tokio_helper::block_forever_on(async move { client.graph_query(input).await })
+        .map_err(|e| WasmError::Host(format!("graph_query failed: {}", e)))?;
+    super::cortex_abi(&output)
 }

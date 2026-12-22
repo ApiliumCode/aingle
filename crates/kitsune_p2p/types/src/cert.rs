@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use std::convert::{TryFrom, TryInto};
 use std::sync::Arc;
 
-pub use ::lair_keystore_api::actor::CertDigest;
+pub use ::lair_keystore_api::prelude::CertDigest;
 
 /// Wrapper around CertDigest that provides some additional debugging helpers.
 #[derive(Clone)]
@@ -83,7 +84,7 @@ impl std::convert::AsRef<CertDigest> for Tx2Cert {
 
 impl std::convert::AsRef<[u8]> for Tx2Cert {
     fn as_ref(&self) -> &[u8] {
-        &self.0 .0
+        &self.0 .0[..]
     }
 }
 
@@ -93,23 +94,24 @@ impl std::convert::AsRef<str> for Tx2Cert {
     }
 }
 
-impl From<Vec<u8>> for Tx2Cert {
-    fn from(v: Vec<u8>) -> Self {
-        let d: CertDigest = v.into();
-        d.into()
+impl TryFrom<&[u8]> for Tx2Cert {
+    type Error = std::array::TryFromSliceError;
+
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        let digest: [u8; 32] = bytes.try_into()?;
+        Ok(CertDigest::from(digest).into())
     }
 }
 
-impl From<Arc<Vec<u8>>> for Tx2Cert {
-    fn from(v: Arc<Vec<u8>>) -> Self {
-        let d: CertDigest = v.into();
-        d.into()
+impl From<[u8; 32]> for Tx2Cert {
+    fn from(bytes: [u8; 32]) -> Self {
+        CertDigest::from(bytes).into()
     }
 }
 
 impl From<CertDigest> for Tx2Cert {
     fn from(c: CertDigest) -> Self {
-        let b64 = URL_SAFE_NO_PAD.encode(&**c);
+        let b64 = URL_SAFE_NO_PAD.encode(&c[..]);
         let nick = {
             let (start, _) = b64.split_at(6);
             let (_, end) = b64.split_at(b64.len() - 6);

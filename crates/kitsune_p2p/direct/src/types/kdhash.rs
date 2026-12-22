@@ -33,7 +33,7 @@ pub trait KdHashExt: Sized {
     /// verify the given data / signature
     fn verify_signature(
         &self,
-        data: sodoken::BufRead,
+        data: Arc<[u8]>,
         signature: Arc<[u8; 64]>,
     ) -> BoxFuture<'static, bool>;
 
@@ -73,40 +73,19 @@ impl KdHashExt for KdHash {
     /// verify the given data / signature
     fn verify_signature(
         &self,
-        data: sodoken::BufRead,
+        data: Arc<[u8]>,
         signature: Arc<[u8; 64]>,
     ) -> BoxFuture<'static, bool> {
-        let mut pk_bytes = [0u8; 32];
-        pk_bytes.copy_from_slice(self.as_core_bytes());
-        let pk = sodoken::BufReadSized::from(pk_bytes);
-        async move {
-            async {
-                let mut sig_bytes = [0u8; 64];
-                sig_bytes.copy_from_slice(&signature[..]);
-                let sig = sodoken::BufReadSized::from(sig_bytes);
-                sodoken::sign::verify_detached(sig, data, pk)
-                    .await
-                    .map_err(KdError::other)
-            }
-            .await
-            .unwrap_or(false)
-        }
-        .boxed()
+        let pk = *self.as_core_bytes();
+        async move { sodoken::sign::verify_detached(&signature, &data, &pk) }.boxed()
     }
 
     /// Generate a KdHash from data
     fn from_data(data: &[u8]) -> BoxFuture<'static, KdResult<Self>> {
-        let r = sodoken::BufRead::from(data.to_vec());
+        let data = data.to_vec();
         async move {
-            let hash = sodoken::BufWriteSized::<32>::new_no_lock();
-            sodoken::hash::blake2b::hash(hash.clone(), r)
-                .await
-                .map_err(KdError::other)?;
             let mut out = [0; 32];
-            out.copy_from_slice(&hash.read_lock()[0..32]);
-
-            // we can use the coerce function now that we have a real hash
-            // for the data... even though it's not a pubkey--DRY
+            sodoken::blake2b::blake2b_hash(&mut out, &data, None).map_err(KdError::other)?;
             Self::from_coerced_pubkey(out).await
         }
         .boxed()
@@ -115,8 +94,7 @@ impl KdHashExt for KdHash {
     /// Coerce 32 bytes of signing pubkey data into a KdHash
     fn from_coerced_pubkey(data: [u8; 32]) -> BoxFuture<'static, KdResult<Self>> {
         async move {
-            let r = sodoken::BufRead::from(data.to_vec());
-            let loc = loc_hash(r).await?;
+            let loc = loc_hash(&data)?;
 
             let mut out = [0; 36];
             out[0..32].copy_from_slice(&data);
@@ -128,15 +106,11 @@ impl KdHashExt for KdHash {
     }
 }
 
-async fn loc_hash(d: sodoken::BufRead) -> KdResult<[u8; 4]> {
+fn loc_hash(d: &[u8]) -> KdResult<[u8; 4]> {
     let mut out = [0; 4];
+    let mut hash = [0; 16];
+    sodoken::blake2b::blake2b_hash(&mut hash, d, None).map_err(KdError::other)?;
 
-    let hash = sodoken::BufWriteSized::<16>::new_no_lock();
-    sodoken::hash::blake2b::hash(hash.clone(), d)
-        .await
-        .map_err(KdError::other)?;
-
-    let hash = hash.read_lock();
     out[0] = hash[0];
     out[1] = hash[1];
     out[2] = hash[2];

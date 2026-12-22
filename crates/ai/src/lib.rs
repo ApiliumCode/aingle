@@ -113,7 +113,7 @@
 
 use aingle_cli_bundle as ai_bundle;
 use aingle_cli_sandbox as ai_sandbox;
-use structopt::StructOpt;
+use clap::Parser;
 
 /// AIngle CLI
 ///
@@ -121,12 +121,14 @@ use structopt::StructOpt;
 /// and development purposes, make direct admin calls to running conductors,
 /// and more.
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, StructOpt)]
-#[structopt(setting = structopt::clap::AppSettings::InferSubcommands)]
+#[derive(Debug, Parser)]
+#[clap(infer_subcommands = true)]
 pub enum Opt {
     /// Work with hApp bundles
+    #[command(subcommand)]
     App(ai_bundle::AinAppBundle),
     /// Work with SAF bundles
+    #[command(subcommand)]
     Saf(ai_bundle::AinSafBundle),
     /// Work with sandboxed environments for testing and development
     Sandbox(ai_sandbox::AinSandbox),
@@ -141,5 +143,21 @@ impl Opt {
             Self::Sandbox(cmd) => cmd.run().await?,
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn command_tree_is_consistent() {
+        Opt::command().debug_assert();
+        Opt::try_parse_from(["ai", "sandbox", "list", "-vv"]).unwrap();
+        for cmd in ["app", "saf", "sandbox"] {
+            let help = Opt::try_parse_from(["ai", cmd, "--help"]).unwrap_err();
+            assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+        }
     }
 }

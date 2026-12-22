@@ -98,7 +98,7 @@ pub use mockall;
 #[macro_export]
 macro_rules! aingle_externs {
     () => {
-        aingle_wasmer_guest::host_externs!(
+        $crate::aingle_externs!(@declare
             __trace,
             __hash_entry,
             __unreachable,
@@ -142,6 +142,14 @@ macro_rules! aingle_externs {
             __memory_recall,
             __memory_remember
         );
+    };
+    (@declare $($name:ident),* $(,)?) => {
+        // Declare the Wasm import module explicitly so the linker can distinguish
+        // host functions from accidentally undefined guest symbols.
+        #[cfg_attr(target_arch = "wasm32", link(wasm_import_module = "env"))]
+        unsafe extern "C" {
+            $(pub fn $name(ptr: u32, len: u32) -> u64;)*
+        }
     };
 }
 

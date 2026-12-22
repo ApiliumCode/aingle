@@ -1321,7 +1321,7 @@ mod builder {
                 }
             }
 
-            tracing::info!(?self.config);
+            tracing::info!("Starting conductor");
 
             let keystore = if let Some(keystore) = self.keystore {
                 keystore
@@ -1338,6 +1338,16 @@ mod builder {
                     .unwrap();
                 keystore
             } else {
+                use aingle_conductor_api::config::conductor::PassphraseServiceConfig;
+                if !matches!(
+                    self.config.passphrase_service.as_ref(),
+                    None | Some(PassphraseServiceConfig::Cmd)
+                ) {
+                    return Err(aingle_keystore::KeystoreError::from(
+                        "use the interactive Lair prompt or inject an authenticated keystore client",
+                    )
+                    .into());
+                }
                 spawn_lair_keystore(self.config.keystore_path.as_deref()).await?
             };
             let env_path = self.config.environment_path.clone();

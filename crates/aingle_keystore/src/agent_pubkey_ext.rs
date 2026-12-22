@@ -3,6 +3,7 @@
 
 use crate::*;
 use aingle_zome_types::prelude::*;
+use lair_keystore_api::prelude::{Ed25519PubKey, Ed25519Signature};
 use std::sync::Arc;
 
 /// Extend ai_hash::AgentPubKey with additional signature functionality
@@ -31,75 +32,42 @@ pub trait AgentPubKeyExt {
 }
 
 impl AgentPubKeyExt for ai_hash::AgentPubKey {
-    fn new_from_pure_entropy(keystore: &KeystoreSender) -> KeystoreApiFuture<ai_hash::AgentPubKey>
-    where
-        Self: Sized,
-    {
-        let f = keystore.generate_sign_keypair_from_pure_entropy();
-        ghost_actor::dependencies::must_future::MustBoxFuture::new(f)
+    fn new_from_pure_entropy(keystore: &KeystoreSender) -> KeystoreApiFuture<ai_hash::AgentPubKey> {
+        keystore.generate_sign_keypair_from_pure_entropy()
     }
 
     fn sign<S>(&self, keystore: &KeystoreSender, input: S) -> KeystoreApiFuture<Signature>
     where
         S: Serialize + std::fmt::Debug,
     {
-        use ghost_actor::dependencies::futures::future::FutureExt;
-        let keystore = keystore.clone();
-        let maybe_data: Result<Vec<u8>, SerializedBytesError> =
-            aingle_middleware_bytes::encode(&input);
-        let key = self.clone();
-        async move {
-            let data = maybe_data?;
-            keystore
-                .sign(Sign {
-                    key,
-                    data: serde_bytes::ByteBuf::from(data),
-                })
-                .await
+        match Sign::new(self.clone(), input) {
+            Ok(sign) => keystore.sign(sign),
+            Err(error) => KeystoreApiFuture::new(async move { Err(error.into()) }),
         }
-        .boxed()
-        .into()
     }
 
     fn sign_raw(&self, keystore: &KeystoreSender, data: &[u8]) -> KeystoreApiFuture<Signature> {
-        use ghost_actor::dependencies::futures::future::FutureExt;
-        let keystore = keystore.clone();
-        let input = Sign::new_raw(self.clone(), data.to_vec());
-        async move { keystore.sign(input).await }.boxed().into()
+        keystore.sign(Sign::new_raw(self.clone(), data.to_vec()))
     }
 
     fn verify_signature<D>(&self, signature: &Signature, data: D) -> KeystoreApiFuture<bool>
     where
         D: TryInto<SerializedBytes, Error = SerializedBytesError>,
     {
-        use ghost_actor::dependencies::futures::future::FutureExt;
-
-        let pub_key: lair_keystore_api::internal::sign_ed25519::SignEd25519PubKey =
-            self.get_raw_32().to_vec().into();
-        let sig: lair_keystore_api::internal::sign_ed25519::SignEd25519Signature =
-            signature.0.to_vec().into();
-
-        let data: Result<SerializedBytes, SerializedBytesError> = data.try_into();
-
-        async move {
-            let data = Arc::new(data?.bytes().to_vec());
-            Ok(pub_key.verify(data, sig).await?)
+        match data.try_into() {
+            Ok(bytes) => self.verify_signature_raw(signature, bytes.bytes()),
+            Err(error) => KeystoreApiFuture::new(async move { Err(error.into()) }),
         }
-        .boxed()
-        .into()
     }
 
     fn verify_signature_raw(&self, signature: &Signature, data: &[u8]) -> KeystoreApiFuture<bool> {
-        use ghost_actor::dependencies::futures::future::FutureExt;
-
-        let data = Arc::new(data.to_vec());
-        let pub_key: lair_keystore_api::internal::sign_ed25519::SignEd25519PubKey =
-            self.get_raw_32().to_vec().into();
-        let sig: lair_keystore_api::internal::sign_ed25519::SignEd25519Signature =
-            signature.0.to_vec().into();
-
-        async move { Ok(pub_key.verify(data, sig).await?) }
-            .boxed()
-            .into()
+        let mut bytes = [0; 32];
+        bytes.copy_from_slice(self.get_raw_32());
+        let public_key = Ed25519PubKey::from(bytes);
+        let signature = Ed25519Signature::from(signature.0);
+        let message = Arc::from(data);
+        KeystoreApiFuture::new(
+            async move { Ok(public_key.verify_detached(signature, message).await) },
+        )
     }
 }
