@@ -37,6 +37,7 @@ tracing-subscriber = "0.3"
 [dev-dependencies]
 criterion = "0.5"
 crossterm = "0.29"
+tempfile = "3"
 
 [[bench]]
 name = "old_proxy_thru"

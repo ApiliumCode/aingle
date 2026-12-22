@@ -34,7 +34,7 @@ async fn inner() -> TransportResult<()> {
 
     if let Some(gen_cert) = &opt.danger_gen_unenc_cert {
         kitsune_p2p_proxy::tls_file::generate(gen_cert).await?;
-        println!("Generated {:?}.", gen_cert);
+        println!("Generated proxy certificate.");
         return Ok(());
     }
 
