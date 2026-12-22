@@ -1,0 +1,308 @@
+// Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 OR Commercial
+
+//! Private single-writer transport. This replaces the regular router only on
+//! the dedicated loopback child. There are no prune, arbitrary action or
+//! direct mutable triple endpoints on this transport.
+use super::{dag, triples};
+use crate::{
+    error::{Error, Result},
+    state::AppState,
+};
+use aingle_graph::{
+    dag::{DagAction, DagActionHash, DagPayload, DagStore, DagVerifyingKey, TripleInsertPayload},
+    GraphDB, NodeId, TripleId, TriplePattern,
+};
+use axum::{
+    extract::{DefaultBodyLimit, Request, State},
+    http::StatusCode,
+    middleware::{self, Next},
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+fn invalid() -> Error {
+    Error::InvalidInput("Invalid Studio revision or archive".into())
+}
+
+pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
+    let mut routes = Router::new()
+        .route("/api/v1/triples", get(triples::list_triples))
+        .route("/api/v1/dag/stats", get(dag::get_dag_stats))
+        .route("/api/v1/dag/tips", get(dag::get_dag_tips))
+        .route("/api/v1/dag/action/{hash}", get(dag::get_dag_action))
+        .route("/api/v1/dag/at/{hash}", get(dag::get_dag_at));
+    if restore {
+        routes = routes.route("/api/v1/studio/restore", post(load));
+    } else {
+        routes = routes
+            .route("/api/v1/studio/revision", post(commit))
+            .route("/api/v1/studio/archive", get(export))
+            .route("/api/v1/studio/verified-tip", get(verified_tip))
+            .route("/api/v1/studio/check", post(check));
+    }
+    routes
+        .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        .layer(middleware::from_fn(move |request: Request, next: Next| {
+            let allowed = request
+                .headers()
+                .get("x-aingle-studio-token")
+                .is_some_and(|value| value.as_bytes() == token.as_bytes());
+            async move {
+                if allowed {
+                    next.run(request).await
+                } else {
+                    StatusCode::FORBIDDEN.into_response()
+                }
+            }
+        }))
+        .with_state(state)
+}
+
+#[derive(Deserialize)]
+struct Change {
+    base: String,
+    insert: Vec<TripleInsertPayload>,
+    remove: Vec<String>,
+}
+
+async fn commit(State(state): State<AppState>, Json(change): Json<Change>) -> Result<Json<String>> {
+    let mut graph = state.graph.write().await;
+    let key = state.dag_signing_key.as_ref().ok_or_else(invalid)?;
+    let store = graph.dag_store().ok_or_else(invalid)?;
+    let tips = store.tips()?;
+    if tips.len() != 1
+        || tips[0].to_hex() != change.base
+        || change.insert.len() + change.remove.len() > 50000
+    {
+        return Err(invalid());
+    }
+    let mut ops = Vec::new();
+    if !change.remove.is_empty() {
+        let mut subjects = Vec::new();
+        let mut triple_ids = Vec::new();
+        for hex in change.remove {
+            if !hex.is_ascii() {
+                return Err(invalid());
+            }
+            let id = TripleId::from_hex(&hex).ok_or_else(invalid)?;
+            let triple = graph.get(&id)?.ok_or_else(invalid)?;
+            subjects.push(triple.subject.as_name().ok_or_else(invalid)?.to_owned());
+            triple_ids.push(*id.as_bytes());
+        }
+        ops.push(DagPayload::TripleDelete {
+            triple_ids,
+            subjects,
+        });
+    }
+    if !change.insert.is_empty() {
+        for t in &change.insert {
+            if t.subject.is_empty()
+                || t.predicate.is_empty()
+                || !(t.object.is_string()
+                    || t.object.as_object().is_some_and(|o| {
+                        o.len() == 1 && o.get("node").is_some_and(|v| v.is_string())
+                    }))
+            {
+                return Err(invalid());
+            }
+            if let Some(p) = &t.provenance {
+                if p.source_path.is_empty()
+                    || p.source_path.contains(['/', '\\'])
+                    || p.line_start == 0
+                    || p.line_end < p.line_start
+                    || p.content_hash.len() != 64
+                    || !p.content_hash.bytes().all(|c| c.is_ascii_hexdigit())
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        ops.push(DagPayload::TripleInsert {
+            triples: change.insert,
+        });
+    }
+    let payload = match ops.len() {
+        0 => return Err(invalid()),
+        1 => ops.pop().ok_or_else(invalid)?,
+        _ => DagPayload::Batch { ops },
+    };
+    let author = state
+        .dag_author
+        .clone()
+        .unwrap_or_else(|| NodeId::named("node:local"));
+    let seq = state.next_dag_seq(&author, Some(store));
+    let mut action = DagAction {
+        parents: tips,
+        author,
+        seq,
+        timestamp: aingle_time::Timestamp::now(),
+        payload,
+        signature: None,
+    };
+    key.sign(&mut action);
+    Ok(Json(
+        graph
+            .commit_revision(&action, &key.verifying_key())?
+            .to_hex(),
+    ))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Archive {
+    format: String,
+    signer: String,
+    tip: String,
+    actions: Vec<DagAction>,
+}
+
+impl Archive {
+    fn verify(&self, pinned: &str) -> Result<DagVerifyingKey> {
+        if self.format != "aingle-studio-v1" || self.signer != pinned || !pinned.is_ascii() {
+            return Err(invalid());
+        }
+        let key = DagVerifyingKey::from_hex(pinned)?;
+        let mut parent = DagStore::new().init_or_migrate(0)?;
+        let genesis = self.actions.first().ok_or_else(invalid)?;
+        if genesis.compute_hash() != parent || genesis.signature.is_some() {
+            return Err(invalid());
+        }
+        let mut seq = 0;
+        for action in self.actions.iter().skip(1) {
+            if action.parents != [parent] || action.seq <= seq || !key.verify(action)? {
+                return Err(invalid());
+            }
+            parent = action.compute_hash();
+            seq = action.seq;
+        }
+        if self.tip != parent.to_hex() {
+            return Err(invalid());
+        }
+        Ok(key)
+    }
+}
+
+fn ids(graph: &GraphDB) -> Result<HashSet<TripleId>> {
+    let all = graph.find(TriplePattern::any())?;
+    if graph.count() != all.len() {
+        return Err(invalid());
+    }
+    Ok(all.into_iter().map(|t| t.id()).collect())
+}
+
+async fn export(State(state): State<AppState>) -> Result<Json<Archive>> {
+    let graph = state.graph.read().await;
+    let dag = graph.dag_store().ok_or_else(invalid)?;
+    let tips = dag.tips()?;
+    if tips.len() != 1 {
+        return Err(invalid());
+    }
+    let actions = dag.ancestors(&tips[0])?;
+    if actions.len() != dag.action_count() {
+        return Err(invalid());
+    }
+    let signer = state
+        .dag_signing_key
+        .as_ref()
+        .ok_or_else(invalid)?
+        .public_key_hex();
+    let pack = Archive {
+        format: "aingle-studio-v1".into(),
+        signer,
+        tip: tips[0].to_hex(),
+        actions,
+    };
+    pack.verify(&pack.signer)?;
+    if ids(&graph.dag_at(&tips[0])?.0)? != ids(&graph)? {
+        return Err(invalid());
+    }
+    Ok(Json(pack))
+}
+
+async fn verified_tip(state: State<AppState>) -> Result<Json<String>> {
+    let Json(pack) = export(state).await?;
+    Ok(Json(pack.tip))
+}
+
+async fn check(State(state): State<AppState>, Json(pack): Json<Archive>) -> Result<Json<String>> {
+    pack.verify(
+        &state
+            .dag_signing_key
+            .as_ref()
+            .ok_or_else(invalid)?
+            .public_key_hex(),
+    )?;
+    Ok(Json(pack.tip))
+}
+
+// Only an empty, temporary restore process can receive this route. The host
+// publishes the directory after successful replay and a durable restart check.
+async fn load(State(state): State<AppState>, Json(pack): Json<Archive>) -> Result<Json<String>> {
+    let expected = std::env::var("AINGLE_STUDIO_RESTORE_KEY").map_err(|_| invalid())?;
+    let key = pack.verify(&expected)?;
+    let mut graph = state.graph.write().await;
+    let store = graph.dag_store().ok_or_else(invalid)?;
+    if store.action_count() != 1
+        || graph.count() != 0
+        || store.tips()? != [pack.actions[0].compute_hash()]
+    {
+        return Err(invalid());
+    }
+    for action in pack.actions.iter().skip(1) {
+        graph.commit_revision(action, &key)?;
+    }
+    let tip = DagActionHash::from_hex(&pack.tip).ok_or_else(invalid)?;
+    if ids(&graph.dag_at(&tip)?.0)? != ids(&graph)? {
+        return Err(invalid());
+    }
+    Ok(Json(pack.tip))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aingle_graph::dag::DagSigningKey;
+
+    #[test]
+    fn archive_binds_history_to_the_pinned_key_and_head() {
+        let key = DagSigningKey::generate();
+        let db = DagStore::new();
+        let root = db.init_or_migrate(0).unwrap();
+        let mut action = DagAction {
+            parents: vec![root],
+            author: NodeId::named("node:local"),
+            seq: 1,
+            timestamp: aingle_time::Timestamp::now(),
+            payload: DagPayload::TripleInsert {
+                triples: vec![TripleInsertPayload {
+                    subject: "urn:a".into(),
+                    predicate: "urn:b".into(),
+                    object: serde_json::json!({"node":"urn:c"}),
+                    provenance: None,
+                }],
+            },
+            signature: None,
+        };
+        key.sign(&mut action);
+        let mut pack = Archive {
+            format: "aingle-studio-v1".into(),
+            signer: key.public_key_hex(),
+            tip: action.compute_hash().to_hex(),
+            actions: vec![db.get(&root).unwrap().unwrap(), action],
+        };
+        assert!(pack.verify(&key.public_key_hex()).is_ok());
+        assert!(pack
+            .verify(&DagSigningKey::generate().public_key_hex())
+            .is_err());
+        let signed = pack.actions.pop().unwrap();
+        assert!(pack.verify(&key.public_key_hex()).is_err());
+        pack.actions.push(signed);
+        pack.actions[1].payload = DagPayload::Noop;
+        pack.tip = pack.actions[1].compute_hash().to_hex();
+        assert!(pack.verify(&key.public_key_hex()).is_err());
+    }
+}

@@ -38,6 +38,24 @@ impl GraphStore {
         Ok(store)
     }
 
+    #[cfg(all(feature = "dag", feature = "sled-backend", feature = "dag-sign"))]
+    pub(crate) fn revision_parts(&mut self) -> Result<(sled::Db, &mut TripleIndex)> {
+        let db = self
+            .backend
+            .as_any()
+            .downcast_ref::<crate::backends::SledBackend>()
+            .ok_or_else(|| Error::Config("Revision requires Sled".into()))?
+            .db()
+            .clone();
+        let lock = Arc::get_mut(&mut self.index)
+            .ok_or_else(|| Error::Index("Shared triple index".into()))?;
+        Ok((
+            db,
+            lock.get_mut()
+                .map_err(|_| Error::Index("lock poisoned".into()))?,
+        ))
+    }
+
     /// Rebuilds the in-memory indexes from the storage backend.
     fn rebuild_indexes(&self) -> Result<()> {
         let mut index = self

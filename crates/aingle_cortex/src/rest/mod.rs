@@ -50,6 +50,8 @@ pub mod raft_rpc;
 mod reputation;
 pub mod skill_verification;
 mod stats;
+#[cfg(feature = "dag")]
+pub(crate) mod studio;
 mod triples;
 
 // Re-export from proof (legacy validation endpoints)

@@ -185,6 +185,18 @@ impl CortexServer {
 
     /// Builds the `axum` router, combining all API routes and middleware.
     pub fn build_router(&self) -> Router {
+        #[cfg(feature = "dag")]
+        if let Some(secret) = std::env::var_os("AINGLE_STUDIO_TOKEN") {
+            let token = secret.into_string().unwrap_or_default();
+            if token.len() < 32 || self.config.host != "127.0.0.1" || self.state.raft.is_some() {
+                return Router::new();
+            }
+            return rest::studio::router(
+                self.state.clone(),
+                token,
+                std::env::var_os("AINGLE_STUDIO_RESTORE_KEY").is_some(),
+            );
+        }
         let mut app: Router<AppState> = Router::new();
 
         // Add REST API routes.

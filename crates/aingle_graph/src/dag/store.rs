@@ -7,6 +7,9 @@
 //! In-memory indexes (author chain, affected triples) are rebuilt on startup
 //! from the backend, ensuring zero data loss across restarts.
 
+#[cfg(all(feature = "sled-backend", feature = "dag-sign"))]
+mod revision;
+
 use std::cmp::Reverse;
 
 use super::action::{DagAction, DagActionHash, DagPayload, TripleInsertPayload};
@@ -1109,6 +1112,12 @@ pub(crate) fn json_to_graph_value(v: &serde_json::Value) -> crate::Value {
         }
         serde_json::Value::Bool(b) => crate::Value::Boolean(*b),
         serde_json::Value::Null => crate::Value::Null,
+        // A named reference has a different content ID than a JSON object.
+        // Match the exact REST wire shape without coercing arbitrary metadata.
+        serde_json::Value::Object(map) if map.len() == 1 => match map.get("node") {
+            Some(serde_json::Value::String(name)) => crate::Value::Node(crate::NodeId::named(name)),
+            _ => crate::Value::Json(v.clone()),
+        },
         _ => crate::Value::Json(v.clone()),
     }
 }
