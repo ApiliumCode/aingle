@@ -541,7 +541,7 @@ impl ZomeId {
 
 #[cfg(feature = "full")]
 impl rusqlite::ToSql for ZomeId {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput> {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
         Ok(self.0.into())
     }
 }

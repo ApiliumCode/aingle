@@ -1,0 +1,124 @@
+# Adapted from linker-utils 0.11.0 on crates.io. See ../README.md.
+[package]
+publish = false
+edition = "2024"
+rust-version = "1.99.0"
+name = "linker-utils"
+version = "0.11.0"
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Code shared by libwild and linker-diff"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/wild-linker/wild"
+resolver = "2"
+
+[lib]
+name = "linker_utils"
+path = "src/lib.rs"
+
+[dependencies.anyhow]
+version = "1.0.97"
+default-features = false
+
+[dependencies.leb128]
+version = "0.2.7"
+default-features = false
+
+[dependencies.object]
+version = "0.40.0"
+features = [
+    "compression",
+    "elf",
+    "macho",
+    "read_core",
+    "std",
+    "unaligned",
+    "archive",
+    "names",
+]
+default-features = false
+
+[dependencies.pastey]
+version = "0.2.3"
+default-features = false
+
+[lints.clippy]
+as_ptr_cast_mut = "warn"
+assert_is_empty = "allow"
+assigning_clones = "allow"
+bool_to_int_with_if = "allow"
+case_sensitive_file_extension_comparisons = "warn"
+cast_lossless = "warn"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
+cloned_instead_of_copied = "warn"
+debug_assert_with_mut_call = "warn"
+default_trait_access = "allow"
+derive_partial_eq_without_eq = "warn"
+doc_markdown = "allow"
+elidable_lifetime_names = "allow"
+explicit_deref_methods = "allow"
+explicit_iter_loop = "warn"
+fallible_impl_from = "warn"
+format_push_string = "allow"
+if_not_else = "warn"
+ignored_unit_patterns = "allow"
+implicit_clone = "warn"
+inconsistent_struct_constructor = "warn"
+indexing_slicing = "allow"
+inline_always = "allow"
+items_after_statements = "allow"
+iter_not_returning_iterator = "allow"
+manual_assert = "warn"
+map_unwrap_or = "warn"
+match_same_arms = "allow"
+match_wildcard_for_single_variants = "warn"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+mixed_read_write_in_expression = "warn"
+must_use_candidate = "warn"
+mut_mut = "allow"
+naive_bytecount = "allow"
+needless_late_init = "allow"
+needless_pass_by_ref_mut = "warn"
+needless_pass_by_value = "warn"
+needless_update = "allow"
+non_send_fields_in_send_ty = "warn"
+path_buf_push_overwrite = "warn"
+range_plus_one = "warn"
+read_zero_byte_vec = "warn"
+redundant_clone = "warn"
+redundant_closure_for_method_calls = "allow"
+redundant_else = "allow"
+semicolon_if_nothing_returned = "warn"
+similar_names = "allow"
+single_match = "allow"
+struct_excessive_bools = "allow"
+struct_field_names = "allow"
+too_many_arguments = "allow"
+too_many_lines = "allow"
+transmute_undefined_repr = "warn"
+trivially_copy_pass_by_ref = "warn"
+uninhabited_references = "warn"
+uninlined_format_args = "warn"
+unnecessary_struct_initialization = "warn"
+unnecessary_wraps = "warn"
+unreadable_literal = "allow"
+unused_self = "warn"
+used_underscore_binding = "allow"
+verbose_bit_mask = "allow"
+wildcard_imports = "warn"
+
+[lints.clippy.pedantic]
+level = "warn"
+priority = -1
+
+[lints.rust]
+ffi_unwind_calls = "warn"
+unknown_lints = "allow"

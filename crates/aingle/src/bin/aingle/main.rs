@@ -9,18 +9,18 @@ use aingle::conductor::Conductor;
 use aingle::conductor::ConductorHandle;
 use aingle_conductor_api::conductor::ConductorConfigError;
 use aingle_util::tokio_helper;
+use clap::Parser;
 use observability::Output;
 #[cfg(unix)]
 use sd_notify::{notify, NotifyState};
 use std::path::PathBuf;
-use structopt::StructOpt;
 use tracing::*;
 
 const ERROR_CODE: i32 = 42;
 const MAGIC_CONDUCTOR_READY_STRING: &str = "Conductor ready.";
 
-#[derive(Debug, StructOpt)]
-#[structopt(
+#[derive(Debug, Parser)]
+#[clap(
     name = "aingle",
     about = "The AIngle Conductor.",
     version = env!("CARGO_PKG_VERSION"),
@@ -32,7 +32,7 @@ const MAGIC_CONDUCTOR_READY_STRING: &str = "Conductor ready.";
     )
 )]
 struct Opt {
-    #[structopt(
+    #[clap(
         long,
         help = "Outputs structured json from logging:
     - None: No logging at all (fastest)
@@ -44,15 +44,15 @@ struct Opt {
     )]
     structured: Output,
 
-    #[structopt(
-        short = "c",
+    #[clap(
+        short = 'c',
         long,
         help = "Path to a YAML file containing conductor configuration"
     )]
     config_path: Option<PathBuf>,
 
-    #[structopt(
-        short = "i",
+    #[clap(
+        short = 'i',
         long,
         help = "Receive helpful prompts to create missing files and directories,
     useful when running a conductor for the first time"
@@ -71,7 +71,7 @@ async fn async_main() {
     // See https://docs.rs/human-panic/1.0.3/human_panic/
     human_panic::setup_panic!();
 
-    let opt = Opt::from_args();
+    let opt = Opt::parse();
     observability::init_fmt(opt.structured).expect("Failed to start contextual logging");
     debug!("observability initialized");
 

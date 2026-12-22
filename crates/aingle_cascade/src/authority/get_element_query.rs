@@ -72,9 +72,9 @@ impl Query for GetElementOpsQuery {
 
     fn as_map(&self) -> Arc<dyn Fn(&Row) -> StateQueryResult<Self::Item>> {
         let f = |row: &Row| {
-            let header = from_blob::<SignedHeader>(row.get(row.column_index("header_blob")?)?)?;
-            let op_type = row.get(row.column_index("sgd_type")?)?;
-            let validation_status = row.get(row.column_index("status")?)?;
+            let header = from_blob::<SignedHeader>(row.get("header_blob")?)?;
+            let op_type = row.get("sgd_type")?;
+            let validation_status = row.get("status")?;
             Ok(Judged::raw(Item { op_type, header }, validation_status))
         };
         Arc::new(f)
