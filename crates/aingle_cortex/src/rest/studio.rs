@@ -43,6 +43,10 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
     } else {
         routes = routes
             .route("/api/v1/studio/revision", post(commit))
+            .route(
+                "/api/v1/studio/witnesses",
+                get(super::witness::group::report),
+            )
             .route("/api/v1/studio/checkpoint/{hash}", get(checkpoint))
             .route("/api/v1/studio/archive", get(export))
             .route("/api/v1/studio/verified-tip", get(verified_tip))
@@ -76,6 +80,13 @@ struct Change {
 
 async fn commit(State(state): State<AppState>, Json(change): Json<Change>) -> Result<Json<String>> {
     let mut graph = state.graph.write().await;
+    if state
+        .witness_group
+        .as_ref()
+        .is_some_and(|group| group.conflict())
+    {
+        return Err(Error::Forbidden("Witness history conflict".into()));
+    }
     let key = state.dag_signing_key.as_ref().ok_or_else(invalid)?;
     let registry = std::env::var_os("AINGLE_STUDIO_ACCOUNTS").ok_or_else(invalid)?;
     let directory = std::fs::read(registry).map_err(|_| invalid())?;
@@ -159,11 +170,13 @@ async fn commit(State(state): State<AppState>, Json(change): Json<Change>) -> Re
         .map_err(|_| invalid())?
         .ok_or_else(invalid)?;
     key.sign(&mut action);
-    Ok(Json(
-        graph
-            .commit_revision(&action, &key.verifying_key())?
-            .to_hex(),
-    ))
+    let hash = graph
+        .commit_revision(&action, &key.verifying_key())?
+        .to_hex();
+    if let Some(group) = &state.witness_group {
+        group.wake.notify_one();
+    }
+    Ok(Json(hash))
 }
 
 /// Export only a signed link between two local revisions. The receiving
@@ -179,23 +192,7 @@ async fn checkpoint(
     let id = DagActionHash::from_hex(&hash).ok_or_else(invalid)?;
     let graph = state.graph.read().await;
     let action = graph.dag_action(&id)?.ok_or_else(invalid)?;
-    if action.compute_hash() != id
-        || action.parents.len() != 1
-        || !signer.verifying_key().verify(&action)?
-    {
-        return Err(invalid());
-    }
-    let previous = action.parents[0].to_hex();
-    let key = signer.public_key_hex();
-    let tip = id.to_hex();
-    let mut link = super::witness::Checkpoint {
-        signer: key,
-        parent: previous,
-        tip,
-        seq: action.seq,
-        signature: String::new(),
-    };
-    link.signature = hex::encode(signer.sign_hash(&link.digest()));
+    let link = super::witness::Checkpoint::signed(signer, id, &action).ok_or_else(invalid)?;
     Ok(Json(serde_json::to_value(link).map_err(|_| invalid())?))
 }
 

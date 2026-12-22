@@ -1,6 +1,6 @@
 # Signed revisions and optional Córtex witnesses
 
-A private workstation uses a single writer. A dedicated Córtex peer can retain signed links between successive revisions. Each operator chooses their own peers, signing keys and TLS trust roots. There is no discovery, public ledger, Apilium endpoint, global consensus or replication of triples in this protocol.
+Each graph has one writer. Córtex nodes in a private group automatically discover each other and keep separate journals for their peers. A dedicated witness for one source is also available. The operator owns membership, signing keys and TLS trust roots. Neither mode requires an Apilium endpoint. Witnesses attest links between revisions. They cannot replicate, read or recover the graph.
 
 ## Local guarantee
 
@@ -19,7 +19,44 @@ operations_digest
 
 The last field is lowercase BLAKE3 hex over the compact UTF-8 JSON serialization of the ordered typed operations. Deletes come first. The proof is the last custom operation in the signed batch. Its author is `user:<account>`. Existing node-only history retains its original bytes. Once a user proof appears, a later node-only revision is invalid. The account binds a signing key to a local authorization decision. Verifying a historical signature alone cannot establish civil identity or the integrity of the operator's key directory.
 
-## Start a witness
+## Reciprocal groups
+
+Use the default DAG-enabled binary and a separate working directory per member. Back up the graph before enrollment. Discovery is off until the group file is supplied. Group membership is fixed for this version. The operator selects two to nine Córtex signing keys and the number of **other** signatures required per revision. A three-node group with a threshold of two needs both peers to confirm each writer's tip.
+
+### Enroll once
+
+The offline helper in `crates/aingle_cortex/tools/witness_group.py` needs Python 3.11+ and `cryptography` (tested with 51.0.1). Run these examples from the engine repository. On each host use the private directory that contains its existing `node.key` and `graph.sled`. The helper uses the public signing key from Studio's local checkpoint. On a headless Córtex installation add `--public-key` with that node's independently verified 64-character public key from its startup log. The helper never reads the signing seed.
+
+```sh
+python crates/aingle_cortex/tools/witness_group.py request --workspace /private/node-a
+```
+
+Collect only the public `.csr` files through an authenticated channel. Check each node identity and the request fingerprint with its owner. A CSR proves possession of a TLS key. The operator approves its association with the intended Córtex signing key. Run this once on a trusted offline machine.
+
+```sh
+python crates/aingle_cortex/tools/witness_group.py issue --threshold 2 --output public-group a.csr b.csr c.csr
+```
+
+Distribute the resulting public directory over an authenticated channel. The one-time CA signing key is discarded. Each member keeps its own TLS private key. Choose the member's local private IPv4 interface. Port zero selects a free HTTPS port. Use a fixed port if required by the local firewall.
+
+```sh
+python crates/aingle_cortex/tools/witness_group.py join --workspace /private/node-a --bundle public-group --listen 192.168.10.11:0
+aingle-cortex --db /private/node-a/graph.sled --host 127.0.0.1 --port 49130 --witness-group /private/node-a/group/group.json
+```
+
+Use the same group flag on Studio's `serve.py --editable` command to run an interactive writer instead. Run one process per graph. Without a bridge token, a headless member serves just the witness protocol on the network. The local data router is empty. The network listener never exposes the graph API. Dedicated witness mode, native index mounts, general P2P replication, Raft and MCP cannot share this process.
+
+### Discovery and continuity
+
+- Each member sends a signed UDP announcement every three seconds to `239.255.42.17` on port 49137 by default. Change the group port with `issue --discovery-port`. The multicast TTL is one on a private interface and zero for loopback. Keep clocks synchronized. Announcements expire after 12 seconds. Observers on the link can see the group identifier, public signing key, advertised endpoint, timestamp and signature.
+- Each recipient checks membership, group, sender IP, signed port and freshness. A signed announcement only locates a node. A fresh nonce, a valid signed receipt and mutual TLS 1.3 are required before counting a peer. The TLS name is derived from its signing key and resolved directly to the configured or announced socket inside Córtex. No DNS server, proxy or redirect is used.
+- Between private subnets without multicast, configure the optional `contacts` map in each local group file. Each entry maps an enrolled public key to a private IPv4 address and fixed HTTPS port. Direct reachability is required. Internet-wide discovery and NAT traversal are outside this mode.
+- On `POST /api/v1/witness/group`, a signed request identifies the group, source, intended witness and fresh nonce. It may carry a signed checkpoint. Each node stores one journal per other signer in `graph.sled.witness-group`. The client checks every available signed head before sending missing links. It retries in bounded batches, independently of the browser. The private `GET /api/v1/studio/witnesses` reports the latest round for the current tip. Old receipts cannot count for a new tip.
+- An unavailable peer leaves local writes possible. An incompatible signed history freezes new writes and saves the evidence in `conflict.json`. Preserve the workspace and evidence, compare independently held receipts and recover the last consistent backup before resuming. A witness threshold is an attestation policy. It provides neither global consensus nor synchronous commit finality.
+- The graph pins membership and the threshold separately from the journal directory. Missing journals, an omitted group file or an unexpected signing key stop normal startup. Back up the entire private directory, including peer journals. An operator who can replace every node and all independent receipts remains outside this trust model.
+- Certificates last 365 days. Before expiry, issue a new public directory from the same authorized requests and threshold. Stop the members and repeat `join` with `--renew` on each. Keep the existing journals. The transport group identifier changes with the CA, so members with different certificates will stay pending during rotation.
+
+## Start a dedicated witness
 
 Use a separate private directory and a different node key for each witness. One journal tracks one source. Obtain the source's 64-character public key independently. Save it as `source.pub` alongside a dedicated PEM trust bundle `ca.pem`, a server certificate chain `cert.pem` with the correct DNS or IP subject alternative name, and its PEM private key `key.pem`. Use a private CA restricted to participating clients. The listener requires TLS 1.3 and a valid client certificate. TLS keys and Ed25519 node keys have different purposes.
 

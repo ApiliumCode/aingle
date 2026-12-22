@@ -3,6 +3,7 @@
 
 //! A dedicated Córtex peer attests one pinned node's head. It never accepts
 //! graph operations, issues user credentials or participates in consensus.
+pub(crate) mod group;
 use crate::state::AppState;
 use aingle_graph::dag::{DagActionHash, DagSigningKey, DagStore, DagVerifyingKey};
 use axum::{
@@ -34,6 +35,28 @@ fn digest(message: String) -> DagActionHash {
 }
 
 impl Checkpoint {
+    pub fn signed(
+        signer: &DagSigningKey,
+        id: DagActionHash,
+        action: &aingle_graph::dag::DagAction,
+    ) -> Option<Self> {
+        if action.parents.len() != 1
+            || action.compute_hash() != id
+            || !signer.verifying_key().verify(action).ok()?
+        {
+            return None;
+        }
+        let mut link = Self {
+            signer: signer.public_key_hex(),
+            parent: action.parents[0].to_hex(),
+            tip: id.to_hex(),
+            seq: action.seq,
+            signature: String::new(),
+        };
+        link.signature = hex::encode(signer.sign_hash(&link.digest()));
+        Some(link)
+    }
+
     pub fn digest(&self) -> DagActionHash {
         digest(format!(
             "aingle-checkpoint-v1\n{}\n{}\n{}\n{}",

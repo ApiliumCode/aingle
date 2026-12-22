@@ -10,7 +10,47 @@ fn storage(e: impl std::fmt::Display) -> Error {
     Error::Storage(e.to_string())
 }
 
+const WITNESS_GROUP: &[u8] = b"_witness_group_v1";
+
 impl GraphDB {
+    /// Retrieve the immutable group policy independently of the peer journals.
+    pub fn witness_group_pin(&self) -> Result<Option<[u8; 32]>> {
+        let Some(dag) = self.dag_store.as_ref() else {
+            return Ok(None);
+        };
+        dag.backend
+            .get(WITNESS_GROUP)?
+            .map(|pin| {
+                pin.try_into()
+                    .map_err(|_| storage("Malformed witness group pin"))
+            })
+            .transpose()
+    }
+
+    /// Enroll a sealed single-writer graph once. Missing external journals
+    /// must never look like a new enrollment on the next boot.
+    pub fn pin_witness_group(&mut self, policy: [u8; 32]) -> Result<()> {
+        let (db, _) = self.store.revision_parts()?;
+        let log = db.open_tree("dag").map_err(storage)?;
+        log.transaction(|history| {
+            if history.get(crate::backends::REVISION_SIGNER)?.is_none()
+                || history.get(b"_user_required")?.is_none()
+                || history
+                    .get(WITNESS_GROUP)?
+                    .is_some_and(|pin| pin.as_ref() != policy)
+            {
+                return Err(ConflictableTransactionError::Abort(
+                    "Missing seal or incompatible witness group",
+                ));
+            }
+            history.insert(WITNESS_GROUP, policy.as_slice())?;
+            Ok(())
+        })
+        .map_err(storage)?;
+        db.flush().map_err(storage)?;
+        Ok(())
+    }
+
     /// Seal an already checked, single-signer history before accepting writes.
     /// No API exists to remove this policy or reopen it in a less strict mode.
     pub fn require_user_revisions(&mut self, key: &DagVerifyingKey) -> Result<()> {
@@ -235,6 +275,26 @@ mod tests {
     use crate::dag::{DagSigningKey, TripleInsertPayload};
     use crate::{NodeId, Predicate, Triple, TriplePattern, Value};
     use aingle_time::Timestamp;
+
+    #[test]
+    fn witness_membership_survives_reopen_and_cannot_be_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let mut graph = GraphDB::sled_with_dag(path).unwrap();
+        graph.dag_store().unwrap().init_or_migrate(0).unwrap();
+        assert_eq!(graph.witness_group_pin().unwrap(), None);
+        assert!(graph.pin_witness_group([1; 32]).is_err());
+        let signer = DagSigningKey::generate();
+        graph
+            .require_user_revisions(&signer.verifying_key())
+            .unwrap();
+        graph.pin_witness_group([1; 32]).unwrap();
+        drop(graph);
+        let mut graph = GraphDB::sled_with_dag(path).unwrap();
+        assert_eq!(graph.witness_group_pin().unwrap(), Some([1; 32]));
+        assert!(graph.pin_witness_group([2; 32]).is_err());
+        graph.pin_witness_group([1; 32]).unwrap();
+    }
 
     #[test]
     fn sealing_at_genesis_persists_without_a_first_write() {

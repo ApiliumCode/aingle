@@ -55,6 +55,13 @@ impl Credentials {
         self.tls_configs(b"http/1.1", false).map(|pair| pair.0)
     }
 
+    /// A reciprocal witness uses its own certificate for both sides of mutual TLS.
+    pub fn witness_http_configs(
+        self,
+    ) -> Result<(rustls::ServerConfig, rustls::ClientConfig), String> {
+        self.tls_configs(b"http/1.1", false)
+    }
+
     /// Configure the shared Córtex listener. REST callers may omit a certificate.
     /// The HTTP layer must require a verified client for every Raft operation.
     pub fn raft_http_configs(self) -> Result<(rustls::ServerConfig, rustls::ClientConfig), String> {
