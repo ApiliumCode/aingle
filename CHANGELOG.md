@@ -5,11 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.11.0] - Unreleased
+## [0.11.0] - 2026-12-22
+
+**Compatible DAG timestamps and authenticated runtimes.** AIngle now uses
+`aingle_time::Timestamp` across the semantic DAG. Existing signatures,
+timestamps and graph records remain readable without rewriting data.
+The standalone conductor moves to Lair 0.9 and Wasmer 7.6. Operators can
+migrate legacy identities offline before switching services.
 
 ### Breaking changes
 - The standalone legacy conductor now connects to Lair 0.9 over IPC.
-  [Migrate a Lair 0.0.11 store](tools/lair_migrate/README.md)
+  [Migrate a Lair 0.0.11 store](https://github.com/ApiliumCode/aingle/blob/v0.11.0/tools/lair_migrate/README.md)
   into a separate directory before starting the new service. Existing
   signing, TLS and raw X25519 identities are preserved. This migration
   does not apply to the graph storage used by the 13 release packages.
@@ -25,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   committed state before retrying.
 
 ### Changed
-- Run the [standalone conductor](crates/aingle/vendor/README.md) with Wasmer
+- Run the [standalone conductor](https://github.com/ApiliumCode/aingle/blob/v0.11.0/crates/aingle/vendor/README.md) with Wasmer
   7.6 and Rust 1.99. The release workspace still supports Rust 1.91.
   Windows uses V8. The native backend supports metering on Linux.
 - Require a fresh per-connection proof before registering a Kitsune Direct
@@ -54,11 +60,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   legacy proxy waits for peer verification before writing application data.
 - Upgrade Git bindings in the Deep Context example and include its
   standalone lockfile in the dependency audit.
-- Keep the historical conductor, sandbox, state and Kitsune tools outside
-  the release. They need a compatible Wasmer host and a separate migration
-  of the legacy keystore before they can be deployed.
+- Build the historical conductor, sandbox, state and Kitsune tools
+  separately from the 13 crates published with this release.
 
 ### Security
+- Keep private certificate paths and local chat usernames out of proxy
+  console output. Check Lair credentials without logging them.
+- Generate fresh nonces for messages sent with migrated keys. Read the
+  original nonce from each stored message when opening it.
 - Córtex validates Raft votes, log continuity and snapshot metadata before
   handing requests to OpenRaft. Malformed RPCs return a generic client error.
   Snapshot transfers share a bounded pool per server and accept identical
