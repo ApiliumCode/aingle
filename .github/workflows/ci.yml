@@ -505,7 +505,7 @@ jobs:
       - name: Check loopback control authentication
         run: cargo test --locked --manifest-path crates/kitsune_p2p/direct/Cargo.toml --lib -- --test-threads=1
       - name: Exercise the native Wasmer host
-        run: cargo test --locked --manifest-path crates/aingle/Cargo.toml -p aingle_wasmer_host --lib
+        run: cargo +1.99.0 test --locked --manifest-path crates/aingle/Cargo.toml -p aingle_wasmer_host --lib
 
   # All required checks must pass
   ci-success:
