@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.11.0] - Unreleased
 
 ### Breaking changes
+- The standalone legacy conductor now connects to Lair 0.9 over IPC.
+  [Migrate a Lair 0.0.11 store](tools/lair_migrate/README.md)
+  into a separate directory before starting the new service. Existing
+  signing, TLS and raw X25519 identities are preserved. This migration
+  does not apply to the graph storage used by the 13 release packages.
 - Replace `chrono::DateTime<Utc>` with `aingle_time::Timestamp` across the
   graph, WAL, proofs and Córtex. Use `Timestamp::now()`, parse RFC 3339 with
   `str::parse` and use `aingle_time::Duration` for arithmetic.
@@ -20,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   committed state before retrying.
 
 ### Changed
+- Run the [standalone conductor](crates/aingle/vendor/README.md) with Wasmer
+  7.6 and Rust 1.99. The release workspace still supports Rust 1.91.
+  Windows uses V8. The native backend supports metering on Linux.
+- Require a fresh per-connection proof before registering a Kitsune Direct
+  control socket. Use `bind_control_handle()` on the running instance.
+- Build and verify ESP32, ESP32-C3 and ESP32-S3 application images against
+  the large single-app layout. On Xtensa, match bindgen to the GCC ABI.
+- Move the standalone conductor tools to Clap 4 and maintained YAML parsing.
+  Use `-H` or `--hash` with `register-saf`. The `-h` flag displays help.
 - Run WebRTC signaling on smol. ESP32 BLE uses esp32-nimble 0.13 and
   heapless 0.9.4. The BLE firmware uses a volatile, bounded store without
   SQLite and selects the large single-app layout on 4 MiB boards.
