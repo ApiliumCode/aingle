@@ -9,7 +9,7 @@ use aingle_zome_types::x_salsa20_poly1305::{
     X25519XSalsa20Poly1305Decrypt, X25519XSalsa20Poly1305Encrypt,
 };
 use block_padding::{Iso7816, RawPadding};
-use lair_keystore_api::dependencies::sodoken::{crypto_box, random};
+use lair_keystore_api::dependencies::sodoken::crypto_box;
 use std::convert::TryInto;
 use zeroize::Zeroizing;
 
@@ -38,8 +38,10 @@ pub(crate) async fn encrypt(
     let data = pad(input.as_data_ref().as_ref());
     let (nonce, cipher) = if let Some(mut key) = keystore.legacy_key(&sender).await? {
         // Old stores held raw secret keys, which cannot be imported as Lair seeds.
-        let mut nonce = [0; crypto_box::XSALSA_NONCEBYTES];
-        random::randombytes_buf(&mut nonce)?;
+        let nonce: [u8; crypto_box::XSALSA_NONCEBYTES] =
+            ring::rand::generate(&ring::rand::SystemRandom::new())
+                .map_err(|_| "box nonce generation failed")?
+                .expose();
         let mut cipher = vec![0; data.len() + crypto_box::XSALSA_MACBYTES];
         crypto_box::xsalsa_easy(&mut cipher, &data, &nonce, &recipient, &key.lock())?;
         (nonce, cipher)

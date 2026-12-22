@@ -5,8 +5,6 @@ use crate::core::ribosome::CallContext;
 use crate::core::ribosome::RibosomeT;
 use aingle_types::prelude::*;
 use aingle_wasmer_host::prelude::WasmError;
-use ring::rand::SecureRandom;
-use std::convert::TryInto;
 use std::sync::Arc;
 use crypto_secretbox::aead::{generic_array::GenericArray, Aead, KeyInit};
 use crypto_secretbox::XSalsa20Poly1305;
@@ -16,11 +14,10 @@ pub fn x_salsa20_poly1305_encrypt(
     _call_context: Arc<CallContext>,
     input: XSalsa20Poly1305Encrypt,
 ) -> Result<XSalsa20Poly1305EncryptedData, WasmError> {
-    let system_random = ring::rand::SystemRandom::new();
-    let mut nonce_bytes = [0; aingle_zome_types::x_salsa20_poly1305::nonce::NONCE_BYTES];
-    system_random
-        .fill(&mut nonce_bytes)
-        .map_err(|ring_unspecified| WasmError::Host(ring_unspecified.to_string()))?;
+    let nonce_bytes: [u8; aingle_zome_types::x_salsa20_poly1305::nonce::NONCE_BYTES] =
+        ring::rand::generate(&ring::rand::SystemRandom::new())
+            .map_err(|error| WasmError::Host(error.to_string()))?
+            .expose();
 
     // @todo use the real libsodium somehow instead of this rust crate.
     // The main issue here is dependency management - it's not necessarily simple to get libsodium
@@ -35,10 +32,7 @@ pub fn x_salsa20_poly1305_encrypt(
 
     Ok(
         aingle_zome_types::x_salsa20_poly1305::encrypted_data::XSalsa20Poly1305EncryptedData::new(
-            match lib_nonce.as_slice().try_into() {
-                Ok(nonce) => nonce,
-                Err(secure_primitive_error) => return Err(WasmError::Host(secure_primitive_error.to_string())),
-            },
+            nonce_bytes.into(),
             lib_encrypted_data,
         ),
     )

@@ -7,3 +7,5 @@ Taken from the crates.io 0.9.0 archive. Omitted test targets, examples, fixture 
 The version generator reads Cargo’s package version directly because the surrounding workspace belongs to AIngle.
 
 New TLS identities are self-signed. AIngle authenticates the peer leaf digest and the handshake signature. The upstream shared pseudo-CA and its public signing material are omitted. Imported certificates retain their original bytes.
+
+The IPC test checks the certificate, private key and entry list without printing them or the server configuration.

@@ -49,6 +49,7 @@ dependencies = [
  "ghost_actor",
  "lair_keystore_api",
  "one_err",
+ "ring",
  "rpassword",
  "serde",
  "serde_bytes",

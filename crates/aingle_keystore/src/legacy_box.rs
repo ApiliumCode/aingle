@@ -56,11 +56,10 @@ impl LegacyBoxKeys {
         if !(RECORD..=MAX_BYTES).contains(&payload) || !payload.is_multiple_of(RECORD) {
             return Err(invalid().into());
         }
-        let mut nonce = [0; NONCE];
-        nonce.copy_from_slice(&bytes[..NONCE]);
+        let (nonce, ciphertext) = bytes.split_first_chunk::<NONCE>().ok_or_else(invalid)?;
         Ok(Some(Self {
-            nonce,
-            ciphertext: bytes[NONCE..].into(),
+            nonce: *nonce,
+            ciphertext: ciphertext.into(),
         }))
     }
 

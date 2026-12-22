@@ -184,7 +184,6 @@ mod tests {
         .unwrap();
 
         let config = keystore.get_config();
-        println!("{config}");
 
         // create a client connection
         ipc_keystore_connect(config.connection_url.clone(), passphrase)
@@ -262,15 +261,15 @@ mod tests {
         // create a new tls certificate
         let cert_info =
             client.new_wka_tls_cert("test-cert".into()).await.unwrap();
-        println!("{cert_info:#?}");
+        assert!(!cert_info.cert.is_empty());
 
         let mut priv_key = client
             .get_wka_tls_cert_priv_key("test-cert".into())
             .await
             .unwrap();
-        println!("got priv key: {} bytes", priv_key.lock().len());
+        assert!(!priv_key.lock().is_empty());
 
-        println!("{:#?}", client.list_entries().await.unwrap());
+        assert!(!client.list_entries().await.unwrap().is_empty());
 
         // secretbox encrypt some data
         let (nonce, cipher) = client

@@ -19,6 +19,7 @@ aingle_zome_types = { version = ">=0.0.1", path = "../aingle_zome_types" }
 block-padding = "0.3.3"
 lair_keystore_api = { version = "0.9.0", path = "vendor/lair_keystore_api" }
 one_err = "0.0.8"
+ring = "0.17"
 rpassword = "7"
 zeroize = "1"
 serde = { version = "1.0", features = [ "derive" ] }

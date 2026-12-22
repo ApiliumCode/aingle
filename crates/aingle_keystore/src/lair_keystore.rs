@@ -210,18 +210,9 @@ mod tests {
             171, 153, 205, 115, 228, 72, 211, 110, 41, 115, 48, 251, 98,
         ];
         let bob = X25519PubKey::from(bob_bytes);
-        let old = XSalsa20Poly1305EncryptedData::new(
-            [
-                103, 62, 199, 141, 190, 136, 56, 144, 169, 66, 5, 159, 101, 161, 109, 157, 95, 77,
-                68, 0, 188, 176, 106, 202,
-            ]
-            .into(),
-            vec![
-                163, 31, 201, 232, 41, 182, 230, 47, 107, 81, 100, 149, 209, 142, 11, 152, 38, 132,
-                70, 187, 57, 19, 145, 25, 196, 148, 245, 12, 58, 93, 70, 115, 59, 223, 247, 214, 9,
-                213, 241, 43, 57, 184, 183, 174, 224, 117, 248, 214,
-            ],
-        );
+        let wire = include_bytes!("../tests/fixtures/lair-0.0.11-box.msgpack");
+        let old: XSalsa20Poly1305EncryptedData = aingle_middleware_bytes::decode(wire).unwrap();
+        assert_eq!(aingle_middleware_bytes::encode(&old).unwrap(), wire);
         let mut secret = sodoken::SizedLockedArray::new().unwrap();
         secret.lock().copy_from_slice(&X25519_SEC2);
         LegacyBoxKeys::seal(
@@ -252,6 +243,15 @@ mod tests {
                 ))
                 .await
                 .unwrap();
+            let repeated = migrated
+                .x_25519_x_salsa20_poly1305_encrypt(Seal::new(
+                    from.clone(),
+                    to.clone(),
+                    message.clone(),
+                ))
+                .await
+                .unwrap();
+            assert_ne!(cipher.as_nonce_ref(), repeated.as_nonce_ref());
             let result = migrated
                 .x_25519_x_salsa20_poly1305_decrypt(Open::new(from, to, cipher))
                 .await
