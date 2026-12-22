@@ -35,7 +35,7 @@ pub enum KdApi {
         #[serde(rename = "msgId")]
         msg_id: String,
 
-        /// salt for passphrase hashing
+        /// fresh per-socket control challenge
         #[serde(rename = "salt")]
         salt: kd_entry::KdEntryBinary,
     },
@@ -47,7 +47,7 @@ pub enum KdApi {
         #[serde(rename = "msgId")]
         msg_id: String,
 
-        /// argon2id hash of salt + passphrase
+        /// HMAC-SHA256 of the challenge under the local control key
         #[serde(rename = "auth")]
         auth: kd_entry::KdEntryBinary,
     },

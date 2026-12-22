@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
 use crate::*;
+use kitsune_p2p_types::tls::{Cert, CertPrivKey};
 
 /// Configuration struct for spawn_transport_listener_quic()
 #[non_exhaustive]
@@ -24,10 +25,7 @@ pub struct ConfigListenerQuic {
 
     /// Tls config
     /// Default: None = ephemeral.
-    pub tls: Option<(
-        lair_keystore_api::actor::Cert,
-        lair_keystore_api::actor::CertPrivKey,
-    )>,
+    pub tls: Option<(Cert, CertPrivKey)>,
 }
 
 impl ConfigListenerQuic {
@@ -50,13 +48,7 @@ impl ConfigListenerQuic {
     }
 
     /// Set 'tls' builder pattern.
-    pub fn set_tls(
-        mut self,
-        tls: Option<(
-            lair_keystore_api::actor::Cert,
-            lair_keystore_api::actor::CertPrivKey,
-        )>,
-    ) -> Self {
+    pub fn set_tls(mut self, tls: Option<(Cert, CertPrivKey)>) -> Self {
         self.tls = tls;
         self
     }

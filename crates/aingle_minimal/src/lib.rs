@@ -233,18 +233,18 @@ pub mod rest;
 pub mod storage_trait;
 
 // Storage backends (feature-gated)
+#[cfg(not(any(feature = "sqlite", feature = "rocksdb")))]
+mod memory_storage;
 #[cfg(feature = "rocksdb")]
 pub mod rocks_storage;
 #[cfg(feature = "sqlite")]
 pub mod storage;
 
 // Storage factory for dynamic backend selection
-#[cfg(any(feature = "sqlite", feature = "rocksdb"))]
 pub mod storage_factory;
 
 // Re-export storage types
 pub use config::StorageBackendType;
-#[cfg(any(feature = "sqlite", feature = "rocksdb"))]
 pub use storage_factory::DynamicStorage;
 pub use storage_trait::{StorageBackend, StorageStats};
 

@@ -47,12 +47,12 @@ jobs:
       - name: Audit dependencies
         run: |
           cargo install cargo-audit --locked
-          cargo audit --deny warnings
-          for lock in crates/aingle_sqlite/Cargo.lock crates/test_utils/wasm/wasm_workspace/Cargo.lock examples/semantic_compliance/Cargo.lock examples/esp32_ble_node/Cargo.lock; do
-            cargo audit --deny warnings --no-fetch --file "$lock"
-          done
+          bash scripts/audit-lockfiles.sh
       - name: Verify the publishable crates together
         run: cargo publish --locked --dry-run $RELEASE_PACKAGES
+
+      - name: Audit the packaged dependency graphs
+        run: bash scripts/audit-packages.sh $RELEASE_PACKAGES
 
   build:
     name: Build ${{ matrix.target }}

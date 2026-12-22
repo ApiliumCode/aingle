@@ -20,6 +20,14 @@ use url2::url2;
 
 const WEBSOCKET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+#[test]
+fn cli_help() {
+    assert_cmd::cargo::cargo_bin_cmd!("ai-sandbox")
+        .arg("--help")
+        .assert()
+        .success();
+}
+
 async fn websocket_client_by_port(
     port: u16,
 ) -> anyhow::Result<(WebsocketSender, WebsocketReceiver)> {

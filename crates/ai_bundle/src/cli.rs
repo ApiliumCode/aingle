@@ -6,10 +6,10 @@
 
 use aingle_types::prelude::{AppManifest, SafManifest};
 use aingle_util::ffs;
+use clap::Parser;
 use mr_bundle::Manifest;
 use std::path::Path;
 use std::path::PathBuf;
-use structopt::StructOpt;
 
 use crate::error::AinBundleResult;
 
@@ -20,7 +20,7 @@ pub const SAF_BUNDLE_EXT: &str = "saf";
 pub const APP_BUNDLE_EXT: &str = "happ";
 
 /// Work with AIngle SAF bundles
-#[derive(Debug, StructOpt)]
+#[derive(Debug, Parser)]
 pub enum AinSafBundle {
     /// Create a new, empty AIngle SAF bundle working directory and create a new
     /// sample `saf.yaml` manifest inside.
@@ -48,7 +48,7 @@ pub enum AinSafBundle {
         ///
         /// If not specified, the `[name].saf` bundle will be placed inside the
         /// provided working directory.
-        #[structopt(short = "o", long)]
+        #[clap(short = 'o', long)]
         output: Option<PathBuf>,
     },
 
@@ -60,7 +60,7 @@ pub enum AinSafBundle {
     ///
     /// creates a new directory `./some/dir/my-saf`, containining a new `saf.yaml`
     /// manifest
-    // #[structopt(short = "u", long)]
+    // #[clap(short = 'u', long)]
     Unpack {
         /// The path to the bundle to unpack
         path: std::path::PathBuf,
@@ -69,17 +69,17 @@ pub enum AinSafBundle {
         ///
         /// If not specified, the directory will be placed alongside the
         /// bundle file, with the same name as the bundle file name.
-        #[structopt(short = "o", long)]
+        #[clap(short = 'o', long)]
         output: Option<PathBuf>,
 
         /// Overwrite an existing directory, if one exists
-        #[structopt(short = "f", long)]
+        #[clap(short = 'f', long)]
         force: bool,
     },
 }
 
 /// Work with AIngle hApp bundles
-#[derive(Debug, StructOpt)]
+#[derive(Debug, Parser)]
 pub enum AinAppBundle {
     /// Create a new, empty AIngle app (hApp) working directory and create a new
     /// sample `happ.yaml` manifest inside.
@@ -106,7 +106,7 @@ pub enum AinAppBundle {
         ///
         /// If not specified, the `[name].happ` bundle will be placed inside the
         /// provided working directory.
-        #[structopt(short = "o", long)]
+        #[clap(short = 'o', long)]
         output: Option<PathBuf>,
     },
 
@@ -118,7 +118,7 @@ pub enum AinAppBundle {
     ///
     /// creates a new directory `./some/dir/my-app`, containining a new `happ.yaml`
     /// manifest
-    // #[structopt(short = "u", long)]
+    // #[clap(short = 'u', long)]
     Unpack {
         /// The path to the bundle to unpack
         path: std::path::PathBuf,
@@ -127,11 +127,11 @@ pub enum AinAppBundle {
         ///
         /// If not specified, the directory will be placed alongside the
         /// bundle file, with the same name as the bundle file name.
-        #[structopt(short = "o", long)]
+        #[clap(short = 'o', long)]
         output: Option<PathBuf>,
 
         /// Overwrite an existing directory, if one exists
-        #[structopt(short = "f", long)]
+        #[clap(short = 'f', long)]
         force: bool,
     },
 }

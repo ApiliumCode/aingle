@@ -19,14 +19,12 @@ use crate::discovery::Discovery;
 use crate::error::{Error, Result};
 use crate::types::{Hash, Record};
 use serde::{Deserialize, Serialize};
-use smol::channel::{bounded, Sender};
+#[cfg(feature = "coap")]
+use smol::channel::bounded;
+use smol::channel::Sender;
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-
-/// Counter for generating unique request IDs
-static REQUEST_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(feature = "coap")]
 use crate::coap::CoapServer;
@@ -581,8 +579,15 @@ impl Network {
     // ==================== RPC Methods ====================
 
     /// Generate a unique request ID for RPC calls
+    #[cfg(any(feature = "coap", test))]
     fn generate_request_id() -> String {
-        let id = REQUEST_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
+        #[cfg(not(target_has_atomic = "64"))]
+        use std::sync::atomic::AtomicU32 as Counter;
+        #[cfg(target_has_atomic = "64")]
+        use std::sync::atomic::AtomicU64 as Counter;
+
+        static NEXT_ID: Counter = Counter::new(1);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         format!("rpc-{}-{}", std::process::id(), id)
     }
 

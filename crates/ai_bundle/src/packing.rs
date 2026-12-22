@@ -85,7 +85,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn test_roundtrip() {
-        let tmpdir = tempdir::TempDir::new("ai-bundle-test").unwrap();
+        let tmpdir = tempfile::TempDir::with_prefix("ai-bundle-test").unwrap();
         let dir = tmpdir.path().join("test-saf");
         std::fs::create_dir(&dir).unwrap();
 

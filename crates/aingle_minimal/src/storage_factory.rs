@@ -6,7 +6,7 @@
 //! Creates the appropriate storage backend based on configuration.
 
 use crate::config::{StorageBackendType, StorageConfig};
-#[allow(unused_imports)]
+#[cfg(not(all(feature = "sqlite", feature = "rocksdb")))]
 use crate::error::Error;
 use crate::error::Result;
 use crate::storage_trait::{StorageBackend, StorageStats};
@@ -14,6 +14,8 @@ use crate::types::{Action, Entry, Hash, Link, Record};
 
 /// Dynamic storage wrapper that can hold any backend
 pub enum DynamicStorage {
+    #[cfg(not(any(feature = "sqlite", feature = "rocksdb")))]
+    Memory(crate::memory_storage::MemoryStorage),
     #[cfg(feature = "sqlite")]
     Sqlite(crate::storage::Storage),
     #[cfg(feature = "rocksdb")]
@@ -30,11 +32,9 @@ impl DynamicStorage {
                 Ok(DynamicStorage::Sqlite(storage))
             }
             #[cfg(not(feature = "sqlite"))]
-            StorageBackendType::Sqlite => {
-                Err(Error::storage(
-                    "SQLite backend not available. Compile with --features sqlite",
-                ))
-            }
+            StorageBackendType::Sqlite => Err(Error::storage(
+                "SQLite backend not available. Compile with --features sqlite",
+            )),
 
             #[cfg(feature = "rocksdb")]
             StorageBackendType::Rocksdb => {
@@ -42,11 +42,9 @@ impl DynamicStorage {
                 Ok(DynamicStorage::Rocksdb(storage))
             }
             #[cfg(not(feature = "rocksdb"))]
-            StorageBackendType::Rocksdb => {
-                Err(Error::storage(
-                    "RocksDB backend not available. Compile with --features rocksdb",
-                ))
-            }
+            StorageBackendType::Rocksdb => Err(Error::storage(
+                "RocksDB backend not available. Compile with --features rocksdb",
+            )),
 
             #[cfg(feature = "sqlite")]
             StorageBackendType::Memory => {
@@ -60,18 +58,29 @@ impl DynamicStorage {
                 let storage = crate::rocks_storage::RocksStorage::memory()?;
                 Ok(DynamicStorage::Rocksdb(storage))
             }
-            #[cfg(all(not(feature = "sqlite"), not(feature = "rocksdb")))]
-            StorageBackendType::Memory => {
-                Err(Error::storage(
-                    "No storage backend available. Compile with --features sqlite or --features rocksdb",
-                ))
-            }
+            #[cfg(not(any(feature = "sqlite", feature = "rocksdb")))]
+            StorageBackendType::Memory => Ok(Self::Memory(
+                crate::memory_storage::MemoryStorage::new(config)?,
+            )),
+        }
+    }
+
+    fn backend(&self) -> &dyn StorageBackend {
+        match self {
+            #[cfg(not(any(feature = "sqlite", feature = "rocksdb")))]
+            Self::Memory(storage) => storage,
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(storage) => storage,
+            #[cfg(feature = "rocksdb")]
+            Self::Rocksdb(storage) => storage,
         }
     }
 
     /// Get the backend type name
     pub fn backend_name(&self) -> &'static str {
         match self {
+            #[cfg(not(any(feature = "sqlite", feature = "rocksdb")))]
+            Self::Memory(_) => "memory",
             #[cfg(feature = "sqlite")]
             DynamicStorage::Sqlite(_) => "sqlite",
             #[cfg(feature = "rocksdb")]
@@ -83,66 +92,31 @@ impl DynamicStorage {
 // Implement StorageBackend for DynamicStorage by delegating to inner storage
 impl StorageBackend for DynamicStorage {
     fn put_action(&self, action: &Action) -> Result<Hash> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.put_action(action),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.put_action(action),
-        }
+        self.backend().put_action(action)
     }
 
     fn put_entry(&self, entry: &Entry) -> Result<Hash> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.put_entry(entry),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.put_entry(entry),
-        }
+        self.backend().put_entry(entry)
     }
 
     fn put_record(&self, record: &Record) -> Result<Hash> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.put_record(record),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.put_record(record),
-        }
+        self.backend().put_record(record)
     }
 
     fn put_records_batch(&self, records: &[Record]) -> Result<Vec<Hash>> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.put_records_batch(records),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.put_records_batch(records),
-        }
+        self.backend().put_records_batch(records)
     }
 
     fn get_action(&self, hash: &Hash) -> Result<Option<Action>> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.get_action(hash),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.get_action(hash),
-        }
+        self.backend().get_action(hash)
     }
 
     fn get_entry(&self, hash: &Hash) -> Result<Option<Entry>> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.get_entry(hash),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.get_entry(hash),
-        }
+        self.backend().get_entry(hash)
     }
 
     fn get_latest_seq(&self) -> Result<u32> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.get_latest_seq(),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.get_latest_seq(),
-        }
+        self.backend().get_latest_seq()
     }
 
     fn get_records_by_seq_range(
@@ -151,84 +125,40 @@ impl StorageBackend for DynamicStorage {
         to_seq: u32,
         limit: u32,
     ) -> Result<Vec<Record>> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.get_records_by_seq_range(from_seq, to_seq, limit),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.get_records_by_seq_range(from_seq, to_seq, limit),
-        }
+        self.backend()
+            .get_records_by_seq_range(from_seq, to_seq, limit)
     }
 
     fn stats(&self) -> Result<StorageStats> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.stats(),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.stats(),
-        }
+        self.backend().stats()
     }
 
     fn add_link(&self, link: &Link) -> Result<i64> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.add_link(link),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.add_link(link),
-        }
+        self.backend().add_link(link)
     }
 
     fn delete_link(&self, link_id: i64) -> Result<()> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.delete_link(link_id),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.delete_link(link_id),
-        }
+        self.backend().delete_link(link_id)
     }
 
     fn get_links(&self, base: &Hash, link_type: Option<u8>) -> Result<Vec<Link>> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.get_links(base, link_type),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.get_links(base, link_type),
-        }
+        self.backend().get_links(base, link_type)
     }
 
     fn set_metadata(&self, key: &str, value: &str) -> Result<()> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.set_metadata(key, value),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.set_metadata(key, value),
-        }
+        self.backend().set_metadata(key, value)
     }
 
     fn get_metadata(&self, key: &str) -> Result<Option<String>> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.get_metadata(key),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.get_metadata(key),
-        }
+        self.backend().get_metadata(key)
     }
 
     fn vacuum(&self) -> Result<()> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.vacuum(),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.vacuum(),
-        }
+        self.backend().vacuum()
     }
 
     fn check_limits(&self) -> Result<bool> {
-        match self {
-            #[cfg(feature = "sqlite")]
-            DynamicStorage::Sqlite(s) => s.check_limits(),
-            #[cfg(feature = "rocksdb")]
-            DynamicStorage::Rocksdb(s) => s.check_limits(),
-        }
+        self.backend().check_limits()
     }
 }
 
@@ -562,5 +492,150 @@ mod tests {
 
         let stats = storage.stats().unwrap();
         assert!(stats.action_count >= 3);
+    }
+}
+
+#[cfg(all(test, not(any(feature = "sqlite", feature = "rocksdb"))))]
+mod memory_tests {
+    use super::*;
+    use crate::{ActionType, AgentPubKey, Config, EntryType, MinimalNode, Signature, Timestamp};
+
+    fn reading(seq: u32) -> Record {
+        let entry = Entry {
+            entry_type: EntryType::App,
+            content: seq.to_le_bytes().to_vec(),
+        };
+        Record {
+            action: Action {
+                action_type: ActionType::Create,
+                author: AgentPubKey([1; 32]),
+                timestamp: Timestamp(u64::from(seq)),
+                seq,
+                prev_action: None,
+                entry_hash: Some(entry.hash()),
+                signature: Signature([3; 64]),
+            },
+            entry: Some(entry),
+        }
+    }
+
+    #[test]
+    fn unavailable_persistent_backends_are_never_silently_volatile() {
+        for config in [
+            StorageConfig::sqlite("unused"),
+            StorageConfig::rocksdb("unused"),
+        ] {
+            assert!(DynamicStorage::from_config(config).is_err());
+        }
+    }
+
+    #[test]
+    fn sensor_loop_keeps_only_recent_readings() -> Result<()> {
+        use crate::{sensors::adapters::Dht22Sensor, Sensor, TransportConfig};
+
+        let config = Config {
+            transport: TransportConfig::Memory,
+            enable_mdns: false,
+            storage: StorageConfig {
+                keep_recent: 16,
+                aggressive_pruning: true,
+                max_size: 16 * 1024,
+                ..StorageConfig::memory()
+            },
+            ..Config::iot_mode()
+        };
+        let mut node = MinimalNode::new(config)?;
+        let sensor = Dht22Sensor::new();
+        // Hold the simulated temperature constant so every window has equal payload size.
+        let mut pair = [sensor.read()?, sensor.read_humidity()?];
+        let mut full_window_size = None;
+        for sample in 0..512 {
+            for reading in &mut pair {
+                // Simulate timed samples without sleeping or repeating content hashes.
+                reading.timestamp = 1_800_000_000_000 + sample * 5000;
+                node.create_entry(reading)?;
+            }
+            if sample >= 7 {
+                let stats = node.stats()?;
+                assert_eq!((stats.actions_count, stats.entries_count), (16, 16));
+                assert!((1..=16 * 1024).contains(&stats.storage_used));
+                assert_eq!(
+                    stats.storage_used,
+                    *full_window_size.get_or_insert(stats.storage_used)
+                );
+            }
+        }
+        for (sample, retained) in [(503, false), (504, true), (511, true)] {
+            for reading in &mut pair {
+                reading.timestamp = 1_800_000_000_000 + sample * 5000;
+                let hash = Entry::app(reading)?.hash();
+                assert_eq!(node.get_entry(&hash)?.is_some(), retained);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pruned_history_preserves_hashes_and_sorted_half_open_ranges() -> Result<()> {
+        let storage = DynamicStorage::from_config(StorageConfig {
+            keep_recent: 3,
+            aggressive_pruning: true,
+            ..StorageConfig::memory()
+        })?;
+        let batch = [reading(1), reading(4), reading(2), reading(3)];
+        let hashes = storage.put_records_batch(&batch)?;
+        assert_eq!(hashes[1], batch[1].action.hash());
+        assert!(storage.get_action(&hashes[0])?.is_none());
+        assert_eq!(storage.get_latest_seq()?, 4);
+        storage.put_record(&batch[2])?;
+        assert_eq!(storage.stats()?.action_count, 3);
+        assert_eq!(storage.stats()?.entry_count, 3);
+        let page = storage.get_records_by_seq_range(2, 4, 10)?;
+        assert_eq!(
+            page.iter().map(|r| r.action.seq).collect::<Vec<_>>(),
+            [2, 3]
+        );
+        assert_eq!(page[0].entry.as_ref().unwrap().content, 2u32.to_le_bytes());
+        assert_eq!(page[0].action.signature.0, [3; 64]);
+        assert_eq!(storage.get_records_by_seq_range(3, 5, 1)?.len(), 1);
+        assert!(storage.get_records_by_seq_range(1, 5, 0)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_writes_preserve_existing_data_and_batch_atomicity() -> Result<()> {
+        let storage = DynamicStorage::from_config(StorageConfig {
+            max_size: 1024,
+            ..StorageConfig::memory()
+        })?;
+        let original = storage.put_record(&reading(1))?;
+        storage.set_metadata("key", "original")?;
+        let mut oversized = reading(3);
+        oversized.entry.as_mut().unwrap().content = vec![7; 1024];
+        oversized.action.entry_hash = oversized.entry.as_ref().map(Entry::hash);
+        assert!(storage
+            .put_records_batch(&[reading(2), oversized.clone()])
+            .is_err());
+        assert!(storage.put_record(&oversized).is_err());
+        assert!(storage.set_metadata("key", &"x".repeat(1024)).is_err());
+        assert!(storage
+            .add_link(&Link {
+                base: original.clone(),
+                target: original.clone(),
+                link_type: 1,
+                tag: vec![1; 1024],
+                timestamp: Timestamp(0),
+            })
+            .is_err());
+        assert_eq!(storage.get_metadata("key")?.as_deref(), Some("original"));
+        assert!(storage.get_action(&original)?.is_some());
+        assert_eq!(storage.get_latest_seq()?, 1);
+        let stats = storage.stats()?;
+        assert_eq!(
+            (stats.action_count, stats.entry_count, stats.link_count),
+            (1, 1, 0)
+        );
+        assert!(storage.check_limits()?);
+        Ok(())
     }
 }

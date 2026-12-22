@@ -17,8 +17,7 @@ mod error;
 pub use current::*;
 pub use error::*;
 
-use self::{app_manifest_validated::AppManifestValidated, error::AppManifestResult};
-use app_manifest_v1::AppManifestV1;
+use self::app_manifest_validated::AppManifestValidated;
 
 /// Container struct which uses the `manifest_version` field to determine
 /// which manifest version to deserialize to.

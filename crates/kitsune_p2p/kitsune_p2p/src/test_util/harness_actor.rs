@@ -64,7 +64,7 @@ pub async fn spawn_test_harness_quic() -> Result<
     KitsuneP2pError,
 > {
     spawn_test_harness(TransportConfig::Quic {
-        bind_to: Some(url2::url2!("kitsune-quic://0.0.0.0:0")),
+        bind_to: Some(url2::url2!("kitsune-quic://127.0.0.1:0")),
         override_host: None,
         override_port: None,
     })

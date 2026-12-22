@@ -4,7 +4,7 @@
 //! WAL segment file management.
 //!
 //! WAL is split into segment files of configurable max size.
-//! Format per segment: sequence of `[4-byte len][bincode payload]` entries.
+//! Format per segment: sequence of `[4-byte len][JSON payload]` entries.
 //! Filename: `wal-{first_seq:016}.seg`
 
 use crate::entry::WalEntry;

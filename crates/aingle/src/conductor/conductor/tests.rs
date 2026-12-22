@@ -13,11 +13,11 @@ use crate::{
 use ::ai_fixt::prelude::*;
 use aingle_conductor_api::{AdminRequest, AdminResponse, AppRequest, AppResponse, ZomeCall};
 use aingle_keystore::crude_mock_keystore::spawn_crude_mock_keystore;
+use aingle_keystore::LairError;
 use aingle_state::prelude::*;
 use aingle_types::test_utils::fake_cell_id;
 use aingle_wasm_test_utils::TestWasm;
 use aingle_websocket::WebsocketSender;
-use kitsune_p2p_types::dependencies::lair_keystore_api::LairError;
 use maplit::hashset;
 use matches::assert_matches;
 
@@ -213,8 +213,6 @@ async fn can_set_fake_state() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn proxy_tls_with_test_keystore() {
-    use ghost_actor::GhostControlSender;
-
     observability::test_run().ok();
 
     let keystore1 = spawn_test_keystore().await.unwrap();
@@ -224,8 +222,8 @@ async fn proxy_tls_with_test_keystore() {
         panic!("{:#?}", e);
     }
 
-    let _ = keystore1.ghost_actor_shutdown_immediate().await;
-    let _ = keystore2.ghost_actor_shutdown_immediate().await;
+    keystore1.shutdown().await.unwrap();
+    keystore2.shutdown().await.unwrap();
 }
 
 async fn proxy_tls_inner(
@@ -438,7 +436,7 @@ async fn test_setup_cells_idempotency() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_signing_error_during_genesis() {
     observability::test_run().ok();
-    let bad_keystore = spawn_crude_mock_keystore(|| LairError::other("test error"))
+    let bad_keystore = spawn_crude_mock_keystore(|| LairError::new("test error"))
         .await
         .unwrap();
 
@@ -502,7 +500,7 @@ async fn make_signing_call(client: &mut WebsocketSender, cell: &SweetCell) -> Ap
 async fn test_signing_error_during_genesis_doesnt_bork_interfaces() {
     observability::test_run().ok();
     let good_keystore = spawn_test_keystore().await.unwrap();
-    let bad_keystore = spawn_crude_mock_keystore(|| LairError::other("test error"))
+    let bad_keystore = spawn_crude_mock_keystore(|| LairError::new("test error"))
         .await
         .unwrap();
 

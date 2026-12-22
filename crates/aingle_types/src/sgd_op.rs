@@ -194,7 +194,7 @@ pub enum SgdOpType {
 impl ToSql for SgdOpType {
     fn to_sql(
         &self,
-    ) -> aingle_sqlite::rusqlite::Result<aingle_sqlite::rusqlite::types::ToSqlOutput> {
+    ) -> aingle_sqlite::rusqlite::Result<aingle_sqlite::rusqlite::types::ToSqlOutput<'_>> {
         Ok(aingle_sqlite::rusqlite::types::ToSqlOutput::Owned(
             format!("{}", self).into(),
         ))
@@ -958,7 +958,7 @@ impl OpOrder {
 impl aingle_sqlite::rusqlite::ToSql for OpOrder {
     fn to_sql(
         &self,
-    ) -> aingle_sqlite::rusqlite::Result<aingle_sqlite::rusqlite::types::ToSqlOutput> {
+    ) -> aingle_sqlite::rusqlite::Result<aingle_sqlite::rusqlite::types::ToSqlOutput<'_>> {
         Ok(aingle_sqlite::rusqlite::types::ToSqlOutput::Owned(
             self.to_string().into(),
         ))

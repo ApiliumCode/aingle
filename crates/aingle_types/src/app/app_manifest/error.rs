@@ -15,4 +15,5 @@ pub enum AppManifestError {
     InvalidStrategyDisabled(CellNick),
 }
 
+/// Result of parsing or validating an application manifest.
 pub type AppManifestResult<T> = Result<T, AppManifestError>;

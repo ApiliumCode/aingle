@@ -17,6 +17,7 @@ use kitsune_p2p_types::tx2::tx2_utils::*;
 use kitsune_p2p_types::tx2::*;
 use kitsune_p2p_types::*;
 use std::collections::HashMap;
+use std::convert::TryFrom;
 
 /// Configuration for MemBackendAdapt
 #[non_exhaustive]
@@ -125,8 +126,8 @@ impl AsConHnd for ProxyConHnd {
         timeout: KitsuneTimeout,
     ) -> BoxFuture<'static, KitsuneResult<()>> {
         data.reserve_front(PROXY_TYPE_BYTES + DIGEST_BYTES + DIGEST_BYTES);
-        data.prepend_from_slice(&self.local_cert);
-        data.prepend_from_slice(&self.peer_cert);
+        data.prepend_from_slice(self.local_cert.as_bytes());
+        data.prepend_from_slice(self.peer_cert.as_bytes());
         data.prepend_from_slice(&[PROXY_FWD_MSG]);
         self.sub_con.write(msg_id, data, timeout).boxed()
     }
@@ -448,8 +449,16 @@ async fn incoming_evt_handle(
 
                     const DEST_START: usize = PROXY_TYPE_BYTES;
                     const DEST_END: usize = DEST_START + DIGEST_BYTES;
-                    let src_cert = data[SRC_START..SRC_END].to_vec().into();
-                    let dest_cert = data[DEST_START..DEST_END].to_vec().into();
+                    let Some(src_cert) = data
+                        .get(SRC_START..SRC_END)
+                        .and_then(|bytes| Tx2Cert::try_from(bytes).ok())
+                    else {
+                        tracing::warn!("Incomplete proxy source identity");
+                        return;
+                    };
+                    let Ok(dest_cert) = Tx2Cert::try_from(&data[DEST_START..DEST_END]) else {
+                        return;
+                    };
                     if dest_cert == hnd.local_cert {
                         // this data is destined for US!
                         data.cheap_move_start(SRC_END);
@@ -508,7 +517,7 @@ async fn incoming_evt_handle(
                             };
                             let mut data = PoolBuf::new();
                             data.extend_from_slice(format!("{:?}", e).as_bytes());
-                            data.prepend_from_slice(&local_cert);
+                            data.prepend_from_slice(local_cert.as_bytes());
                             data.prepend_from_slice(&[PROXY_ROUTE_ERR]);
                             let _ = write_to_sub_con(
                                 tuning_params,
@@ -525,7 +534,13 @@ async fn incoming_evt_handle(
                 PROXY_ROUTE_ERR => {
                     const SRC_START: usize = PROXY_TYPE_BYTES;
                     const SRC_END: usize = SRC_START + DIGEST_BYTES;
-                    let src_cert = data[SRC_START..SRC_END].to_vec().into();
+                    let Some(src_cert) = data
+                        .get(SRC_START..SRC_END)
+                        .and_then(|bytes| Tx2Cert::try_from(bytes).ok())
+                    else {
+                        tracing::warn!("Incomplete proxy source identity");
+                        return;
+                    };
                     data.cheap_move_start(SRC_END);
 
                     let url = promote_addr(&base_url, &src_cert).unwrap();
@@ -817,7 +832,7 @@ mod tests {
         let (p_join, p_addr, p_ep) = build_node(None, true).await;
         all_tasks.push(p_join);
 
-        let fake_tgt: Tx2Cert = vec![0xdb; 32].into();
+        let fake_tgt: Tx2Cert = [0xdb; 32].into();
         let fake_tgt = ProxyUrl::new(
             ProxyUrl::from(p_addr.as_str()).as_base().as_str(),
             fake_tgt.into(),

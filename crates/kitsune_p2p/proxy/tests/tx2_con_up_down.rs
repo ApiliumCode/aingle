@@ -32,7 +32,7 @@ async fn gen_node() -> Tx2EpHnd<Wire> {
 
     let ep = f
         .bind(
-            "kitsune-quic://0.0.0.0:0",
+            "kitsune-quic://127.0.0.1:0",
             KitsuneTimeout::from_millis(5000),
         )
         .await

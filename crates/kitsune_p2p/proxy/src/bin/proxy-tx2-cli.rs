@@ -1,6 +1,7 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
+use clap::Parser;
 use futures::stream::StreamExt;
 use kitsune_p2p_proxy::tx2::*;
 use kitsune_p2p_transport_quic::tx2::*;
@@ -10,11 +11,10 @@ use kitsune_p2p_types::tx2::tx2_pool::*;
 use kitsune_p2p_types::tx2::tx2_pool_promote::*;
 use kitsune_p2p_types::tx2::tx2_utils::*;
 use kitsune_p2p_types::*;
-use structopt::StructOpt;
 
 /// Option Parsing
-#[derive(structopt::StructOpt, Debug)]
-#[structopt(name = "proxy-tx2-cli")]
+#[derive(clap::Parser, Debug)]
+#[command(name = "proxy-tx2-cli")]
 pub struct Opt {
     /// kitsune-proxy Url to connect to.
     pub proxy_url: String,
@@ -30,7 +30,7 @@ async fn main() {
 }
 
 async fn inner() -> KitsuneResult<()> {
-    let opt = Opt::from_args();
+    let opt = Opt::parse();
 
     let tls_config = TlsConfig::new_ephemeral().await?;
     let mut conf = QuicConfig::default();

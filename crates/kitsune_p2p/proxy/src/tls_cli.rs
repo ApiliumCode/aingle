@@ -3,7 +3,7 @@
 
 use crate::*;
 use futures::sink::SinkExt;
-use futures::stream::StreamExt;
+use futures::stream::{FusedStream, StreamExt};
 use ghost_actor::dependencies::tracing;
 use rustls::pki_types::ServerName;
 use std::convert::TryFrom;
@@ -53,10 +53,10 @@ async fn tls_client(
         let mut buf = [0_u8; 4096];
         let mut in_pre = std::io::Cursor::new(Vec::new());
 
-        let mut merge = kitsune_p2p_types::auto_stream_select(recv, read);
+        let mut recv = recv.fuse();
+        let mut read = read.fuse();
         use kitsune_p2p_types::AutoStreamSelect::*;
 
-        let mut wants_write_close = false;
         let mut did_post_handshake_work = false;
         loop {
             if !did_post_handshake_work && !cli.is_handshaking() {
@@ -68,10 +68,10 @@ async fn tls_client(
                 let first_cert = peer_certs
                     .first()
                     .ok_or_else(|| TransportError::from("tls_cli: No peer tls"))?;
-                let cert_digest = blake2b_32(first_cert.as_ref());
+                let cert_digest = cert_digest(first_cert.as_ref());
 
                 let remote_proxy_url =
-                    ProxyUrl::new(expected_proxy_url.as_base().as_str(), cert_digest.into())?;
+                    ProxyUrl::new(expected_proxy_url.as_base().as_str(), cert_digest)?;
                 if let Some(setup_send) = setup_send.take() {
                     if expected_proxy_url == remote_proxy_url {
                         tracing::info!("{}: CLI: CONNECTED TLS: {}", short, remote_proxy_url);
@@ -97,13 +97,15 @@ async fn tls_client(
                     .map_err(TransportError::other)?;
             }
 
-            if wants_write_close && !cli.is_handshaking() {
-                tracing::trace!("{}: CLI closing outgoing", short);
-                write.close().await.map_err(TransportError::other)?;
-            }
-
-            match merge.next().await {
-                Some(Left(Some(data))) => {
+            // Until the peer is verified, keep application writes queued on the
+            // channel. Rustls cannot drain its plaintext buffer during setup.
+            let next = tokio::select! {
+                data = recv.next(), if did_post_handshake_work && !recv.is_terminated() => Left(data),
+                wire = read.next(), if !read.is_terminated() => Right(wire),
+                else => return Ok(()),
+            };
+            match next {
+                Left(Some(data)) => {
                     tracing::trace!("{}: CLI outgoing {} bytes", short, data.len());
                     // Write data in chunks, flushing TLS data between chunks
                     let mut offset = 0;
@@ -162,11 +164,11 @@ async fn tls_client(
                         }
                     }
                 }
-                Some(Left(None)) => {
-                    tracing::trace!("{}: CLI wants close outgoing", short);
-                    wants_write_close = true;
+                Left(None) => {
+                    tracing::trace!("{}: CLI closing outgoing", short);
+                    write.close().await.map_err(TransportError::other)?;
                 }
-                Some(Right(Some(wire))) => match wire {
+                Right(Some(wire)) => match wire {
                     ProxyWire::ChanSend(data) => {
                         tracing::trace!(
                             "{}: CLI incoming encrypted {} bytes",
@@ -194,10 +196,12 @@ async fn tls_client(
                     }
                     _ => return Err(format!("invalid wire: {:?}", wire).into()),
                 },
-                Some(Right(None)) => {
+                Right(None) => {
+                    if !did_post_handshake_work {
+                        return Err("tls_cli: peer closed during handshake".into());
+                    }
                     send.close().await?;
                 }
-                None => return Ok(()),
             }
         }
     }

@@ -13,8 +13,7 @@ use std::path::{Path, PathBuf};
 /// This representation, with named fields, is chosen so that in the yaml config
 /// either "path", "url", or "bundled" can be specified due to this field
 /// being flattened.
-#[derive(Clone, Debug, Hash, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[allow(missing_docs)]
 pub enum Location {
@@ -26,6 +25,39 @@ pub enum Location {
 
     /// Get file from URL
     Url(String),
+}
+
+// Resource locations are one-entry maps in both manifest YAML and the
+// named MessagePack representation. Do not emit YAML-specific enum tags.
+impl serde::Serialize for Location {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(1))?;
+        match self {
+            Self::Bundled(path) => map.serialize_entry("bundled", path)?,
+            Self::Path(path) => map.serialize_entry("path", path)?,
+            Self::Url(url) => map.serialize_entry("url", url)?,
+        }
+        map.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Location {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged, deny_unknown_fields)]
+        enum Fields {
+            Bundled { bundled: PathBuf },
+            Path { path: PathBuf },
+            Url { url: String },
+        }
+
+        Ok(match Fields::deserialize(deserializer)? {
+            Fields::Bundled { bundled } => Self::Bundled(bundled),
+            Fields::Path { path } => Self::Path(path),
+            Fields::Url { url } => Self::Url(url),
+        })
+    }
 }
 
 impl Location {
@@ -92,7 +124,15 @@ mod tests {
             mayo: Location::Url("http://r.co".into()),
         };
         let val = serde_yml::to_value(&tuna).unwrap();
-        println!("yaml produced:\n{}", serde_yml::to_string(&tuna).unwrap());
+        let yaml = serde_yml::to_string(&tuna).unwrap();
+        let parsed: TunaSalad = serde_yml::from_str(&yaml).unwrap();
+        assert_eq!(parsed.celery, tuna.celery);
+        assert_eq!(parsed.mayo, tuna.mayo);
+        let packed = rmp_serde::to_vec_named(&tuna).unwrap();
+        let decoded: TunaSalad = rmp_serde::from_slice(&packed).unwrap();
+        assert_eq!(decoded.celery, tuna.celery);
+        assert_eq!(decoded.mayo, tuna.mayo);
+        assert!(serde_yml::from_str::<Location>("path: p\nurl: http://r.co").is_err());
 
         assert_eq!(val["celery"][0]["bundled"], Value::from("b"));
         assert_eq!(val["celery"][1]["path"], Value::from("p"));

@@ -5,14 +5,10 @@ use serde::Deserialize;
 use serde::Serialize;
 use std::path::PathBuf;
 
-/// The default passphrase service is `Cmd` which will ask for a passphrase via stdout stdin.
-/// In the context of a UI that wraps the conductor, this way of providing passphrases
-/// is not feasible.
-/// Setting the type to "unixsocket" and providing a path to a file socket enables
-/// arbitrary UIs to connect to the conductor and prompt the user for a passphrase.
-/// The according `PassphraseServiceUnixSocket` will send a request message over the socket
-/// then receives bytes as passphrase until a newline is sent.
-#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+/// The interactive conductor uses a hidden terminal prompt. Legacy modes
+/// are accepted when reading old configurations but require an injected
+/// keystore client. Never put a new Lair password in the configuration.
+#[derive(Deserialize, Serialize, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase")]
 #[derive(Default)]
 pub enum PassphraseServiceConfig {
@@ -26,7 +22,30 @@ pub enum PassphraseServiceConfig {
     },
     /// Passphrase is pulled directly from the config file
     FromConfig {
-        /// The actual pasphrase
+        /// Legacy passphrase
         passphrase: String,
     },
+}
+
+impl std::fmt::Debug for PassphraseServiceConfig {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::Cmd => "Cmd",
+            Self::UnixSocket { .. } => "UnixSocket",
+            Self::FromConfig { .. } => "FromConfig([redacted])",
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_credentials_are_redacted_from_debug_logs() {
+        let config = PassphraseServiceConfig::FromConfig {
+            passphrase: std::process::id().to_string(),
+        };
+        assert_eq!(format!("{config:?}"), "FromConfig([redacted])");
+    }
 }

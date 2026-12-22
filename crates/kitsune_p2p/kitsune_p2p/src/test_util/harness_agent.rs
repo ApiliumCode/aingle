@@ -57,12 +57,11 @@ pub(crate) async fn spawn_test_agent(
     Ok((agent, p2p, control))
 }
 
-use lair_keystore_api::entry::EntrySignEd25519;
-use lair_keystore_api::internal::sign_ed25519::*;
+use ed25519_dalek::{Signer, SigningKey};
 
 struct AgentHarness {
     agent: Arc<KitsuneAgent>,
-    priv_key: SignEd25519PrivKey,
+    priv_key: SigningKey,
     harness_chan: HarnessEventChannel,
     agent_store: HashMap<Arc<KitsuneAgent>, Arc<AgentInfoSigned>>,
     gossip_store: HashMap<Arc<KitsuneOpHash>, String>,
@@ -71,10 +70,8 @@ struct AgentHarness {
 
 impl AgentHarness {
     pub async fn new(harness_chan: HarnessEventChannel) -> Result<Self, KitsuneP2pError> {
-        let EntrySignEd25519 { priv_key, pub_key } = sign_ed25519_keypair_new_from_entropy()
-            .await
-            .map_err(KitsuneP2pError::other)?;
-        let pub_key = (**pub_key).clone();
+        let priv_key = SigningKey::from_bytes(&rand::random());
+        let pub_key = priv_key.verifying_key().to_bytes().to_vec();
         let agent: Arc<KitsuneAgent> = Arc::new(KitsuneAgent::new(pub_key));
         Ok(Self {
             agent,
@@ -256,13 +253,7 @@ impl KitsuneP2pEventHandler for AgentHarness {
         &mut self,
         input: SignNetworkDataEvt,
     ) -> KitsuneP2pEventHandlerResult<KitsuneSignature> {
-        let sig = sign_ed25519(self.priv_key.clone(), input.data);
-        Ok(async move {
-            let sig = sig.await.map_err(KitsuneP2pError::other)?;
-            let sig: Vec<u8> = (**sig).clone();
-            Ok(sig.into())
-        }
-        .boxed()
-        .into())
+        let sig = self.priv_key.sign(&input.data).to_bytes().to_vec();
+        Ok(async move { Ok(sig.into()) }.boxed().into())
     }
 }

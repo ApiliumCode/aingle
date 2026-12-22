@@ -17,8 +17,8 @@ pub fn graph_store(
 ) -> Result<GraphStoreOutput, WasmError> {
     let client = CortexInternalClient::new(CortexClientConfig::default());
 
-    tokio_helper::block_forever_on(async move {
-        client.graph_store(input).await
-    })
-    .map_err(|e| WasmError::Host(format!("graph_store failed: {}", e)))
+    let input = super::cortex_abi(&input)?;
+    let output = tokio_helper::block_forever_on(async move { client.graph_store(input).await })
+        .map_err(|e| WasmError::Host(format!("graph_store failed: {}", e)))?;
+    super::cortex_abi(&output)
 }
