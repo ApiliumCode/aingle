@@ -19,7 +19,7 @@ build-time = { git = "https://github.com/royb3/build-time.git", rev = "80ab7bf5a
 
 [dependencies]
 # AIngle Minimal with ESP32 BLE support
-aingle_minimal = { path = "../../crates/aingle_minimal", default-features = false, features = ["ble-esp32", "sqlite"] }
+aingle_minimal = { path = "../../crates/aingle_minimal", default-features = false, features = ["ble-esp32"] }
 log = "0.4"
 serde_json = "1.0"
 

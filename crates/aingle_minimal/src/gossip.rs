@@ -517,6 +517,8 @@ pub struct GossipManager {
     last_gossip: Instant,
     /// Pending record announcements
     pending_announcements: VecDeque<Hash>,
+    /// Volatile nodes cannot serve announcements after their history expires.
+    announcement_limit: usize,
     /// Token bucket for rate limiting
     rate_limiter: TokenBucket,
     /// Local bloom filter of known hashes
@@ -547,15 +549,23 @@ pub enum GossipMessage {
 impl GossipManager {
     /// Create a new gossip manager
     pub fn new(config: GossipConfig) -> Self {
+        Self::with_history_limit(config, usize::MAX)
+    }
+
+    pub(crate) fn with_history_limit(config: GossipConfig, limit: usize) -> Self {
+        let announcement_limit = limit.max(1);
+        let max_recent = announcement_limit.min(1_000);
+        let queue_capacity = announcement_limit.min(100);
         Self {
             rate_limiter: TokenBucket::new(config.output_target_mbps),
             config,
             last_gossip: Instant::now(),
-            pending_announcements: VecDeque::with_capacity(100),
+            pending_announcements: VecDeque::with_capacity(queue_capacity),
+            announcement_limit,
             local_filter: BloomFilter::new(),
-            recent_hashes: HashSet::with_capacity(1000),
-            max_recent: 1000,
-            message_queue: MessageQueue::new(100),
+            recent_hashes: HashSet::with_capacity(max_recent),
+            max_recent,
+            message_queue: MessageQueue::new(queue_capacity),
             round: 0,
         }
     }
@@ -589,7 +599,9 @@ impl GossipManager {
         }
         self.recent_hashes.insert(hash.clone());
 
-        // Queue announcement
+        if self.pending_announcements.len() >= self.announcement_limit {
+            self.pending_announcements.pop_front();
+        }
         self.pending_announcements.push_back(hash.clone());
 
         // Also add to message queue with high priority

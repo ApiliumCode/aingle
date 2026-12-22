@@ -401,6 +401,16 @@ impl Default for StorageConfig {
 }
 
 impl StorageConfig {
+    #[cfg(not(any(feature = "sqlite", feature = "rocksdb")))]
+    pub(crate) fn validate_memory(&self) -> Result<(), ConfigError> {
+        if self.max_size == 0 || (self.aggressive_pruning && self.keep_recent == 0) {
+            return Err(ConfigError::Invalid(
+                "Memory storage needs a nonzero budget and retention window when pruning".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Creates a new SQLite storage configuration.
     ///
     /// SQLite is recommended for IoT devices and embedded systems due to its
@@ -803,12 +813,14 @@ impl Config {
     ///
     /// This method checks that:
     /// - Memory limit is at least 64KB
-    /// - Storage max size is at least 256KB
+    /// - Native database backends have at least 256 KiB of storage
+    /// - The pure Rust memory backend has a nonzero storage budget
     ///
     /// # Errors
     ///
     /// Returns [`ConfigError::MemoryTooLow`] if memory limit is below 64KB.
-    /// Returns [`ConfigError::StorageTooLow`] if storage max size is below 256KB.
+    /// Returns [`ConfigError::StorageTooLow`] for an undersized database or
+    /// [`ConfigError::Invalid`] for an empty memory storage budget.
     ///
     /// # Examples
     ///
@@ -824,6 +836,11 @@ impl Config {
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.memory_limit < 64 * 1024 {
             return Err(ConfigError::MemoryTooLow(self.memory_limit));
+        }
+
+        #[cfg(not(any(feature = "sqlite", feature = "rocksdb")))]
+        if self.storage.backend == StorageBackendType::Memory {
+            return self.storage.validate_memory();
         }
 
         if self.storage.max_size < 256 * 1024 {
@@ -953,6 +970,22 @@ mod tests {
     fn test_gossip_config_low_power() {
         let config = GossipConfig::low_power();
         assert!(config.loop_delay > Duration::from_secs(1));
+    }
+
+    #[test]
+    #[cfg(not(any(feature = "sqlite", feature = "rocksdb")))]
+    fn small_memory_budget_is_only_valid_for_volatile_storage() {
+        let mut config = Config::test_mode();
+        config.storage.max_size = 16 * 1024;
+        config.validate().unwrap();
+        config.storage.max_size = 0;
+        assert!(config.validate().is_err());
+        config.storage = StorageConfig::sqlite("unused");
+        config.storage.max_size = 16 * 1024;
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::StorageTooLow(_))
+        ));
     }
 
     #[test]

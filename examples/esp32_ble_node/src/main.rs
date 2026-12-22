@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use aingle_minimal::{
     network::Message, sensors::adapters::Dht22Sensor, BleConfig, BleManager, Config, MinimalNode,
-    PowerManager, PowerProfile, Sensor, StorageConfig,
+    PowerManager, PowerProfile, Sensor, StorageConfig, TransportConfig,
 };
 use esp_idf_svc::{
     hal::{delay::FreeRtos, task::block_on},
@@ -61,7 +61,16 @@ async fn run_node() -> aingle_minimal::Result<()> {
     power.set_power_profile(PowerProfile::LowPower);
     let sensor = Dht22Sensor::new(); // Simulated temperature and humidity.
     let mut node = MinimalNode::new(Config {
-        storage: StorageConfig::memory(),
+        // The NimBLE driver below owns the radio. Do not start CoAP or mDNS.
+        transport: TransportConfig::Memory,
+        enable_mdns: false,
+        // Keep the most recent eight pairs of sensor readings in volatile RAM.
+        storage: StorageConfig {
+            aggressive_pruning: true,
+            keep_recent: 16,
+            max_size: 16 * 1024,
+            ..StorageConfig::memory()
+        },
         ..Config::iot_mode()
     })?;
 
