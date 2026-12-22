@@ -224,7 +224,7 @@ fi
         if commit.parent_count() == 0 {
             // First commit - all files are new
             tree.walk(git2::TreeWalkMode::PreOrder, |_, entry| {
-                if let Some(name) = entry.name() {
+                if let Ok(name) = entry.name() {
                     files.push(name.to_string());
                 }
                 git2::TreeWalkResult::Ok
@@ -310,7 +310,7 @@ fi
                     events.push(TimelineEvent {
                         timestamp,
                         event_type: TimelineEventType::DecisionImplemented,
-                        title: commit.summary().unwrap_or("").to_string(),
+                        title: commit.summary()?.unwrap_or("").to_string(),
                         decision_id: Some(decision_id.clone()),
                         commit_hash: Some(commit.id().to_string()),
                         author: format!(

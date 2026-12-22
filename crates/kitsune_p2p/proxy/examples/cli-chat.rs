@@ -33,14 +33,14 @@ enum Evt {
 }
 
 fn spawn_evt() -> (tokio::sync::mpsc::Sender<Evt>, BoxStream<'static, Evt>) {
-    use crossterm::event::{poll, read, Event, KeyCode::*, KeyModifiers};
+    use crossterm::event::{poll, read, Event, KeyCode::*, KeyEventKind, KeyModifiers};
     let (s_o, mut r_o) = tokio::sync::mpsc::channel(32);
     let (s, mut r) = tokio::sync::mpsc::channel(32);
     tokio::task::spawn_blocking(move || {
         loop {
             if poll(std::time::Duration::from_millis(500)).unwrap() {
                 match read().unwrap() {
-                    Event::Key(event) => {
+                    Event::Key(event) if event.kind != KeyEventKind::Release => {
                         // first catch ctrl-escapes
                         if event.modifiers.contains(KeyModifiers::CONTROL)
                             && (event.code == Char('c') || event.code == Char('d'))

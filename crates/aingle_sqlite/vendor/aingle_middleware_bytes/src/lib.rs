@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::convert::TryFrom;
 
+mod legacy;
 pub mod prelude;
 
 #[cfg_attr(feature = "trace", tracing::instrument)]
@@ -16,7 +17,7 @@ pub fn encode<T: serde::Serialize + std::fmt::Debug>(
     let buf = Vec::with_capacity(128);
     let mut se = rmp_serde::encode::Serializer::new(buf)
         .with_struct_map();
-    val.serialize(&mut se).map_err(|err| {
+    legacy::Legacy(val).serialize(&mut se).map_err(|err| {
         #[cfg(feature = "trace")]
         tracing::warn!("Failed to serialize input");
         SerializedBytesError::Serialize(err.to_string())

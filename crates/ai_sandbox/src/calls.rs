@@ -106,7 +106,7 @@ pub struct RegisterSaf {
     #[structopt(short, long)]
     /// UID to override when installing this Saf
     pub uid: Option<String>,
-    #[structopt(short, long)]
+    #[structopt(short = "P", long)]
     /// Properties to override when installing this Saf
     pub properties: Option<PathBuf>,
     #[structopt(short, long, conflicts_with = "hash", required_unless = "hash")]
@@ -150,7 +150,7 @@ pub struct InstallAppBundle {
     /// Sets the InstalledAppId.
     pub app_id: Option<String>,
 
-    #[structopt(short, long, parse(try_from_str = parse_agent_key))]
+    #[structopt(short = "i", long, parse(try_from_str = parse_agent_key))]
     /// If not set then a key will be generated.
     /// Agent key is Base64 (same format that is used in logs).
     /// e.g. `uhCAk71wNXTv7lstvi4PfUr_JDvxLucF9WzUgWPNIEZIoPGMF4b_o`

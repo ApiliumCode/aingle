@@ -109,21 +109,25 @@ use std::path::Path;
 use std::sync::Mutex;
 
 #[cfg(feature = "neural-embeddings")]
-use fastembed::{
-    InitOptionsUserDefined, Pooling, TextEmbedding, TokenizerFiles, UserDefinedEmbeddingModel,
+use morpheme::{AddedToken, Encoding, PaddingParams, Tokenizer, TruncationParams};
+#[cfg(feature = "neural-embeddings")]
+use ort::{
+    session::{builder::GraphOptimizationLevel, Session},
+    value::Tensor,
 };
 
-/// Real neural embedder: multilingual-e5-small (384-dim) via fastembed/ONNX,
-/// loaded entirely from a local directory (no network). E5 is trained with
-/// asymmetric prefixes, so `embed_query` prepends `"query: "` and
-/// `embed_passage` prepends `"passage: "`.
-///
-/// fastembed's `embed` takes `&mut self`, so the model is held behind a `Mutex`
-/// to satisfy the `&self` trait methods while staying `Send + Sync`.
-/// Concurrent callers serialize through this lock for the duration of inference.
+/// Offline multilingual-e5-small (384 dimensions) with Morpheme tokenization
+/// and ONNX Runtime. E5 uses asymmetric prefixes: `query: ` for searches and
+/// `passage: ` for indexed text. Inference is serialized per session.
 #[cfg(feature = "neural-embeddings")]
 pub struct NeuralEmbedder {
-    model: Mutex<TextEmbedding>,
+    tokenizer: Tokenizer,
+    model: Mutex<Session>,
+}
+
+#[cfg(feature = "neural-embeddings")]
+fn e5_error(error: impl std::fmt::Display) -> crate::Error {
+    crate::Error::Internal(format!("e5: {error}"))
 }
 
 #[cfg(feature = "neural-embeddings")]
@@ -131,82 +135,193 @@ impl NeuralEmbedder {
     /// Output dimensionality of multilingual-e5-small.
     const DIM: usize = 384;
 
+    // Load explicitly before constructing a Session. The lazy loader can
+    // panic or re-enter the API initializer when a shared library is missing.
+    fn init_runtime() -> crate::Result<()> {
+        // ort's global loader must not be re-entered after an initialization
+        // failure. Share the result with every caller, including concurrent ones.
+        static RUNTIME: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+        RUNTIME
+            .get_or_init(|| {
+                let path = std::env::var_os("ORT_DYLIB_PATH")
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| {
+                        use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
+                        format!("{DLL_PREFIX}onnxruntime{DLL_SUFFIX}").into()
+                    });
+                ort::init_from(path).map_err(|e| e.to_string())?.commit();
+                Ok(())
+            })
+            .as_ref()
+            .copied()
+            .map_err(e5_error)
+    }
+
     /// Loads the model from a directory containing `onnx/model.onnx`,
     /// `tokenizer.json`, `config.json`, `special_tokens_map.json`, and
-    /// `tokenizer_config.json`. Returns an error (never panics) if any file is
-    /// missing or the model fails to initialize, so callers can fall back.
+    /// `tokenizer_config.json`. Set `ORT_DYLIB_PATH` to the ONNX Runtime
+    /// shared library if it is outside the runtime's normal search path.
+    /// Returns an error if files are missing or initialization fails.
     pub fn from_path(dir: &Path) -> crate::Result<Self> {
         let read = |name: &str| -> crate::Result<Vec<u8>> {
             std::fs::read(dir.join(name))
                 .map_err(|e| crate::Error::Storage(format!("reading {name}: {e}")))
         };
-
-        let onnx = read("onnx/model.onnx")?;
-        let tokenizer_files = TokenizerFiles {
-            tokenizer_file: read("tokenizer.json")?,
-            config_file: read("config.json")?,
-            special_tokens_map_file: read("special_tokens_map.json")?,
-            tokenizer_config_file: read("tokenizer_config.json")?,
+        let json = |name: &str| -> crate::Result<serde_json::Value> {
+            serde_json::from_slice(&read(name)?)
+                .map_err(|e| crate::Error::Config(format!("parsing {name}: {e}")))
         };
 
-        // E5 REQUIRES mean pooling; the fastembed default is Cls.
-        let model =
-            UserDefinedEmbeddingModel::new(onnx, tokenizer_files).with_pooling(Pooling::Mean);
-        // Cap ONNX intra-op threads at half the logical cores (min 2, max 8).
-        // The default saturates EVERY core, which turns a first-run bulk index
-        // into a machine-freezing event on an average laptop; half the logical
-        // cores approximates the physical-core count, so throughput stays close
-        // to peak while the host keeps enough headroom to remain responsive.
-        // Beyond 8 threads this model's batches gain little anyway.
+        let onnx = read("onnx/model.onnx")?;
+        Self::init_runtime()?;
+        let mut tokenizer = Tokenizer::from_bytes(read("tokenizer.json")?).map_err(e5_error)?;
+        let config = json("config.json")?;
+        let tokenizer_config = json("tokenizer_config.json")?;
+        let special_tokens = json("special_tokens_map.json")?;
+        let max_length = tokenizer_config["model_max_length"]
+            .as_f64()
+            .filter(|&value| value >= 1.0)
+            .ok_or_else(|| crate::Error::Config("invalid tokenizer model_max_length".into()))?;
+        let pad_token = tokenizer_config["pad_token"]
+            .as_str()
+            .ok_or_else(|| crate::Error::Config("missing tokenizer pad_token".into()))?;
+        tokenizer.set_padding(Some(PaddingParams {
+            pad_token: pad_token.into(),
+            pad_id: config["pad_token_id"].as_u64().unwrap_or(0) as u32,
+            ..Default::default()
+        }));
+        tokenizer
+            .set_truncation(Some(TruncationParams {
+                max_length: (max_length as usize).min(512),
+                ..Default::default()
+            }))
+            .map_err(e5_error)?;
+        if let Some(tokens) = special_tokens.as_object() {
+            for value in tokens.values() {
+                let token = match value {
+                    serde_json::Value::String(content) => AddedToken {
+                        content: content.clone(),
+                        ..Default::default()
+                    },
+                    serde_json::Value::Object(_) => serde_json::from_value(value.clone())?,
+                    _ => continue,
+                };
+                tokenizer.add_special_tokens(&[token]).map_err(e5_error)?;
+            }
+        }
+
+        // Keep the host responsive during bulk indexing.
         let threads = std::thread::available_parallelism()
             .map(|n| n.get() / 2)
             .unwrap_or(2)
             .clamp(2, 8);
-        let options = InitOptionsUserDefined::new()
-            .with_max_length(512)
-            .with_intra_threads(threads);
-
-        let embedding = TextEmbedding::try_new_from_user_defined(model, options)
-            .map_err(|e| crate::Error::Internal(format!("init e5: {e}")))?;
-
+        let session = Session::builder()
+            .map_err(e5_error)?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(e5_error)?
+            .with_intra_threads(threads)
+            .map_err(e5_error)?
+            .commit_from_memory(&onnx)
+            .map_err(e5_error)?;
         Ok(Self {
-            model: Mutex::new(embedding),
+            tokenizer,
+            model: Mutex::new(session),
         })
     }
 
-    /// Locks the model, recovering from a poisoned mutex instead of panicking.
-    ///
-    /// A prior embed that panicked (an ONNX runtime fault, a pathological input)
-    /// would poison the mutex; a plain `.lock().unwrap()` then panics on EVERY
-    /// subsequent call, permanently bricking the embedder for the whole process
-    /// and, at startup, silently aborting the background boot task so the splash
-    /// hangs forever. The `TextEmbedding` behind the lock has no cross-call
-    /// invariant a panic could leave half-updated (each `embed` is standalone), so
-    /// taking the guard via `into_inner` is safe and keeps the engine alive.
-    fn lock_model(&self) -> std::sync::MutexGuard<'_, TextEmbedding> {
-        self.model
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    /// Run one bounded batch. Each inference is independent, so a panic in
+    /// an earlier invocation should not permanently poison the model.
+    fn run_batch(&self, texts: Vec<&str>) -> crate::Result<Vec<Embedding>> {
+        let mut session = self.model.lock().unwrap_or_else(|e| e.into_inner());
+        let batch = texts.len();
+        let encodings = self.tokenizer.encode_batch(texts, true).map_err(e5_error)?;
+        let seq = encodings.first().map_or(0, |row| row.ids().len());
+        if seq == 0 || encodings.len() != batch {
+            return Err(e5_error("empty or incomplete tokenizer output"));
+        }
+        let tensor = |field: fn(&Encoding) -> &[u32]| {
+            let data: Vec<i64> = encodings
+                .iter()
+                .flat_map(|row| field(row).iter().copied().map(i64::from))
+                .collect();
+            Tensor::from_array(([batch, seq], data)).map_err(e5_error)
+        };
+        let mut inputs = ort::inputs![
+            "input_ids" => tensor(Encoding::ids)?,
+            "attention_mask" => tensor(Encoding::attention_mask)?,
+        ];
+        if session
+            .inputs()
+            .iter()
+            .any(|input| input.name() == "token_type_ids")
+        {
+            inputs.push(("token_type_ids".into(), tensor(Encoding::type_ids)?.into()));
+        }
+        let outputs = session.run(inputs).map_err(e5_error)?;
+        let output = if outputs.len() == 1 {
+            &outputs[0]
+        } else {
+            outputs
+                .get("text_embeds")
+                .or_else(|| outputs.get("last_hidden_state"))
+                .or_else(|| outputs.get("sentence_embedding"))
+                .ok_or_else(|| e5_error("missing embedding output"))?
+        };
+        let (shape, data) = output.try_extract_tensor::<f32>().map_err(e5_error)?;
+        let dim = Self::DIM as i64;
+        match &shape[..] {
+            [b, s, d] if [*b, *s, *d] == [batch as i64, seq as i64, dim] => Ok(data
+                .chunks_exact(seq * Self::DIM)
+                .zip(&encodings)
+                .map(|(row, tokens)| Self::mean_pool(row, tokens.attention_mask()))
+                .collect()),
+            // Some ONNX exports perform pooling within the model.
+            [b, d] if [*b, *d] == [batch as i64, dim] => Ok(data
+                .chunks_exact(Self::DIM)
+                .map(|row| Self::normalize(row.to_vec()))
+                .collect()),
+            _ => Err(e5_error(format!("unexpected output shape {shape:?}"))),
+        }
     }
 
-    /// Embed a single prefixed string. NEVER panics: an embed failure or an empty
-    /// result yields a zero vector (which scores ~0 cosine, so that one query just
-    /// returns nothing) rather than taking the process — or the whole session's
-    /// embedder — down. This is the single-item sibling of the batch path, which
-    /// is already fault-tolerant; the two must fail the same soft way.
-    fn embed_one(&self, prefixed: String) -> Embedding {
-        let mut guard = self.lock_model();
-        match guard.embed(vec![prefixed], None) {
-            Ok(mut out) if !out.is_empty() => Embedding::new(out.remove(0)),
-            Ok(_) => {
-                log::warn!("e5 returned empty batch for single-item input; using zero vector");
-                Embedding::new(vec![0.0; Self::DIM])
-            }
-            Err(e) => {
-                log::warn!("e5 embed failed ({e}); using zero vector");
-                Embedding::new(vec![0.0; Self::DIM])
+    /// Mean-pool unpadded tokens before normalizing for cosine similarity.
+    fn mean_pool(row: &[f32], mask: &[u32]) -> Embedding {
+        let mut pooled = vec![0.0; Self::DIM];
+        let mut count = 0usize;
+        for (token, &attend) in row.chunks_exact(Self::DIM).zip(mask) {
+            if attend != 0 {
+                count += 1;
+                for (sum, &value) in pooled.iter_mut().zip(token) {
+                    *sum += value;
+                }
             }
         }
+        for value in &mut pooled {
+            *value /= count.max(1) as f32;
+        }
+        Self::normalize(pooled)
+    }
+
+    fn normalize(mut vector: Vec<f32>) -> Embedding {
+        let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt() + 1e-12;
+        for value in &mut vector {
+            *value /= norm;
+        }
+        Embedding::new(vector)
+    }
+
+    /// Preserve the index shape on failure. A zero vector scores no matches.
+    fn embed_one(&self, prefixed: &str) -> Embedding {
+        match self.run_batch(vec![prefixed]) {
+            Ok(mut out) => {
+                if let Some(vector) = out.pop() {
+                    return vector;
+                }
+                log::warn!("e5 returned no vector for single-item input");
+            }
+            Err(e) => log::warn!("e5 embed failed ({e}); using zero vector"),
+        }
+        Embedding::new(vec![0.0; Self::DIM])
     }
 
     /// Number of passages embedded per ONNX invocation, and per lock hold.
@@ -217,7 +332,7 @@ impl NeuralEmbedder {
     /// multi-megabyte note produced multi-gigabyte arenas and one model-lock
     /// hold of many minutes, freezing interactive queries for the duration.
     /// Sub-batching keeps the arena flat, reduces per-batch padding waste
-    /// (fastembed pads every text to the longest in its batch), and releases
+    /// (the tokenizer pads every text to the longest in its batch), and releases
     /// the lock between sub-batches so queries interleave with a long index.
     const EMBED_BATCH: usize = 32;
 
@@ -235,58 +350,32 @@ impl NeuralEmbedder {
         }
         let mut out_all = Vec::with_capacity(prefixed.len());
         for chunk in prefixed.chunks(Self::EMBED_BATCH) {
-            let batched = {
-                let mut guard = self.lock_model();
-                match guard.embed(chunk.to_vec(), Some(Self::EMBED_BATCH)) {
-                    Ok(out) if out.len() == chunk.len() => {
-                        out_all.extend(out.into_iter().map(Embedding::new));
-                        true
-                    }
-                    Ok(out) => {
-                        log::warn!(
-                            "batch embed returned {} vectors for {} inputs; using per-item fallback",
-                            out.len(),
-                            chunk.len()
-                        );
-                        false
-                    }
-                    Err(e) => {
-                        log::warn!("batch embed failed ({e}); using per-item fallback");
-                        false
-                    }
+            match self.run_batch(chunk.iter().map(String::as_str).collect()) {
+                Ok(out) if out.len() == chunk.len() => {
+                    out_all.extend(out);
+                    continue;
                 }
-            }; // drop the model lock between sub-batches (and before the fallback)
-            if !batched {
-                out_all.extend(chunk.iter().map(|p| self.embed_one_fallback(p)));
+                Ok(out) => log::warn!(
+                    "batch embed returned {} vectors for {} inputs; using per-item fallback",
+                    out.len(),
+                    chunk.len()
+                ),
+                Err(e) => log::warn!("batch embed failed ({e}); using per-item fallback"),
             }
+            out_all.extend(chunk.iter().map(|p| self.embed_one(p)));
         }
         out_all
-    }
-
-    /// Per-item fallback for a failed sub-batch: embeds one passage, yielding a
-    /// zero vector on error so one bad input can't lose the rest. Re-locks per
-    /// call so interactive queries interleave.
-    fn embed_one_fallback(&self, p: &str) -> Embedding {
-        let mut guard = self.lock_model();
-        match guard.embed(vec![p.to_string()], None) {
-            Ok(mut out) if !out.is_empty() => Embedding::new(out.remove(0)),
-            Ok(_) => Embedding::new(vec![0.0; Self::DIM]),
-            Err(e) => {
-                log::warn!("per-item embed failed ({e}); storing zero vector");
-                Embedding::new(vec![0.0; Self::DIM])
-            }
-        }
     }
 }
 
 #[cfg(feature = "neural-embeddings")]
 impl Embedder for NeuralEmbedder {
     fn embed_passage(&self, text: &str) -> Embedding {
-        self.embed_one(format!("passage: {text}"))
+        self.embed_one(&format!("passage: {text}"))
     }
 
     fn embed_query(&self, text: &str) -> Embedding {
-        self.embed_one(format!("query: {text}"))
+        self.embed_one(&format!("query: {text}"))
     }
 
     fn embed_passages(&self, texts: &[String]) -> Vec<Embedding> {
@@ -411,7 +500,7 @@ mod tests {
         // Regression: a prior embed that panicked used to poison the model mutex,
         // so every later `.lock().unwrap()` panicked forever — bricking the
         // embedder and, at startup, silently killing the boot task so the splash
-        // hung. `lock_model` uses exactly this `into_inner` recovery; prove the
+        // hung. `run_batch` uses exactly this `into_inner` recovery; prove the
         // pattern actually recovers a poisoned lock and yields the value.
         use std::sync::{Arc, Mutex};
         let m = Arc::new(Mutex::new(7));
@@ -425,28 +514,80 @@ mod tests {
         let guard = m.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         assert_eq!(*guard, 7, "recovered guard must expose the protected value");
     }
+}
 
-    #[cfg(feature = "neural-embeddings")]
+#[cfg(all(test, feature = "neural-embeddings"))]
+mod neural_tests {
+    use super::*;
+    use std::{path::PathBuf, sync::OnceLock};
+
+    /// Skip optional local assets, but fail if an explicitly requested model is missing.
+    fn model_dir() -> Option<PathBuf> {
+        if let Some(dir) = std::env::var_os("INERU_E5_MODEL_DIR") {
+            return Some(dir.into());
+        }
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-models/multilingual-e5-small");
+        if path.join("onnx/model.onnx").is_file() {
+            if std::env::var_os("ORT_DYLIB_PATH").is_none()
+                && NeuralEmbedder::init_runtime().is_err()
+            {
+                eprintln!("skipping local E5 assets without ONNX Runtime");
+                return None;
+            }
+            Some(path)
+        } else {
+            eprintln!("skipping: model files not found at {}", path.display());
+            None
+        }
+    }
+
+    /// Avoid loading a separate copy of the large E5 model for every parallel test.
+    fn model() -> Option<&'static NeuralEmbedder> {
+        static MODEL: OnceLock<NeuralEmbedder> = OnceLock::new();
+        let dir = model_dir()?;
+        Some(MODEL.get_or_init(|| NeuralEmbedder::from_path(&dir).expect("load model")))
+    }
+
+    #[test]
+    fn concurrent_runtime_initialization_shares_success_or_failure() {
+        let attempts: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| NeuralEmbedder::init_runtime().map_err(|e| e.to_string()))
+            })
+            .collect();
+        let results: Vec<_> = attempts.into_iter().map(|t| t.join().unwrap()).collect();
+        assert!(results.iter().all(|result| result == &results[0]));
+    }
+
+    #[test]
+    fn missing_model_returns_a_storage_error() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert!(matches!(
+            NeuralEmbedder::from_path(&file),
+            Err(crate::Error::Storage(_))
+        ));
+    }
+
+    #[test]
+    fn mean_pool_ignores_padding_and_normalizes_each_row() {
+        let dim = NeuralEmbedder::DIM;
+        let mut row = vec![0.0; 3 * dim];
+        row[0] = 3.0;
+        row[dim + 1] = 4.0;
+        row[2 * dim..].fill(99.0);
+        let pooled = NeuralEmbedder::mean_pool(&row, &[1, 1, 0]);
+        assert_eq!(&pooled.0[..2], &[0.6, 0.8]);
+        assert!(pooled.0[2..].iter().all(|&x| x == 0.0));
+        assert_eq!(NeuralEmbedder::mean_pool(&row, &[0; 3]).0, vec![0.0; dim]);
+    }
+
     #[test]
     fn neural_batch_crossing_subbatch_boundary_preserves_order_and_count() {
         // Regression for the bounded sub-batching: a batch larger than
         // EMBED_BATCH must come back complete and in order across sub-batch
         // boundaries (an unbounded batch used to size the ONNX arena by the
         // largest document — multi-GB for a multi-MB note). Skips without a model.
-        use std::path::PathBuf;
-        let dir = std::env::var("INERU_E5_MODEL_DIR").unwrap_or_else(|_| {
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/test-models/multilingual-e5-small"
-            )
-            .to_string()
-        });
-        let p = PathBuf::from(dir);
-        if !p.join("onnx/model.onnx").exists() {
-            eprintln!("skipping: no e5 model at {}", p.display());
-            return;
-        }
-        let e = NeuralEmbedder::from_path(&p).expect("load model");
+        let Some(e) = model() else { return };
         let n = NeuralEmbedder::EMBED_BATCH * 2 + 5; // forces 3 sub-batches
         let texts: Vec<String> = (0..n).map(|i| format!("passage number {i}")).collect();
         let batch = e.embed_passages(&texts);
@@ -467,27 +608,14 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "neural-embeddings")]
     #[test]
     fn neural_embed_query_never_panics_after_mutex_poison() {
         // A faulting query must not brick the model for the rest of the session.
         // Poison the model mutex, then confirm `embed_query` still returns a
-        // (dimension-correct) vector via `lock_model`'s recovery instead of
+        // (dimension-correct) vector via `run_batch`'s recovery instead of
         // panicking. Skips when no model is present (CI without the ONNX asset).
-        use std::path::PathBuf;
-        let dir = std::env::var("INERU_E5_MODEL_DIR").unwrap_or_else(|_| {
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/test-models/multilingual-e5-small"
-            )
-            .to_string()
-        });
-        let p = PathBuf::from(dir);
-        if !p.join("onnx/model.onnx").exists() {
-            eprintln!("skipping: no e5 model at {}", p.display());
-            return;
-        }
-        let e = NeuralEmbedder::from_path(&p).expect("load model");
+        let Some(dir) = model_dir() else { return };
+        let e = NeuralEmbedder::from_path(&dir).expect("load an isolated model");
         // Poison the model mutex the same way a panicking embed would.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _g = e.model.lock().unwrap();
@@ -496,6 +624,7 @@ mod tests {
         assert!(e.model.lock().is_err(), "model mutex should be poisoned");
         // The whole point: no panic here, and a usable vector comes back.
         let v = e.embed_query("does this still work after a poison?");
+        assert!(v.0.iter().any(|&value| value != 0.0));
         assert_eq!(
             v.0.len(),
             NeuralEmbedder::DIM,
@@ -503,35 +632,17 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "neural-embeddings")]
     #[test]
     fn diag_raw_model_supports_multi_item_batch() {
         // Diagnostic: does the bundled ONNX model actually accept a batch > 1?
         // Bypasses the resilient fallback and calls the raw model directly, so a
         // panic/Err here means the fast path is unavailable and indexing runs on
         // the per-item fallback. Skips when no model is present.
-        use std::path::PathBuf;
-        let dir = std::env::var("INERU_E5_MODEL_DIR").unwrap_or_else(|_| {
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/test-models/multilingual-e5-small"
-            )
-            .to_string()
-        });
-        let p = PathBuf::from(dir);
-        if !p.join("onnx/model.onnx").exists() {
-            eprintln!("skipping: model files not found at {}", p.display());
-            return;
-        }
-        let e = NeuralEmbedder::from_path(&p).expect("load model");
-        let inputs = vec![
-            "passage: primero".to_string(),
-            "passage: segundo".to_string(),
-            "passage: tercero".to_string(),
-        ];
-        let mut guard = e.model.lock().expect("mutex");
-        let out = guard
-            .embed(inputs.clone(), None)
+        let Some(e) = model() else { return };
+        let inputs = ["passage: primero", "passage: segundo", "passage: tercero"];
+
+        let out = e
+            .run_batch(inputs.to_vec())
             .expect("RAW BATCH FAILED — model does not support batch>1; fast path unavailable");
         assert_eq!(
             out.len(),
@@ -542,42 +653,16 @@ mod tests {
         );
         eprintln!("DIAG: raw multi-item batch OK — fast path available");
     }
-}
-
-#[cfg(all(test, feature = "neural-embeddings"))]
-mod neural_tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    /// Returns the model dir, or `None` (test skips) if it isn't present.
-    fn model_dir() -> Option<PathBuf> {
-        let dir = std::env::var("INERU_E5_MODEL_DIR").unwrap_or_else(|_| {
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/test-models/multilingual-e5-small"
-            )
-            .to_string()
-        });
-        let p = PathBuf::from(dir);
-        if p.join("onnx/model.onnx").exists() {
-            Some(p)
-        } else {
-            eprintln!("skipping: model files not found at {}", p.display());
-            None
-        }
-    }
 
     #[test]
     fn neural_embedder_reports_384_dimensions() {
-        let Some(dir) = model_dir() else { return };
-        let e = NeuralEmbedder::from_path(&dir).expect("load model");
+        let Some(e) = model() else { return };
         assert_eq!(e.dimensions(), 384);
     }
 
     #[test]
     fn neural_embedder_produces_384_dim_vectors() {
-        let Some(dir) = model_dir() else { return };
-        let e = NeuralEmbedder::from_path(&dir).expect("load model");
+        let Some(e) = model() else { return };
         let v = e.embed_passage("el perro corre en el parque");
         assert_eq!(v.0.len(), 384);
         assert!(v.0.iter().any(|x| *x != 0.0));
@@ -585,8 +670,7 @@ mod neural_tests {
 
     #[test]
     fn neural_embedder_captures_semantic_similarity() {
-        let Some(dir) = model_dir() else { return };
-        let e = NeuralEmbedder::from_path(&dir).expect("load model");
+        let Some(e) = model() else { return };
 
         // E5 is trained for sentence/passage retrieval, which is exactly how this
         // embedder is used (queries = questions, chunks = sentences). Isolated
@@ -613,8 +697,7 @@ mod neural_tests {
 
     #[test]
     fn neural_embedder_applies_distinct_prefixes() {
-        let Some(dir) = model_dir() else { return };
-        let e = NeuralEmbedder::from_path(&dir).expect("load model");
+        let Some(e) = model() else { return };
 
         // Same raw text, different prefixes → different vectors.
         let as_query = e.embed_query("documento");
@@ -626,8 +709,7 @@ mod neural_tests {
     fn neural_embedder_relevance_thresholds() {
         // Calibrated to multilingual-e5-small's anisotropic cosine scale:
         // unrelated sentence pairs ceil ~0.76, related floor ~0.81.
-        let Some(dir) = model_dir() else { return };
-        let e = NeuralEmbedder::from_path(&dir).expect("load model");
+        let Some(e) = model() else { return };
         assert_eq!(e.relevance_thresholds(), (0.80, 0.77));
     }
 
@@ -636,8 +718,7 @@ mod neural_tests {
         // The batched path (one ONNX call for N passages) must produce the SAME
         // vectors as N single calls — otherwise indexing speed would come at the
         // cost of retrieval correctness.
-        let Some(dir) = model_dir() else { return };
-        let e = NeuralEmbedder::from_path(&dir).expect("load model");
+        let Some(e) = model() else { return };
         let texts = vec![
             "el perro corre en el parque".to_string(),
             "la bolsa cerró con pérdidas".to_string(),

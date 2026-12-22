@@ -38,7 +38,7 @@
 //! ## Features
 //!
 //! - `default`: Basic functionality with lightweight implementations
-//! - `full-ml`: Enable full ML capabilities with candle
+//! - `full-ml`: Compatibility flag. Algorithms use ndarray in all builds.
 //! - `iot`: Optimized for IoT devices with minimal memory footprint
 //!
 //! ## Example

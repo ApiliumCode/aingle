@@ -41,13 +41,13 @@ jobs:
         run: cargo install cargo-audit --locked
 
       - name: Run cargo-audit
-        run: cargo audit --deny warnings --json > audit-report.json
+        run: bash scripts/audit-lockfiles.sh --report
 
       - name: Upload audit report
         uses: actions/upload-artifact@v7
         with:
           name: security-audit-report
-          path: audit-report.json
+          path: audit-reports/
         if: always()
 
   # Dependency license check

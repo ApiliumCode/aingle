@@ -252,6 +252,7 @@ jobs:
 
       - name: Test the firmware BLE driver interface on the host
         run: |
+          cargo test --locked -p aingle_minimal --no-default-features --features ble-esp32 --lib
           cargo test --locked -p aingle_minimal --features sqlite,ble-esp32 --lib bluetooth::tests
           cargo test --locked -p aingle_minimal --features sqlite,ble-esp32 --doc
 
@@ -266,6 +267,17 @@ jobs:
           cargo test --locked -p aingle_time --features graphql
           cargo test --locked -p aingle_graph --features dag-sign --lib dag::store
           cargo test --locked -p aingle_graph -p aingle_wal --features aingle_graph/dag-sign --test timestamp_compat
+
+      - name: Test storage and legacy MessagePack compatibility
+        run: |
+          cargo test --locked -p aingle_graph --test storage_compat
+          cargo test --locked --manifest-path crates/test_utils/wasm/wasm_workspace/Cargo.toml -p test_wasm_ser_regression --features mock --lib
+
+      - name: Test Deep Context with the locked Git bindings
+        run: cargo test --locked --manifest-path examples/deep_context/Cargo.toml --all-features
+
+      - name: Test offline embedding support
+        run: cargo test --locked -p ineru --features neural-embeddings --lib
 
       - name: Test authenticated Raft joins and replication
         run: |
@@ -296,11 +308,7 @@ jobs:
         run: cargo install cargo-audit --locked
 
       - name: Run security audit
-        run: |
-          cargo audit --deny warnings
-          for lock in crates/aingle_sqlite/Cargo.lock crates/test_utils/wasm/wasm_workspace/Cargo.lock examples/semantic_compliance/Cargo.lock examples/esp32_ble_node/Cargo.lock; do
-            cargo audit --deny warnings --no-fetch --file "$lock"
-          done
+        run: bash scripts/audit-lockfiles.sh
 
   # Code coverage (optional, doesn't block CI)
   coverage:
