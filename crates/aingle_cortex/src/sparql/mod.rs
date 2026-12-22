@@ -27,6 +27,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/sparql", post(execute_sparql));
     #[cfg(feature = "dag")]
     let router = router
+        .route("/api/v1/indexes/{digest}/explore", post(native::explore))
         .route("/api/v1/indexes/{digest}/sparql", post(native::select))
         .route(
             "/api/v1/indexes/{digest}/provenance",

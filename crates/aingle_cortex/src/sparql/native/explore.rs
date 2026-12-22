@@ -1,0 +1,194 @@
+// Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 OR Commercial
+
+//! Read-only, bounded exploration of the same signed PSO/POS projection as SELECT.
+use super::Snapshot;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Request {
+    Overview,
+    Neighbors {
+        term: String,
+        #[serde(default)]
+        incoming: bool,
+        predicate: Option<String>,
+        #[serde(default)]
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        labels: Vec<String>,
+    },
+    Search {
+        predicate: String,
+        prefix: String,
+        limit: usize,
+    },
+    Histogram {
+        predicate: String,
+    },
+}
+
+fn postings(rows: &[u64], id: u32) -> &[u64] {
+    let k = u64::from(id);
+    &rows[rows.partition_point(|x| x >> 32 < k)..rows.partition_point(|x| x >> 32 <= k)]
+}
+
+impl Snapshot {
+    fn label_values(&self, id: u32, labels: &[u32]) -> Value {
+        let mut result = serde_json::Map::new();
+        for &p in labels {
+            if let Some(&v) = postings(self.rows(p, false), id).first() {
+                result.insert(self.text(p).into(), json!(self.text(v as u32)));
+            }
+        }
+        Value::Object(result)
+    }
+
+    /// The literal dictionary is sorted within each shard. POS uses the
+    /// same ranks. Seek in each shard, then merge at most 64 bounded pages.
+    fn search_literals(&self, p: u32, prefix: &str, limit: usize) -> Value {
+        let rows = self.rows(p, true);
+        // A space sorts before the closing quote in N-Triples. Fetch an exact
+        // literal separately so that "Graph data" cannot crowd out "Graph".
+        let exact = format!("{prefix}\"");
+        let exact_rows = self
+            .id(&exact)
+            .filter(|&id| self.text(id) == exact)
+            .map(|id| postings(rows, id))
+            .unwrap_or_default();
+        let mut matches = Vec::new();
+        let mut total = 0;
+        let mut start = rows.partition_point(|v| v >> 56 < 128);
+        for shard in 128..super::SHARDS {
+            let end = start + rows[start..].partition_point(|v| v >> 56 == shard as u64);
+            let block = &rows[start..end];
+            let after = &block[block.partition_point(|v| self.text((v >> 32) as u32) < prefix)..];
+            let n = after.partition_point(|v| self.text((v >> 32) as u32).starts_with(prefix));
+            total += n;
+            matches.extend(
+                after[..n.min(limit)]
+                    .iter()
+                    .map(|&pair| (self.text((pair >> 32) as u32), pair as u32)),
+            );
+            start = end;
+        }
+        matches.sort_unstable();
+        let result = exact_rows
+            .iter()
+            .map(|&pair| (exact.as_str(), pair as u32))
+            .chain(matches.into_iter().filter(|(label, _)| *label != exact))
+            .take(limit)
+            .map(|(label, id)| json!({"term":self.text(id),"label":label}))
+            .collect::<Vec<_>>();
+        json!({"total":total,"rows":result})
+    }
+
+    pub(super) fn explore(&self, request: Request) -> Option<Value> {
+        match request {
+            Request::Overview => {
+                let columns = self
+                    .columns
+                    .iter()
+                    .take(512)
+                    .map(|(&p, c)| {
+                        json!({
+                            "predicate": self.text(p),
+                            "triples": c.rows(false).len(),
+                            "subjects": c.distinct[0],
+                            "objects": c.distinct[1]
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                Some(json!({
+                    "subjects": self.distinct[0],
+                    "objects": self.distinct[1],
+                    "triples": self.count,
+                    "predicates": self.columns.len(),
+                    "columns": columns
+                }))
+            }
+            Request::Histogram { predicate } => {
+                let c = self.columns.get(&self.id(&predicate)?)?;
+                let rows = c.histogram.as_ref()?;
+                if rows.len() > 512 {
+                    return None;
+                }
+                Some(json!(rows
+                    .iter()
+                    .map(|&(id, n)| json!({"term":self.text(id),"count":n}))
+                    .collect::<Vec<_>>()))
+            }
+            Request::Search {
+                predicate,
+                prefix,
+                limit,
+            } => {
+                if !(1..=25).contains(&limit) || prefix.trim().is_empty() || prefix.len() > 256 {
+                    return None;
+                }
+                let p = self.id(&predicate)?;
+                self.columns.get(&p)?;
+                let mut key = oxrdf::Literal::new_simple_literal(prefix).to_string();
+                key.pop();
+                Some(self.search_literals(p, &key, limit))
+            }
+            Request::Neighbors {
+                term,
+                incoming,
+                predicate,
+                mut offset,
+                limit,
+                labels,
+            } => {
+                if !(1..=100).contains(&limit) || labels.len() > 4 || term.len() > 4096 {
+                    return None;
+                }
+                let id = self.id(&term)?;
+                let fields: Vec<_> = labels.iter().filter_map(|s| self.id(s)).collect();
+                let filter = match predicate {
+                    Some(s) => Some(self.id(&s)?),
+                    None => None,
+                };
+                let mut rows = Vec::new();
+                let mut facets = Vec::new();
+                let mut total = 0;
+                let skip = offset;
+                for (&p, c) in &self.columns {
+                    let list = postings(c.rows(incoming), id);
+                    if list.is_empty() {
+                        continue;
+                    }
+                    if facets.len() < 512 {
+                        facets.push(json!({"predicate":self.text(p),"count":list.len()}));
+                    }
+                    if filter.is_some_and(|x| x != p) {
+                        continue;
+                    }
+                    total += list.len();
+                    for &pair in list.iter().skip(offset).take(limit - rows.len()) {
+                        let other = pair as u32;
+                        rows.push(json!({
+                            "predicate": self.text(p),
+                            "term": self.text(other),
+                            "fields": self.label_values(other, &fields)
+                        }));
+                    }
+                    offset = offset.saturating_sub(list.len());
+                }
+                let next = skip.saturating_add(rows.len());
+                Some(json!({
+                    "term": self.text(id),
+                    "fields": self.label_values(id, &fields),
+                    "incoming": incoming,
+                    "total": total,
+                    "next": (next < total).then_some(next),
+                    "facets": facets,
+                    "rows": rows
+                }))
+            }
+        }
+    }
+}

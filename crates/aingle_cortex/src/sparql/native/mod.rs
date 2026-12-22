@@ -8,11 +8,13 @@ mod literals;
 mod snapshot;
 pub use snapshot::Snapshot;
 #[cfg(feature = "dag")]
+mod explore;
+#[cfg(feature = "dag")]
 mod http;
 #[cfg(feature = "dag")]
 pub use http::mount;
 #[cfg(feature = "dag")]
-pub(crate) use http::{provenance, select, Mount};
+pub(crate) use http::{explore, provenance, select, Mount};
 #[cfg(feature = "dag")]
 mod provenance;
 #[cfg(feature = "dag")]

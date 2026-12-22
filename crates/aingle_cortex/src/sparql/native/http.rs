@@ -183,6 +183,51 @@ pub(crate) async fn provenance(
     Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(proof)))
 }
 
+/// Explore one page of the mounted index. Never query the live default graph.
+pub(crate) async fn explore(
+    State(state): State<AppState>,
+    Path(digest): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<impl IntoResponse, StatusCode> {
+    let mount = authorize(&state, &digest, &headers)?;
+    if body.len() > 16384 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    if !headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
+        })
+    {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let req = serde_json::from_slice::<super::explore::Request>(&body)
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let permit = mount
+        .slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let action_hash = mount.action.to_hex();
+    let data = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        mount.db.explore(req)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::BAD_REQUEST)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(
+            serde_json::json!({"digest":digest,"action_hash":action_hash.as_str(),"data":data}),
+        ),
+    ))
+}
+
 /// Return TSV in bounded chunks. Fail before sending a success status if
 /// evaluation fails up front, and terminate the stream on a late row error.
 pub(crate) async fn select(
