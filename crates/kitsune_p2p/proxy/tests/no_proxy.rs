@@ -25,10 +25,9 @@ async fn test_no_proxy() {
 async fn test_inner() -> TransportResult<()> {
     init_tracing();
 
-    const FAKE_ADDR: &'static str = "kitsune-proxy://FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK/kitsune-mem/h/FAKEFAKEFAKEFAKEFAKEF/--";
-
+    let unavailable = ProxyUrl::new("kitsune-mem://unavailable", [0; 32].into())?;
     let proxy_config =
-        ProxyConfig::remote_proxy_client(TlsConfig::new_ephemeral().await?, FAKE_ADDR.into());
+        ProxyConfig::remote_proxy_client(TlsConfig::new_ephemeral().await?, unavailable);
 
     let (bind, evt) = kitsune_p2p_types::transport_mem::spawn_bind_transport_mem().await?;
     let (_bind, _evt) =

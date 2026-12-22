@@ -59,10 +59,9 @@ async fn tls_server(
                 let first_cert = peer_certs
                     .first()
                     .ok_or_else(|| TransportError::from("tls_srv: No peer tls"))?;
-                let cert_digest = blake2b_32(first_cert.as_ref());
+                let cert_digest = cert_digest(first_cert.as_ref());
 
-                let remote_proxy_url =
-                    ProxyUrl::new(incoming_base_url.as_str(), cert_digest.into())?;
+                let remote_proxy_url = ProxyUrl::new(incoming_base_url.as_str(), cert_digest)?;
                 tracing::info!("{}: SRV: INCOMING TLS: {}", short, remote_proxy_url);
 
                 evt_send

@@ -68,10 +68,10 @@ async fn tls_client(
                 let first_cert = peer_certs
                     .first()
                     .ok_or_else(|| TransportError::from("tls_cli: No peer tls"))?;
-                let cert_digest = blake2b_32(first_cert.as_ref());
+                let cert_digest = cert_digest(first_cert.as_ref());
 
                 let remote_proxy_url =
-                    ProxyUrl::new(expected_proxy_url.as_base().as_str(), cert_digest.into())?;
+                    ProxyUrl::new(expected_proxy_url.as_base().as_str(), cert_digest)?;
                 if let Some(setup_send) = setup_send.take() {
                     if expected_proxy_url == remote_proxy_url {
                         tracing::info!("{}: CLI: CONNECTED TLS: {}", short, remote_proxy_url);

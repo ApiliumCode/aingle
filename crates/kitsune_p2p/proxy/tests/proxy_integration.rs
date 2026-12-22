@@ -1,7 +1,7 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
-use futures::stream::StreamExt;
+use futures::{stream::StreamExt, FutureExt};
 use ghost_actor::dependencies::tracing;
 use kitsune_p2p_proxy::*;
 use kitsune_p2p_types::config::KitsuneP2pTuningParams;
@@ -59,9 +59,14 @@ async fn connect(
 async fn test_inner() -> TransportResult<()> {
     init_tracing();
 
+    let client = TlsConfig::new_ephemeral().await?;
+    let expected = client.cert_digest.clone();
     let proxy_config1 = ProxyConfig::local_proxy_server(
         TlsConfig::new_ephemeral().await?,
-        AcceptProxyCallback::accept_all(),
+        AcceptProxyCallback(Arc::new(move |digest| {
+            let accepted = digest == expected;
+            async move { accepted }.boxed().into()
+        })),
     );
     let bind1 = connect(proxy_config1).await?;
     let addr1 = bind1.bound_url().await?;
@@ -72,8 +77,7 @@ async fn test_inner() -> TransportResult<()> {
     );
     let bind2 = connect(proxy_config2).await?;
 
-    let proxy_config3 =
-        ProxyConfig::remote_proxy_client(TlsConfig::new_ephemeral().await?, addr1.into());
+    let proxy_config3 = ProxyConfig::remote_proxy_client(client, addr1.into());
     let bind3 = connect(proxy_config3).await?;
     let addr3 = bind3.bound_url().await?;
 

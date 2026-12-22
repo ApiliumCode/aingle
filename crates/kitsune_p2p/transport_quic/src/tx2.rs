@@ -103,16 +103,6 @@ struct QuicConAdaptInner {
 
 struct QuicConAdapt(Share<QuicConAdaptInner>, Uniq, Tx2Cert, Tx2ConDir);
 
-pub(crate) fn blake2b_32(data: &[u8]) -> Vec<u8> {
-    blake2b_simd::Params::new()
-        .hash_length(32)
-        .to_state()
-        .update(data)
-        .finalize()
-        .as_bytes()
-        .to_vec()
-}
-
 impl QuicConAdapt {
     pub fn new(con: quinn::Connection, dir: Tx2ConDir) -> KitsuneResult<Self> {
         use rustls::pki_types::CertificateDer;
@@ -124,7 +114,7 @@ impl QuicConAdapt {
                     .map_err(|_| KitsuneError::from("Failed to downcast peer identity"))?;
                 match certs.first() {
                     None => return Err("invalid peer certificate".into()),
-                    Some(cert) => blake2b_32(cert.as_ref()).into(),
+                    Some(cert) => cert_digest(cert.as_ref()).into(),
                 }
             }
         };
@@ -489,28 +479,32 @@ mod tests {
         let config = QuicConfig::default();
         let factory = QuicBackendAdapt::new(config).await.unwrap();
         let (ep1, _con_recv1) = factory
-            .bind("kitsune-quic://0.0.0.0:0".into(), t)
+            .bind("kitsune-quic://127.0.0.1:0".into(), t)
             .await
             .unwrap();
 
         let config = QuicConfig::default();
         let factory = QuicBackendAdapt::new(config).await.unwrap();
         let (ep2, mut con_recv2) = factory
-            .bind("kitsune-quic://0.0.0.0:0".into(), t)
+            .bind("kitsune-quic://127.0.0.1:0".into(), t)
             .await
             .unwrap();
 
+        let client_identity = ep1.local_cert();
+        let server_identity = ep2.local_cert();
+        assert_ne!(client_identity, server_identity);
         let addr2 = ep2.local_addr().unwrap();
         println!("addr2: {}", addr2);
 
         let rt = kitsune_p2p_types::metrics::metric_task(async move {
             if let Some(mc) = con_recv2.next().await {
-                let (_con, mut recv) = mc.await.unwrap();
+                let (con, mut recv) = mc.await.unwrap();
+                assert_eq!(con.peer_cert(), client_identity);
                 if let Some(mc) = recv.next().await {
                     let mut c = mc.await.unwrap();
                     let t = KitsuneTimeout::from_millis(5000);
                     let (_, data) = c.read(t).await.unwrap();
-                    println!("GOT: {:?}", data.as_ref());
+                    assert_eq!(data.as_ref(), b"hello");
                     s_done.send(()).unwrap();
                 }
             }
@@ -518,6 +512,7 @@ mod tests {
         });
 
         let (c, _recv) = ep1.connect(addr2, t).await.unwrap();
+        assert_eq!(c.peer_cert(), server_identity);
         let mut c = c.out_chan(t).await.unwrap();
 
         let mut data = PoolBuf::new();

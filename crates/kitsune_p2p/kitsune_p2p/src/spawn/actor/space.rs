@@ -240,21 +240,25 @@ impl KitsuneP2pHandler for Space {
                             match maybe_response {
                                 Ok(response) => {
                                     tracing::trace!(msg = "Peer found via MDNS", ?response);
-                                    // Decode response
-                                    let remote_agent_vec = URL_SAFE_NO_PAD
-                                        .decode(&response.service_name[..])
-                                        .expect("Agent base64 decode failed");
-                                    let remote_agent = Arc::new(KitsuneAgent(remote_agent_vec));
-                                    //println!("(MDNS) - Peer found via MDNS: {:?})", *remote_agent);
-                                    let maybe_agent_info_signed =
-                                        rmp_decode(&mut &*response.buffer);
-                                    if let Err(e) = maybe_agent_info_signed {
-                                        tracing::error!(msg = "Failed to decode MDNS peer", ?e);
+                                    use kitsune_p2p_types::agent_info::AgentInfoSigned;
+                                    let Ok(agent_bytes) =
+                                        URL_SAFE_NO_PAD.decode(&response.service_name)
+                                    else {
+                                        continue;
+                                    };
+                                    let Ok(remote_agent_info_signed): Result<AgentInfoSigned, _> =
+                                        rmp_decode(&mut &*response.buffer)
+                                    else {
+                                        continue;
+                                    };
+                                    // A multicast datagram may advertise an unrelated agent or space.
+                                    if agent_bytes.len() != 36
+                                        || agent_bytes[..] != remote_agent_info_signed.agent[..]
+                                        || remote_agent_info_signed.space != space
+                                    {
                                         continue;
                                     }
-                                    let remote_agent_info_signed = maybe_agent_info_signed.unwrap();
-                                    //println!("(MDNS) - Found agent_info_signed: {:?})", remote_agent_info_signed);
-                                    // Add to local storage
+                                    let remote_agent = remote_agent_info_signed.agent.clone();
                                     let _result = evt_sender
                                         .put_agent_info_signed(PutAgentInfoSignedEvt {
                                             space: space.clone(),

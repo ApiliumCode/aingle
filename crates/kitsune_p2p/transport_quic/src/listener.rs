@@ -288,7 +288,7 @@ pub async fn spawn_transport_listener_quic(
     let bind_to = config
         .bind_to
         .unwrap_or_else(|| url2::url2!("kitsune-quic://0.0.0.0:0"));
-    let (server_config, client_config) = danger::configure_tls(config.tls)
+    let (server_config, client_config) = tls::configure_tls(config.tls)
         .await
         .map_err(|e| TransportError::from(format!("cert error: {:?}", e)))?;
 
@@ -367,177 +367,40 @@ pub async fn spawn_transport_listener_quic(
     Ok((sender, receiver))
 }
 
-mod danger {
-    use kitsune_p2p_types::transport::TransportError;
-    use kitsune_p2p_types::transport::TransportResult;
-    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+mod tls {
+    use kitsune_p2p_types::tls::{gen_tls_configs, Cert, CertPrivKey, TlsConfig};
+    use kitsune_p2p_types::transport::{TransportError, TransportResult};
     use std::convert::{TryFrom, TryInto};
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// Configure TLS for both server and client using rustls 0.23 + quinn 0.11
     pub(crate) async fn configure_tls(
-        cert: Option<(
-            lair_keystore_api::actor::Cert,
-            lair_keystore_api::actor::CertPrivKey,
-        )>,
+        identity: Option<(Cert, CertPrivKey)>,
     ) -> TransportResult<(quinn::ServerConfig, quinn::ClientConfig)> {
-        let (cert_der, cert_priv_der) = match cert {
-            Some((c, p)) => (c.0.to_vec(), p.0.to_vec()),
-            None => {
-                let mut options = lair_keystore_api::actor::TlsCertOptions::default();
-                options.alg = lair_keystore_api::actor::TlsCertAlg::PkcsEcdsaP256Sha256;
-                let cert = lair_keystore_api::internal::tls::tls_cert_self_signed_new_from_entropy(
-                    options,
-                )
-                .await
-                .map_err(TransportError::other)?;
-                (cert.cert_der.0.to_vec(), cert.priv_key_der.0.to_vec())
-            }
+        let tls = match identity {
+            Some((cert, key)) => TlsConfig::from_der(cert, key),
+            None => TlsConfig::new_ephemeral().await?,
         };
-
-        let cert = CertificateDer::from(cert_der);
-        let cert_priv = PrivatePkcs8KeyDer::from(cert_priv_der);
-
-        // Server config with custom client verifier
-        let server_crypto = rustls::ServerConfig::builder()
-            .with_client_cert_verifier(Arc::new(SkipClientVerification))
-            .with_single_cert(vec![cert.clone()], cert_priv.clone_key().into())
+        // The original listener predates the tx2 ALPN identifier.
+        let (server, client) = gen_tls_configs(&[], &tls, Default::default())?;
+        let server = quinn::crypto::rustls::QuicServerConfig::try_from(server)
+            .map_err(TransportError::other)?;
+        let client = quinn::crypto::rustls::QuicClientConfig::try_from(client)
             .map_err(TransportError::other)?;
 
-        let server_quic_config =
-            quinn::crypto::rustls::QuicServerConfig::try_from(Arc::new(server_crypto))
-                .map_err(TransportError::other)?;
-        let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(server_quic_config));
-
-        // Configure transport
         let mut transport = quinn::TransportConfig::default();
         transport.max_concurrent_uni_streams(0u8.into());
         transport.datagram_receive_buffer_size(None);
-        transport.max_idle_timeout(Some(Duration::from_millis(30_000).try_into().unwrap()));
+        transport.max_idle_timeout(Some(
+            Duration::from_secs(30)
+                .try_into()
+                .map_err(TransportError::other)?,
+        ));
         let transport = Arc::new(transport);
-        server_config.transport_config(transport.clone());
-
-        // Client config with custom server verifier
-        let client_crypto = rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(SkipServerVerification))
-            .with_client_auth_cert(vec![cert], cert_priv.into())
-            .map_err(TransportError::other)?;
-
-        let client_quic_config =
-            quinn::crypto::rustls::QuicClientConfig::try_from(Arc::new(client_crypto))
-                .map_err(TransportError::other)?;
-        let mut client_config = quinn::ClientConfig::new(Arc::new(client_quic_config));
-        client_config.transport_config(transport);
-
-        Ok((server_config, client_config))
-    }
-
-    /// Dummy client certificate verifier that accepts any client.
-    #[derive(Debug)]
-    struct SkipClientVerification;
-
-    impl rustls::server::danger::ClientCertVerifier for SkipClientVerification {
-        fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
-            &[]
-        }
-
-        fn verify_client_cert(
-            &self,
-            _end_entity: &CertificateDer<'_>,
-            _intermediates: &[CertificateDer<'_>],
-            _now: UnixTime,
-        ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
-            Ok(rustls::server::danger::ClientCertVerified::assertion())
-        }
-
-        fn verify_tls12_signature(
-            &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &rustls::DigitallySignedStruct,
-        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-        }
-
-        fn verify_tls13_signature(
-            &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &rustls::DigitallySignedStruct,
-        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-        }
-
-        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-            vec![
-                rustls::SignatureScheme::RSA_PKCS1_SHA256,
-                rustls::SignatureScheme::RSA_PKCS1_SHA384,
-                rustls::SignatureScheme::RSA_PKCS1_SHA512,
-                rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-                rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-                rustls::SignatureScheme::ECDSA_NISTP521_SHA512,
-                rustls::SignatureScheme::RSA_PSS_SHA256,
-                rustls::SignatureScheme::RSA_PSS_SHA384,
-                rustls::SignatureScheme::RSA_PSS_SHA512,
-                rustls::SignatureScheme::ED25519,
-            ]
-        }
-
-        fn client_auth_mandatory(&self) -> bool {
-            false
-        }
-    }
-
-    /// Dummy server certificate verifier that treats any certificate as valid.
-    /// NOTE, such verification is vulnerable to MITM attacks, but convenient for testing.
-    #[derive(Debug)]
-    struct SkipServerVerification;
-
-    impl rustls::client::danger::ServerCertVerifier for SkipServerVerification {
-        fn verify_server_cert(
-            &self,
-            _end_entity: &CertificateDer<'_>,
-            _intermediates: &[CertificateDer<'_>],
-            _server_name: &ServerName<'_>,
-            _ocsp_response: &[u8],
-            _now: UnixTime,
-        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-            Ok(rustls::client::danger::ServerCertVerified::assertion())
-        }
-
-        fn verify_tls12_signature(
-            &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &rustls::DigitallySignedStruct,
-        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-        }
-
-        fn verify_tls13_signature(
-            &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &rustls::DigitallySignedStruct,
-        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
-        }
-
-        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-            vec![
-                rustls::SignatureScheme::RSA_PKCS1_SHA256,
-                rustls::SignatureScheme::RSA_PKCS1_SHA384,
-                rustls::SignatureScheme::RSA_PKCS1_SHA512,
-                rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-                rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-                rustls::SignatureScheme::ECDSA_NISTP521_SHA512,
-                rustls::SignatureScheme::RSA_PSS_SHA256,
-                rustls::SignatureScheme::RSA_PSS_SHA384,
-                rustls::SignatureScheme::RSA_PSS_SHA512,
-                rustls::SignatureScheme::ED25519,
-            ]
-        }
+        let mut server = quinn::ServerConfig::with_crypto(Arc::new(server));
+        server.transport_config(transport.clone());
+        let mut client = quinn::ClientConfig::new(Arc::new(client));
+        client.transport_config(transport);
+        Ok((server, client))
     }
 }

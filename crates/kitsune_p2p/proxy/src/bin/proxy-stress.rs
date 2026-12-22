@@ -1,6 +1,7 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
+use clap::Parser;
 use futures::{sink::SinkExt, stream::StreamExt};
 use ghost_actor::dependencies::tracing;
 use kitsune_p2p_proxy::*;
@@ -12,10 +13,9 @@ use kitsune_p2p_types::{
     transport::*,
     transport_mem::*,
 };
-use structopt::StructOpt;
 
 /// Proxy transport selector
-#[derive(structopt::StructOpt, Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub enum ProxyTransport {
     /// Use the local in-process memory transport (faster, uses more memory)
     Mem,
@@ -38,23 +38,23 @@ impl std::str::FromStr for ProxyTransport {
 }
 
 /// Option Parsing
-#[derive(structopt::StructOpt, Debug, Clone)]
-#[structopt(name = "proxy-stress")]
+#[derive(clap::Parser, Debug, Clone)]
+#[command(name = "proxy-stress")]
 pub struct Opt {
     /// Transport to test with. ('mem'/'m' or 'quic'/'q')
-    #[structopt(short = "t", long, default_value = "Mem")]
+    #[arg(short = 't', long, default_value = "Mem")]
     transport: ProxyTransport,
 
     /// How many client nodes should be spawned
-    #[structopt(short = "n", long, default_value = "128")]
+    #[arg(short = 'n', long, default_value = "128")]
     node_count: u32,
 
     /// Interval between requests per node
-    #[structopt(short = "i", long, default_value = "200")]
+    #[arg(short = 'i', long, default_value = "200")]
     request_interval_ms: u32,
 
     /// How long nodes should delay before responding
-    #[structopt(short = "d", long, default_value = "200")]
+    #[arg(short = 'd', long, default_value = "200")]
     process_delay_ms: u32,
 }
 
@@ -128,7 +128,7 @@ enum Metric {
 #[allow(unreachable_code)]
 #[allow(clippy::single_match)]
 async fn inner() -> TransportResult<()> {
-    let opt = Opt::from_args();
+    let opt = Opt::parse();
 
     println!("{:#?}", opt);
 

@@ -205,7 +205,7 @@ impl UiStore {
 
 struct PersistMemInner {
     tls: Option<TlsConfig>,
-    priv_keys: HashMap<KdHash, sodoken::BufReadSized<{ sodoken::sign::SECRETKEYBYTES }>>,
+    priv_keys: HashMap<KdHash, sodoken::SizedLockedArray<{ sodoken::sign::SECRETKEYBYTES }>>,
     agent_info: HashMap<KdHash, Arc<AgentStore>>,
     entries: HashMap<KdHash, Arc<AgentEntryStore>>,
     ui_cache: Arc<UiStore>,
@@ -273,25 +273,15 @@ impl AsKdPersist for PersistMem {
     fn generate_signing_keypair(&self) -> BoxFuture<'static, KdResult<KdHash>> {
         let inner = self.0.clone();
         async move {
-            let pk = sodoken::BufWriteSized::<{ sodoken::sign::PUBLICKEYBYTES }>::new_no_lock();
-            let sk = sodoken::BufWriteSized::<{ sodoken::sign::SECRETKEYBYTES }>::new_mem_locked()
+            let mut pk = [0; sodoken::sign::PUBLICKEYBYTES];
+            let mut sk = sodoken::SizedLockedArray::<{ sodoken::sign::SECRETKEYBYTES }>::new()
                 .map_err(KdError::other)?;
-
-            sodoken::sign::keypair(pk.clone(), sk.clone())
-                .await
-                .map_err(KdError::other)?;
-
-            let mut pk_hash = [0; 32];
-            pk_hash.copy_from_slice(&pk.read_lock()[0..32]);
-            let pk_hash = KdHash::from_coerced_pubkey(pk_hash)
-                .await
-                .map_err(KdError::other)?;
-
+            sodoken::sign::keypair(&mut pk, &mut sk.lock()).map_err(KdError::other)?;
+            let pk_hash = KdHash::from_coerced_pubkey(pk).await?;
             let pk_hash_clone = pk_hash.clone();
-            let sk_read = sk.to_read_sized();
             inner
                 .share_mut(move |i, _| {
-                    i.priv_keys.insert(pk_hash_clone, sk_read);
+                    i.priv_keys.insert(pk_hash_clone, sk);
                     Ok(())
                 })
                 .map_err(KdError::other)?;
@@ -302,23 +292,21 @@ impl AsKdPersist for PersistMem {
     }
 
     fn sign(&self, pub_key: KdHash, data: &[u8]) -> BoxFuture<'static, KdResult<Arc<[u8; 64]>>> {
-        let data = sodoken::BufRead::from(data.to_vec());
-        let sk = self
-            .0
-            .share_mut(|i, _| Ok(i.priv_keys.get(&pub_key).cloned()));
-
+        let inner = self.0.clone();
+        let data = data.to_vec();
         async move {
-            let sk = match sk.map_err(KdError::other)? {
-                None => return Err(format!("invalid agent: {:?}", pub_key).into()),
-                Some(sk) => sk,
-            };
-            let sig = sodoken::BufWriteSized::<64>::new_no_lock();
-            sodoken::sign::detached(sig.clone(), data, sk)
-                .await
-                .map_err(KdError::other)?;
-            let mut out = [0; 64];
-            out.copy_from_slice(&sig.read_lock());
-            Ok(Arc::new(out))
+            inner
+                .share_mut(move |i, _| {
+                    let sk = i
+                        .priv_keys
+                        .get_mut(&pub_key)
+                        .ok_or_else(|| KitsuneError::from("unknown signing agent"))?;
+                    let mut sig = [0; sodoken::sign::SIGNATUREBYTES];
+                    sodoken::sign::sign_detached(&mut sig, &data, &sk.lock())
+                        .map_err(KitsuneError::other)?;
+                    Ok(Arc::new(sig))
+                })
+                .map_err(KdError::other)
         }
         .boxed()
     }

@@ -20,12 +20,12 @@ name = "discover"
 path = "examples/discover.rs"
 
 [dependencies]
-libmdns = "=0.6.0"
-mdns = "=3.0.0"
+libmdns = "0.10.1"
+simple-dns = "0.13.1"
+socket2 = { version = "0.6", features = ["all"] }
 futures-util = "0.3.1"
 futures-core = "0.3.1"
 async-stream = "0.3.6"
 base64 = "0.22"
 thiserror = "2.0"
 tokio = { version = "1", features = [ "full" ] }
-tokio-stream = { version = "0.1" }
