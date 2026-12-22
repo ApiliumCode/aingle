@@ -27,9 +27,7 @@
 //!
 //!         let signature = agent_pubkey.sign(&keystore, &my_data_1).await.unwrap();
 //!
-//!         /*
 //!         assert!(agent_pubkey.verify_signature(&signature, &my_data_1).await.unwrap());
-//!         */
 //!     }).await.unwrap();
 //! }
 //! ```
@@ -40,13 +38,16 @@ mod error;
 pub use error::*;
 
 pub mod keystore_actor;
-pub use keystore_actor::KeystoreSender;
-pub use keystore_actor::KeystoreSenderExt;
-use keystore_actor::*;
+pub use keystore_actor::{KeystoreApiFuture, KeystoreApiResult, KeystoreSender, KeystoreSenderExt};
+
+/// Error returned by Lair's client API.
+pub use one_err::OneErr as LairError;
 
 mod agent_pubkey_ext;
 pub use agent_pubkey_ext::*;
 
 pub mod crude_mock_keystore;
+mod crypto_box;
 pub mod lair_keystore;
+pub mod legacy_box;
 pub mod test_keystore;
