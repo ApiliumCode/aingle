@@ -15,6 +15,10 @@
 //! - [`tips`] — DAG tip set management
 
 pub mod action;
+#[cfg(feature = "dag-sign")]
+mod identity;
+#[cfg(feature = "dag-sign")]
+pub use identity::UserProof;
 pub mod backend;
 pub mod canonical;
 pub mod export;

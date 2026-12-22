@@ -106,6 +106,22 @@ pub struct SledDagBackend {
 
 #[cfg(feature = "sled-backend")]
 impl SledDagBackend {
+    fn change(&self, key: &[u8], value: Option<&[u8]>) -> crate::Result<bool> {
+        use sled::transaction::ConflictableTransactionError::Abort;
+        self.tree
+            .transaction(|tx| {
+                if tx.get(crate::backends::REVISION_SIGNER)?.is_some() {
+                    return Err(Abort("Sealed DAG storage"));
+                }
+                Ok(match value {
+                    Some(bytes) => tx.insert(key, bytes)?,
+                    None => tx.remove(key)?,
+                }
+                .is_some())
+            })
+            .map_err(|e| crate::Error::Storage(e.to_string()))
+    }
+
     /// Open or create a DAG tree inside the Sled database at `path`.
     pub fn open(path: &str) -> crate::Result<Self> {
         let db = sled::open(path)
@@ -130,10 +146,7 @@ impl SledDagBackend {
 #[cfg(feature = "sled-backend")]
 impl DagBackend for SledDagBackend {
     fn put(&self, key: &[u8], value: &[u8]) -> crate::Result<()> {
-        self.tree
-            .insert(key, value)
-            .map_err(|e| crate::Error::Storage(format!("sled dag insert error: {}", e)))?;
-        Ok(())
+        self.change(key, Some(value)).map(|_| ())
     }
 
     fn get(&self, key: &[u8]) -> crate::Result<Option<Vec<u8>>> {
@@ -145,14 +158,7 @@ impl DagBackend for SledDagBackend {
     }
 
     fn delete(&self, key: &[u8]) -> crate::Result<bool> {
-        match self.tree.remove(key) {
-            Ok(Some(_)) => Ok(true),
-            Ok(None) => Ok(false),
-            Err(e) => Err(crate::Error::Storage(format!(
-                "sled dag delete error: {}",
-                e
-            ))),
-        }
+        self.change(key, None)
     }
 
     fn scan_prefix(&self, prefix: &[u8]) -> crate::Result<Vec<(Vec<u8>, Vec<u8>)>> {

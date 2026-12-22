@@ -185,6 +185,14 @@ impl CortexServer {
 
     /// Builds the `axum` router, combining all API routes and middleware.
     pub fn build_router(&self) -> Router {
+        if let Some(dir) = std::env::var_os("AINGLE_WITNESS_DIR") {
+            #[cfg(feature = "dag")]
+            if self.state.tls_server_config.is_some() && self.state.raft.is_none() {
+                return rest::witness::router(&std::path::PathBuf::from(dir), &self.state);
+            }
+            let _ = dir;
+            return Router::new();
+        }
         #[cfg(feature = "dag")]
         if let Some(secret) = std::env::var_os("AINGLE_STUDIO_TOKEN") {
             let token = secret.into_string().unwrap_or_default();

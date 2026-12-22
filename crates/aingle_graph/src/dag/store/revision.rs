@@ -11,6 +11,65 @@ fn storage(e: impl std::fmt::Display) -> Error {
 }
 
 impl GraphDB {
+    /// Seal an already checked, single-signer history before accepting writes.
+    /// No API exists to remove this policy or reopen it in a less strict mode.
+    pub fn require_user_revisions(&mut self, key: &DagVerifyingKey) -> Result<()> {
+        let dag = self
+            .dag_store
+            .as_ref()
+            .ok_or_else(|| storage("Missing DAG"))?;
+        let tips = dag.tips()?;
+        if tips.len() != 1 {
+            return Err(storage("Expected a single history"));
+        }
+        let chain = dag.ancestors(&tips[0])?;
+        let root = DagStore::new().init_or_migrate(0)?;
+        if chain.len() != dag.action_count()
+            || chain.first().map(DagAction::compute_hash) != Some(root)
+            || chain[0].signature.is_some()
+        {
+            return Err(storage("Incomplete history"));
+        }
+        let mut previous = root;
+        let mut seq = 0;
+        let mut users = false;
+        for action in chain.iter().skip(1) {
+            if action.parents != [previous] || action.seq <= seq || !key.verify(action)? {
+                return Err(storage("Invalid revision ancestry"));
+            }
+            let user = crate::dag::UserProof::verify_action(action, key)?.is_some();
+            if users && !user {
+                return Err(storage("Missing user signature"));
+            }
+            seq = action.seq;
+            users = user;
+            previous = action.compute_hash();
+        }
+        if previous != tips[0] {
+            return Err(storage("Invalid tip"));
+        }
+        let (db, _) = self.store.revision_parts()?;
+        let log = db.open_tree("dag").map_err(storage)?;
+        let signer = key.as_bytes();
+        log.transaction(|history| {
+            if history
+                .get(crate::backends::REVISION_SIGNER)?
+                .is_some_and(|s| s.as_ref() != signer)
+                || history.get(TIPS_KEY)?.as_deref() != Some(previous.0.as_slice())
+            {
+                return Err(ConflictableTransactionError::Abort(
+                    "Unexpected revision signer or tip",
+                ));
+            }
+            history.insert(crate::backends::REVISION_SIGNER, signer.as_slice())?;
+            history.insert(b"_user_required", &[1u8][..])?;
+            Ok(())
+        })
+        .map_err(storage)?;
+        db.flush().map_err(storage)?;
+        Ok(())
+    }
+
     /// Append a verified insert, retraction, or mixed revision to a local persistent graph.
     /// The signed payload is the only source of mutations. Both trees commit together,
     /// before the exclusively borrowed graph publishes its updated in-memory indexes.
@@ -28,12 +87,15 @@ impl GraphDB {
         }
         let parent = action.parents[0];
         let previous = dag.get(&parent)?.ok_or_else(|| storage("Missing parent"))?;
-        if previous.compute_hash() != parent
+        if action.seq <= previous.seq
+            || previous.compute_hash() != parent
             || (!previous.is_genesis() && !key.verify(&previous)?)
         {
             return Err(storage("Invalid parent"));
         }
+        let user = crate::dag::UserProof::verify_action(action, key)?;
         let ops = match &action.payload {
+            DagPayload::Batch { ops } if user.is_some() => &ops[..ops.len() - 1],
             DagPayload::Batch { ops } => ops.as_slice(),
             op => std::slice::from_ref(op),
         };
@@ -106,6 +168,7 @@ impl GraphDB {
                 writes.remove(id.as_bytes().as_slice());
             }
         }
+        let signer = key.as_bytes();
         let key = action_key(&hash.0);
         let bytes = action.to_bytes();
         let parent_key = action_key(&parent.0);
@@ -119,6 +182,24 @@ impl GraphDB {
                 {
                     return Err(ConflictableTransactionError::Abort(
                         "Stale or duplicate action",
+                    ));
+                }
+                match history.get(crate::backends::REVISION_SIGNER)? {
+                    Some(pin) if pin.as_ref() != signer => {
+                        return Err(ConflictableTransactionError::Abort(
+                            "Revision signer changed",
+                        ));
+                    }
+                    None => {
+                        history.insert(crate::backends::REVISION_SIGNER, signer.as_slice())?;
+                    }
+                    _ => {}
+                }
+                if user.is_some() {
+                    history.insert(b"_user_required", &[1u8][..])?;
+                } else if history.get(b"_user_required")?.is_some() {
+                    return Err(ConflictableTransactionError::Abort(
+                        "Missing individual signature",
                     ));
                 }
                 triples.apply_batch(&writes)?;
@@ -154,6 +235,94 @@ mod tests {
     use crate::dag::{DagSigningKey, TripleInsertPayload};
     use crate::{NodeId, Predicate, Triple, TriplePattern, Value};
     use aingle_time::Timestamp;
+
+    #[test]
+    fn sealing_at_genesis_persists_without_a_first_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let key = DagSigningKey::generate();
+        let pk = key.verifying_key();
+        let mut graph = GraphDB::sled_with_dag(path).unwrap();
+        let root = graph.dag_store().unwrap().init_or_migrate(0).unwrap();
+        graph.require_user_revisions(&pk).unwrap();
+        drop(graph);
+        let mut graph = GraphDB::sled_with_dag(path).unwrap();
+        assert!(graph
+            .require_user_revisions(&DagSigningKey::generate().verifying_key())
+            .is_err());
+        let mut action = DagAction {
+            author: NodeId::named("node:local"),
+            parents: vec![root],
+            seq: 1,
+            timestamp: Timestamp::now(),
+            payload: DagPayload::TripleInsert {
+                triples: vec![TripleInsertPayload {
+                    subject: "urn:a".into(),
+                    predicate: "urn:p".into(),
+                    object: serde_json::json!("value"),
+                    provenance: None,
+                }],
+            },
+            signature: None,
+        };
+        key.sign(&mut action);
+        assert!(graph.commit_revision(&action, &pk).is_err());
+        assert_eq!(graph.count(), 0);
+        assert_eq!(graph.dag_store().unwrap().tips().unwrap(), vec![root]);
+    }
+
+    #[test]
+    fn immutable_revision_store_rejects_bypasses_even_after_plain_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap();
+        let key = DagSigningKey::generate();
+        let pk = key.verifying_key();
+        let mut graph = GraphDB::sled_with_dag(path).unwrap();
+        let root = graph.dag_store().unwrap().init_or_migrate(0).unwrap();
+        let mut a = DagAction {
+            author: NodeId::named("node:local"),
+            parents: vec![root],
+            seq: 1,
+            timestamp: Timestamp::now(),
+            payload: DagPayload::TripleInsert {
+                triples: vec![TripleInsertPayload {
+                    subject: "urn:a".into(),
+                    predicate: "urn:p".into(),
+                    object: serde_json::json!("old"),
+                    provenance: None,
+                }],
+            },
+            signature: None,
+        };
+        key.sign(&mut a);
+        let head = graph.commit_revision(&a, &pk).unwrap();
+        let triple = graph.find(TriplePattern::any()).unwrap().pop().unwrap();
+        let altered = Triple::new(
+            NodeId::named("urn:a"),
+            Predicate::named("urn:p"),
+            Value::String("new".into()),
+        );
+        drop(graph);
+        let plain = GraphDB::sled(path).unwrap();
+        assert!(plain.insert(altered.clone()).is_err());
+        assert!(plain.insert_batch(vec![altered]).is_err());
+        assert!(plain.delete(&triple.id()).is_err());
+        assert!(plain.delete_by_subject_prefix("urn:").is_err());
+        drop(plain);
+        let graph = GraphDB::sled_with_dag(path).unwrap();
+        let dag = graph.dag_store().unwrap();
+        assert!(dag.prune(&RetentionPolicy::KeepLast(0), false).is_err());
+        assert!(dag.restore_tips(vec![root.0]).is_err());
+        let mut forged = a.clone();
+        forged.signature = None;
+        assert!(dag.put(&forged).is_err());
+        forged.seq = 2;
+        assert!(dag.ingest(&forged).is_err());
+        assert_eq!(dag.tips().unwrap(), vec![head]);
+        assert_eq!(dag.get(&head).unwrap().unwrap().signature, a.signature);
+        assert!(graph.get(&triple.id()).unwrap().is_some());
+        assert_eq!(dag.action_count(), 2);
+    }
 
     #[test]
     fn revisions_preserve_old_edges_and_reject_stale_tampered_or_partial_edits() {
@@ -218,6 +387,10 @@ mod tests {
         assert_eq!(graph.count(), 1);
         assert!(graph.get(&id).unwrap().is_some());
         assert_eq!(graph.dag_store().unwrap().tips().unwrap(), vec![h1]);
+        let mut stale_seq = make(h1, 1, add("urn:other"));
+        stale_seq.author = NodeId::named("node:other");
+        key.sign(&mut stale_seq);
+        assert!(graph.commit_revision(&stale_seq, &pk).is_err());
         let edit = make(
             h1,
             2,

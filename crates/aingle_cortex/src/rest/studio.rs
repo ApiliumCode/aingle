@@ -10,8 +10,11 @@ use crate::{
     state::AppState,
 };
 use aingle_graph::{
-    dag::{DagAction, DagActionHash, DagPayload, DagStore, DagVerifyingKey, TripleInsertPayload},
-    GraphDB, NodeId, TripleId, TriplePattern,
+    dag::{
+        DagAction, DagActionHash, DagPayload, DagStore, DagVerifyingKey, TripleInsertPayload,
+        UserProof,
+    },
+    GraphDB, TripleId, TriplePattern,
 };
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
@@ -40,6 +43,7 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
     } else {
         routes = routes
             .route("/api/v1/studio/revision", post(commit))
+            .route("/api/v1/studio/checkpoint/{hash}", get(checkpoint))
             .route("/api/v1/studio/archive", get(export))
             .route("/api/v1/studio/verified-tip", get(verified_tip))
             .route("/api/v1/studio/check", post(check));
@@ -64,6 +68,7 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
 
 #[derive(Deserialize)]
 struct Change {
+    actor: UserProof,
     base: String,
     insert: Vec<TripleInsertPayload>,
     remove: Vec<String>,
@@ -72,6 +77,15 @@ struct Change {
 async fn commit(State(state): State<AppState>, Json(change): Json<Change>) -> Result<Json<String>> {
     let mut graph = state.graph.write().await;
     let key = state.dag_signing_key.as_ref().ok_or_else(invalid)?;
+    let registry = std::env::var_os("AINGLE_STUDIO_ACCOUNTS").ok_or_else(invalid)?;
+    let directory = std::fs::read(registry).map_err(|_| invalid())?;
+    let accounts: std::collections::BTreeMap<String, String> =
+        serde_json::from_slice(&directory).map_err(|_| invalid())?;
+    if accounts.get(&change.actor.account) != Some(&change.actor.key) {
+        return Err(Error::Forbidden(
+            "Unregistered or revoked signing key".into(),
+        ));
+    }
     let store = graph.dag_store().ok_or_else(invalid)?;
     let tips = store.tips()?;
     if tips.len() != 1
@@ -125,16 +139,14 @@ async fn commit(State(state): State<AppState>, Json(change): Json<Change>) -> Re
             triples: change.insert,
         });
     }
-    let payload = match ops.len() {
-        0 => return Err(invalid()),
-        1 => ops.pop().ok_or_else(invalid)?,
-        _ => DagPayload::Batch { ops },
-    };
-    let author = state
-        .dag_author
-        .clone()
-        .unwrap_or_else(|| NodeId::named("node:local"));
-    let seq = state.next_dag_seq(&author, Some(store));
+    let author = change.actor.author();
+    let payload = change.actor.attach(ops)?;
+    let seq = store
+        .get(&tips[0])?
+        .ok_or_else(invalid)?
+        .seq
+        .checked_add(1)
+        .ok_or_else(invalid)?;
     let mut action = DagAction {
         parents: tips,
         author,
@@ -143,12 +155,48 @@ async fn commit(State(state): State<AppState>, Json(change): Json<Change>) -> Re
         payload,
         signature: None,
     };
+    UserProof::verify_action(&action, &key.verifying_key())
+        .map_err(|_| invalid())?
+        .ok_or_else(invalid)?;
     key.sign(&mut action);
     Ok(Json(
         graph
             .commit_revision(&action, &key.verifying_key())?
             .to_hex(),
     ))
+}
+
+/// Export only a signed link between two local revisions. The receiving
+/// witness has no access to the records, actor names or source paths.
+async fn checkpoint(
+    State(state): State<AppState>,
+    axum::extract::Path(hash): axum::extract::Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    let signer = state.dag_signing_key.as_ref().ok_or_else(invalid)?;
+    if !hash.is_ascii() {
+        return Err(invalid());
+    }
+    let id = DagActionHash::from_hex(&hash).ok_or_else(invalid)?;
+    let graph = state.graph.read().await;
+    let action = graph.dag_action(&id)?.ok_or_else(invalid)?;
+    if action.compute_hash() != id
+        || action.parents.len() != 1
+        || !signer.verifying_key().verify(&action)?
+    {
+        return Err(invalid());
+    }
+    let previous = action.parents[0].to_hex();
+    let key = signer.public_key_hex();
+    let tip = id.to_hex();
+    let mut link = super::witness::Checkpoint {
+        signer: key,
+        parent: previous,
+        tip,
+        seq: action.seq,
+        signature: String::new(),
+    };
+    link.signature = hex::encode(signer.sign_hash(&link.digest()));
+    Ok(Json(serde_json::to_value(link).map_err(|_| invalid())?))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -172,7 +220,13 @@ impl Archive {
             return Err(invalid());
         }
         let mut seq = 0;
+        let mut individual = false;
         for action in self.actions.iter().skip(1) {
+            let proof = UserProof::verify_action(action, &key)?;
+            if individual && proof.is_none() {
+                return Err(invalid());
+            }
+            individual = proof.is_some();
             if action.parents != [parent] || action.seq <= seq || !key.verify(action)? {
                 return Err(invalid());
             }
@@ -265,7 +319,7 @@ async fn load(State(state): State<AppState>, Json(pack): Json<Archive>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aingle_graph::dag::DagSigningKey;
+    use aingle_graph::{dag::DagSigningKey, NodeId};
 
     #[test]
     fn archive_binds_history_to_the_pinned_key_and_head() {

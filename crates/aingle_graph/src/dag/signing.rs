@@ -110,7 +110,7 @@ impl DagVerifyingKey {
 
     /// Create from hex-encoded public key string.
     pub fn from_hex(hex: &str) -> crate::Result<Self> {
-        if hex.len() != 64 {
+        if hex.len() != 64 || !hex.is_ascii() {
             return Err(crate::Error::Config(
                 "Public key hex must be 64 characters".into(),
             ));
@@ -134,6 +134,15 @@ impl DagVerifyingKey {
             .iter()
             .map(|b| format!("{:02x}", b))
             .collect()
+    }
+
+    /// Strict Ed25519 verification for domain-separated authorization receipts.
+    pub fn verify_digest(&self, hash: &DagActionHash, bytes: &[u8]) -> crate::Result<()> {
+        let signature = ed25519_dalek::Signature::from_slice(bytes)
+            .map_err(|_| crate::Error::Config("Malformed signature".into()))?;
+        self.inner
+            .verify_strict(hash.as_bytes(), &signature)
+            .map_err(|_| crate::Error::Config("Invalid signature".into()))
     }
 
     /// Verify a DagAction's signature.

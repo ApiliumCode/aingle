@@ -518,6 +518,39 @@ pub async fn ensure_dag_ready(state: &mut crate::state::AppState, db_path: Optio
         );
     }
     state.dag_signing_key = key.map(std::sync::Arc::new);
+    if let Some(dir) = std::env::var_os("AINGLE_WITNESS_DIR") {
+        assert!(
+            db_path.is_some_and(|p| p != ":memory:")
+                && state.raft.is_none()
+                && std::env::var_os("AINGLE_STUDIO_TOKEN").is_none(),
+            "Use a dedicated persistent Córtex peer for witnessing"
+        );
+        let dir = std::path::PathBuf::from(dir);
+        let read =
+            |file: &str| std::fs::read(dir.join(file)).expect("Missing witness TLS credential");
+        let config = aingle_quic::Credentials::from_pem(
+            &read("ca.pem"),
+            &read("cert.pem"),
+            &read("key.pem"),
+        )
+        .and_then(|identity| identity.witness_http_config())
+        .expect("Invalid witness mTLS configuration");
+        state.tls_server_config = Some(std::sync::Arc::new(config));
+    }
+    if std::env::var_os("AINGLE_STUDIO_TOKEN").is_some()
+        && std::env::var_os("AINGLE_STUDIO_RESTORE_KEY").is_none()
+    {
+        let signer = state
+            .dag_signing_key
+            .as_ref()
+            .expect("Studio requires a persistent signing key");
+        state
+            .graph
+            .write()
+            .await
+            .require_user_revisions(&signer.verifying_key())
+            .expect("Studio could not seal and verify the revision store");
+    }
 
     tracing::info!("Semantic DAG enabled");
 }

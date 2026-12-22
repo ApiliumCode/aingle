@@ -31,6 +31,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Parse command line arguments
     let args: Vec<String> = std::env::args().collect();
+    if std::env::var_os("AINGLE_WITNESS_DIR").is_some()
+        && (!cfg!(feature = "dag")
+            || std::env::var_os("AINGLE_STUDIO_TOKEN").is_some()
+            || args.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "--p2p" | "--cluster" | "--native-index" | "--mcp" | "--memory"
+                )
+            }))
+    {
+        return Err(
+            "Witness mode requires an exclusive persistent Córtex node with DAG support".into(),
+        );
+    }
 
     #[cfg(all(feature = "dag", feature = "sparql"))]
     if args.get(1).is_some_and(|arg| arg == "--verify-index-proof") {
@@ -430,6 +444,8 @@ fn print_help() {
     println!("    -V, --version        Print version and exit");
     println!("    --help               Print this help message");
     println!();
+    #[cfg(feature = "dag")]
+    println!("    AINGLE_WITNESS_DIR   Witness-only mTLS listener (source.pub, ca.pem, cert.pem, key.pem)");
     println!("P2P OPTIONS (requires --features p2p):");
     println!("    --p2p                Enable P2P triple synchronization");
     println!("                         Requires PEM paths AINGLE_QUIC_CA, AINGLE_QUIC_CERT and AINGLE_QUIC_KEY");
