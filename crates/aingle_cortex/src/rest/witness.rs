@@ -20,7 +20,7 @@ const IO: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
 const FORK: StatusCode = StatusCode::CONFLICT;
 type Result<T> = std::result::Result<T, StatusCode>;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Checkpoint {
     pub signer: String,

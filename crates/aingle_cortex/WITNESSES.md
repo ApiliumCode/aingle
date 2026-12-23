@@ -56,6 +56,44 @@ Use the same group flag on Studio's `serve.py --editable` command to run an inte
 - The graph pins membership and the threshold separately from the journal directory. Missing journals, an omitted group file or an unexpected signing key stop normal startup. Back up the entire private directory, including peer journals. An operator who can replace every node and all independent receipts remains outside this trust model.
 - Certificates last 365 days. Before expiry, issue a new public directory from the same authorized requests and threshold. Stop the members and repeat `join` with `--renew` on each. Keep the existing journals. The transport group identifier changes with the CA, so members with different certificates will stay pending during rotation.
 
+## Internet groups with libp2p
+
+The default build includes the `witness-internet` feature. Networking stays off unless explicitly enrolled. The transport carries only the signed witness protocol. The graph API, account registry, signing seeds and Studio port stay private. The group still has 2–9 writers and the same threshold of distinct other signers. Members can run without Studio.
+
+### Provision and bootstrap
+
+1. On each host run the enrollment request with `--internet`. This creates a separate random libp2p identity in `group/network.key` and includes its public key in the signed TLS request. Use a private working directory and restrict its ACL. Back up the entire directory. Never share the signing or transport secrets.
+
+   ```sh
+   python crates/aingle_cortex/tools/witness_group.py request --workspace /private/node-a --internet
+   ```
+
+2. Verify each request and fingerprint out of band. Issue the public bundle offline as above. All requests must include the transport key. Authenticate the entire bundle, including the mapping in `network.json`. The operator controls the trust decision. There is no online issuer or preconfigured bootstrap server.
+
+3. At least one approved member must initially be reachable. For example, on a host with a public IPv4 address, use the following commands with its actual address in `PUBLIC_IP`. Permit the chosen **UDP and TCP** port on that host. Keep HTTP on loopback. Add `--relay` only if volunteering bandwidth for the enrolled peers. Prefer two independently reachable members.
+
+   ```sh
+   python crates/aingle_cortex/tools/witness_group.py join --workspace /private/node-a --bundle public-group --listen 127.0.0.1:0 --internet-listen 0.0.0.0:49320 --advertise "$PUBLIC_IP:49320" --relay
+   aingle-cortex --db /private/node-a/graph.sled --host 127.0.0.1 --port 49130 --witness-group /private/node-a/group/group.json
+   ```
+
+4. Copy the `aingle://connect/…` link from the startup log or Studio. It contains an IP address, port and libp2p PeerId. It grants no membership or graph permissions. Give it only to an authorized operator. An incoming-only public endpoint is unnecessary on the other members. Repeat `--seed` for independent contacts, or enter a link in Studio after starting a node.
+
+   ```sh
+   python crates/aingle_cortex/tools/witness_group.py join --workspace /private/node-b --bundle public-group --listen 127.0.0.1:0 --internet-listen 0.0.0.0:49320 --seed "$CONTACT"
+   aingle-cortex --db /private/node-b/graph.sled --host 127.0.0.1 --port 49130 --witness-group /private/node-b/group/group.json
+   ```
+
+For a loopback-only simulation, use a unique fixed `127.0.0.1:port` per Internet listener and omit `--advertise`. Use bracketed IPv6 addresses with a port. Use `--renew` with the same keys and threshold when adding Internet transport to an existing LAN group. Reissue from the new public requests and stop all nodes before installing the bundle. Renewing a previously configured Internet group retains its settings by default.
+
+### Routing and guarantees
+
+- This mode replaces LAN multicast with private Kademlia routing and rendezvous among approved transport identities. No public DHT, DNS resolver, fixed vendor seed or infrastructure operated by Apilium is required at runtime. Córtex keeps at most four literal endpoints per other member in `group/routes.json`. If all addresses become stale, supply a fresh link through an authenticated channel.
+- QUIC and TCP with Noise/Yamux support direct routes. AutoNAT attempts reachability checks. Configured volunteers provide Circuit Relay v2 reservations. DCUtR attempts to upgrade relay paths. A public mapping, firewall policy or carrier NAT can prevent direct paths. When all members are unreachable the group needs a reachable participant to reconnect. This is a closed network. Members may learn each other's addresses, public identifiers, activity and connection timing.
+- The transport allowlist maps each PeerId to one authorized DAG signer. Receipt verification still checks the group request, intended witness, writer, nonce, signature and current revision. The relay cannot supply another member's signature. Membership and threshold stay pinned to the graph independently of the address book. A route or reservation alone never counts as a receipt. A conflict freezes new writes as in LAN mode.
+- Studio's token-protected child exposes `GET /api/v1/studio/network` for diagnostics and `POST /api/v1/studio/network` with a single `link` field to add a contact. The network view and QR code contain address information. Share signed receipts separately. A test on loopback does not establish reachability through a particular ISP.
+- The workspace pins the manifest-only dependency update in libp2p/if-watch#55 to remove the unmaintained Linux dependency `paste`. Recheck RustSec and Linux builds before dropping the pin or distributing a standalone crate outside this workspace.
+
 ## Start a dedicated witness
 
 Use a separate private directory and a different node key for each witness. One journal tracks one source. Obtain the source's 64-character public key independently. Save it as `source.pub` alongside a dedicated PEM trust bundle `ca.pem`, a server certificate chain `cert.pem` with the correct DNS or IP subject alternative name, and its PEM private key `key.pem`. Use a private CA restricted to participating clients. The listener requires TLS 1.3 and a valid client certificate. TLS keys and Ed25519 node keys have different purposes.

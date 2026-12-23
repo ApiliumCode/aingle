@@ -85,3 +85,8 @@ invalid_html_tags = "allow"
 broken_intra_doc_links = "allow"
 invalid_rust_codeblocks = "allow"
 redundant_explicit_links = "allow"
+
+# if-watch 3.2.2 pulls the unmaintained paste macro on Linux. Pin the
+# manifest-only netlink update until it is released (libp2p/if-watch#55).
+[patch.crates-io]
+if-watch = { git = "https://github.com/libp2p/if-watch", rev = "b30a9c1a43a1553710ca247fa5707d28ab9dd179" }

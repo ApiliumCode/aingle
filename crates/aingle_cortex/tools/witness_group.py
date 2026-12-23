@@ -6,11 +6,12 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 from pathlib import Path
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -27,7 +28,10 @@ def signer(home, public_key=None):
     anchor = home / "studio-anchor.json"
     if anchor.exists():
         key = json.loads(anchor.read_bytes())["signer"]
-        check(not public_key or key == public_key, "Córtex signing key differs from the workspace")
+        check(
+            not public_key or key == public_key,
+            "Córtex signing key differs from the workspace",
+        )
     elif public_key:
         key = public_key
     else:
@@ -44,7 +48,21 @@ def dns(key):
     return key[:32] + "." + key[32:] + ".witness.invalid"
 
 
-def request(home, public_key=None):
+def network_key(folder, create=False):
+    path = folder / "network.key"
+    if create and not path.exists():
+        fd = os.open(
+            path,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0),
+            0o600,
+        )
+        with os.fdopen(fd, "wb") as file:
+            file.write(secrets.token_bytes(32))
+    key = ed25519.Ed25519PrivateKey.from_private_bytes(path.read_bytes())
+    return key.public_key().public_bytes_raw().hex()
+
+
+def request(home, public_key=None, internet=False):
     """The node signing seed is never opened. TLS keys stay on their original host."""
     own = signer(home, public_key)
     folder = home / "group"
@@ -66,7 +84,13 @@ def request(home, public_key=None):
                     PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
                 )
             )
-    csr = x509.CertificateSigningRequestBuilder().subject_name(name(own)).sign(tls, hashes.SHA256())
+    builder = x509.CertificateSigningRequestBuilder().subject_name(name(own))
+    if internet:
+        uri = x509.UniformResourceIdentifier(
+            "urn:aingle:libp2p:" + network_key(folder, True)
+        )
+        builder = builder.add_extension(x509.SubjectAlternativeName([uri]), False)
+    csr = builder.sign(tls, hashes.SHA256())
     out = folder / (own + ".csr")
     out.write_bytes(csr.public_bytes(PEM))
     return out
@@ -80,6 +104,7 @@ def issue(requests, output, threshold, discovery_port=49137):
     )
     check(1 <= discovery_port <= 65535, "Invalid discovery port")
     entries = {}
+    network = {}
     for path in requests:
         csr = x509.load_pem_x509_csr(path.read_bytes())
         key = csr.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
@@ -89,11 +114,33 @@ def issue(requests, output, threshold, discovery_port=49137):
             "Invalid or duplicate CSR",
         )
         check(
-            isinstance(pub, ec.EllipticCurvePublicKey) and isinstance(pub.curve, ec.SECP256R1),
+            isinstance(pub, ec.EllipticCurvePublicKey)
+            and isinstance(pub.curve, ec.SECP256R1),
             "Expected a P-256 TLS request",
         )
         check(all(pub != other for other in entries.values()), "Duplicate TLS key")
         entries[key] = pub
+        try:
+            alt = csr.extensions.get_extension_for_class(
+                x509.SubjectAlternativeName
+            ).value
+        except x509.ExtensionNotFound:
+            continue
+        uris = alt.get_values_for_type(x509.UniformResourceIdentifier)
+        check(
+            len(uris) == 1 and uris[0].startswith("urn:aingle:libp2p:"),
+            "Invalid transport identity",
+        )
+        transport = uris[0].split(":")[-1]
+        check(
+            HEX.fullmatch(transport) and transport not in network.values(),
+            "Invalid or duplicate transport key",
+        )
+        network[key] = transport
+    check(
+        not network or network.keys() == entries.keys(),
+        "All members must request Internet transport together",
+    )
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     now = datetime.datetime.now(datetime.UTC)
     ca = ec.generate_private_key(ec.SECP256R1())
@@ -109,7 +156,8 @@ def issue(requests, output, threshold, discovery_port=49137):
             .not_valid_before(now - datetime.timedelta(minutes=5))
             .not_valid_after(now + datetime.timedelta(days=365))
             .add_extension(
-                x509.BasicConstraints(ca=is_ca, path_length=0 if is_ca else None), critical=True
+                x509.BasicConstraints(ca=is_ca, path_length=0 if is_ca else None),
+                critical=True,
             )
         )
 
@@ -128,11 +176,29 @@ def issue(requests, output, threshold, discovery_port=49137):
             .sign(ca, hashes.SHA256())
         )
         (output / (own + ".pem")).write_bytes(leaf.public_bytes(PEM))
-    policy = {"members": sorted(entries), "threshold": threshold, "discovery_port": discovery_port}
+    policy = {
+        "members": sorted(entries),
+        "threshold": threshold,
+        "discovery_port": discovery_port,
+    }
+    if network:
+        (output / "network.json").write_text(
+            json.dumps(network, sort_keys=True), encoding="utf-8"
+        )
     (output / "policy.json").write_text(json.dumps(policy, indent=2), encoding="utf-8")
 
 
-def join(home, bundle, listen, renew=False):
+def join(
+    home,
+    bundle,
+    listen,
+    renew=False,
+    *,
+    internet=None,
+    seeds=(),
+    relay=False,
+    advertise=None,
+):
     own = signer(home)
     ip, port = listen.rsplit(":", 1)
     addr = ipaddress.IPv4Address(ip)
@@ -153,7 +219,8 @@ def join(home, bundle, listen, renew=False):
     check(out.exists() == renew, "Use --renew only for an existing group")
     policy = json.loads((bundle / "policy.json").read_bytes())
     check(
-        set(policy) == {"members", "threshold", "discovery_port"} and own in policy["members"],
+        set(policy) == {"members", "threshold", "discovery_port"}
+        and own in policy["members"],
         "Invalid group policy",
     )
     contacts = {}
@@ -166,15 +233,43 @@ def join(home, bundle, listen, renew=False):
             "Renewal cannot change membership or threshold",
         )
         contacts = previous.get("contacts", {})
+        if "internet" in previous:
+            policy["internet"] = previous["internet"]
+            check(
+                json.loads((bundle / "network.json").read_bytes())
+                == policy["internet"]["keys"],
+                "Unexpected libp2p keys",
+            )
+    check(
+        internet or not (seeds or relay or advertise),
+        "Supply --internet-listen for network options",
+    )
+    if internet:
+        keys = json.loads((bundle / "network.json").read_bytes())
+        check(
+            set(keys) == set(policy["members"]) and keys[own] == network_key(folder),
+            "Mismatched network credentials",
+        )
+        policy["internet"] = {
+            "keys": keys,
+            "listen": internet,
+            "seeds": list(seeds),
+            "relay": relay,
+            "advertise": advertise,
+        }
     ca = (bundle / "ca.pem").read_bytes()
     cert = (bundle / (own + ".pem")).read_bytes()
     leaf = x509.load_pem_x509_certificate(cert)
     leaf.verify_directly_issued_by(x509.load_pem_x509_certificate(ca))
     check(
-        leaf.not_valid_before_utc <= datetime.datetime.now(datetime.UTC) < leaf.not_valid_after_utc,
+        leaf.not_valid_before_utc
+        <= datetime.datetime.now(datetime.UTC)
+        < leaf.not_valid_after_utc,
         "TLS certificate is not currently valid",
     )
-    tls = serialization.load_pem_private_key((folder / "key.pem").read_bytes(), password=None)
+    tls = serialization.load_pem_private_key(
+        (folder / "key.pem").read_bytes(), password=None
+    )
     check(
         leaf.public_key() == tls.public_key() and leaf.subject == name(own),
         "Mismatched node credentials",
@@ -193,9 +288,18 @@ def join(home, bundle, listen, renew=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    create = commands.add_parser("request", help="Create this node's public TLS request")
+    create = commands.add_parser(
+        "request", help="Create this node's public TLS request"
+    )
     create.add_argument("--workspace", type=Path, required=True)
-    create.add_argument("--public-key", help="Córtex node signing key for a headless installation")
+    create.add_argument(
+        "--internet",
+        action="store_true",
+        help="Generate an independent libp2p identity",
+    )
+    create.add_argument(
+        "--public-key", help="Córtex node signing key for a headless installation"
+    )
     approve = commands.add_parser(
         "issue", help="Approve independently verified public requests offline"
     )
@@ -207,16 +311,48 @@ if __name__ == "__main__":
     install.add_argument("--workspace", type=Path, required=True)
     install.add_argument("--bundle", type=Path, required=True)
     install.add_argument(
-        "--renew", action="store_true", help="Replace TLS certificates for the same membership"
+        "--renew",
+        action="store_true",
+        help="Replace TLS certificates for the same membership",
     )
     install.add_argument(
-        "--listen", required=True, help="Local private IPv4 and port, for example 192.168.1.5:0"
+        "--listen",
+        required=True,
+        help="Local private IPv4 and port, for example 192.168.1.5:0",
+    )
+    install.add_argument(
+        "--internet-listen", help="Enable libp2p on IP:port (both UDP and TCP)"
+    )
+    install.add_argument(
+        "--seed",
+        action="append",
+        default=[],
+        help="Contact link from another group member",
+    )
+    install.add_argument(
+        "--relay",
+        action="store_true",
+        help="Volunteer to relay connections within the group",
+    )
+    install.add_argument(
+        "--advertise", help="Reachable public IP:port for incoming connections"
     )
     args = parser.parse_args()
     if args.command == "request":
-        print(request(args.workspace, args.public_key))
+        print(request(args.workspace, args.public_key, args.internet))
     elif args.command == "issue":
         issue(args.requests, args.output, args.threshold, args.discovery_port)
         print(args.output)
     else:
-        print(join(args.workspace, args.bundle, args.listen, args.renew))
+        print(
+            join(
+                args.workspace,
+                args.bundle,
+                args.listen,
+                args.renew,
+                internet=args.internet_listen,
+                seeds=args.seed,
+                relay=args.relay,
+                advertise=args.advertise,
+            )
+        )

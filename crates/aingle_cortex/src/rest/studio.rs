@@ -41,6 +41,16 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
     if restore {
         routes = routes.route("/api/v1/studio/restore", post(load));
     } else {
+        #[cfg(feature = "witness-internet")]
+        {
+            use super::witness::group::internet;
+            routes = routes.route(
+                "/api/v1/studio/network",
+                get(internet::show)
+                    .post(internet::connect)
+                    .layer(DefaultBodyLimit::max(1024)),
+            );
+        }
         routes = routes
             .route("/api/v1/studio/revision", post(commit))
             .route(

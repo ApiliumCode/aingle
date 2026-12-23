@@ -30,6 +30,9 @@ use std::{
 };
 use tokio::sync::{Notify, RwLock};
 
+#[cfg(feature = "witness-internet")]
+pub(crate) mod internet;
+
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 42, 17);
 const FRESH: u64 = 12;
 const ROUND: Duration = Duration::from_secs(3);
@@ -47,6 +50,8 @@ struct Config {
     threshold: usize,
     #[serde(default)]
     contacts: BTreeMap<String, SocketAddrV4>,
+    #[cfg(feature = "witness-internet")]
+    internet: Option<internet::Config>,
 }
 
 fn allowed_ip(ip: Ipv4Addr) -> bool {
@@ -226,7 +231,7 @@ async fn discover(
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     group: String,
@@ -284,7 +289,7 @@ async fn receive(
     .map_err(|_| IO)?
 }
 
-#[derive(Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
     witness: String,
@@ -323,7 +328,16 @@ enum Failure {
     Conflict,
 }
 
+#[derive(Copy, Clone)]
+enum Route {
+    Lan(SocketAddrV4),
+    #[cfg(feature = "witness-internet")]
+    Internet,
+}
+
 struct Client {
+    #[cfg(feature = "witness-internet")]
+    network: Option<internet::Handle>,
     id: String,
     key: Arc<DagSigningKey>,
     tls: rustls::ClientConfig,
@@ -364,7 +378,7 @@ impl Client {
     async fn query(
         &self,
         peer: &str,
-        addr: SocketAddrV4,
+        route: Route,
         link: Option<Checkpoint>,
     ) -> Result<Receipt, Failure> {
         let mut req = Request {
@@ -376,6 +390,19 @@ impl Client {
             signature: String::new(),
         };
         req.signature = hex::encode(self.key.sign_hash(&req.hash()));
+        let addr = match route {
+            Route::Lan(addr) => addr,
+            #[cfg(feature = "witness-internet")]
+            Route::Internet => {
+                let network = self.network.as_ref().ok_or(Failure::Offline)?;
+                let receipt = network.query(&req).await.ok_or(Failure::Offline)?;
+                return if receipt.authentic(&req) {
+                    Ok(receipt)
+                } else {
+                    Err(Failure::Offline)
+                };
+            }
+        };
         let (name, http) = self.connection(peer, addr)?;
         let mut response = http
             .post(format!(
@@ -414,9 +441,12 @@ struct Round {
     observed: Option<Instant>,
     discovered: usize,
     online: Vec<String>,
+    latency: BTreeMap<String, u64>,
 }
 
 pub(crate) struct Status {
+    #[cfg(feature = "witness-internet")]
+    network: Option<internet::Handle>,
     pub(crate) wake: Notify,
     conflict: AtomicBool,
     directory: PathBuf,
@@ -472,7 +502,7 @@ pub(crate) async fn report(State(state): State<AppState>) -> Result<Json<Value>,
     let online: &[String] = if fresh { &round.online } else { &[] };
     Ok(Json(json!({
         "mode":"group","status":label,"count":receipts.len(),"threshold":status.threshold,
-        "total":status.total,"online":online,"discovered":if fresh{round.discovered}else{0},
+        "total":status.total,"online":online,"latency":round.latency,"discovered":if fresh{round.discovered}else{0},
         "tip":tip,"signer":signer,"receipts":receipts
     })))
 }
@@ -542,11 +572,22 @@ impl Worker {
             let graph = self.graph.read().await;
             self.history.refresh(&graph, &self.client.key)?;
         }
-        let mut targets = self.config.contacts.clone();
+        let mut targets: BTreeMap<_, _> = self
+            .config
+            .contacts
+            .iter()
+            .map(|(key, addr)| (key.clone(), Route::Lan(*addr)))
+            .collect();
+        #[cfg(feature = "witness-internet")]
+        if let Some(network) = &self.client.network {
+            for key in network.connected().await {
+                targets.insert(key, Route::Internet);
+            }
+        }
         let clock = now();
         for (key, ad) in self.routes.read().await.iter() {
             if ad.issued.abs_diff(clock) <= FRESH {
-                targets.insert(key.clone(), ad.listen);
+                targets.insert(key.clone(), Route::Lan(ad.listen));
             }
         }
         let mut round = Round {
@@ -554,17 +595,28 @@ impl Worker {
             observed: Some(Instant::now()),
             discovered: targets.len(),
             online: Vec::new(),
+            latency: BTreeMap::new(),
             receipts: Vec::new(),
         };
         let mut jobs = tokio::task::JoinSet::new();
         for (key, addr) in targets {
             let client = self.client.clone();
-            jobs.spawn(async move { (addr, client.query(&key, addr, None).await) });
+            jobs.spawn(async move {
+                let started = Instant::now();
+                (
+                    addr,
+                    client.query(&key, addr, None).await,
+                    started.elapsed().as_millis() as u64,
+                )
+            });
         }
         let mut updates = Vec::new();
         // Compare every available signed head before extending any of them.
         while let Some(done) = jobs.join_next().await {
-            let Ok((addr, Ok(r))) = done else { continue };
+            let Ok((addr, Ok(r), ms)) = done else {
+                continue;
+            };
+            round.latency.insert(r.witness.clone(), ms);
             round.online.push(r.witness.clone());
             match self.history.positions.get(&r.tip) {
                 Some(&(pos, seq)) if seq == r.seq => {
@@ -667,7 +719,20 @@ pub(crate) async fn start(
         .map_err(|e| e.to_string())?;
     c.listen
         .set_port(listener.local_addr().map_err(|e| e.to_string())?.port());
-    let sockets = sockets(&c).map_err(|e| format!("Cannot bind witness discovery: {e}"))?;
+    #[cfg(feature = "witness-internet")]
+    let local_discovery = c.internet.is_none();
+    #[cfg(not(feature = "witness-internet"))]
+    let local_discovery = true;
+    let sockets = local_discovery
+        .then(|| sockets(&c))
+        .transpose()
+        .map_err(|e| format!("Cannot bind witness discovery: {e}"))?;
+    #[cfg(feature = "witness-internet")]
+    let overlay = c
+        .internet
+        .clone()
+        .map(|cfg| internet::Overlay::prepare(cfg, dir, &c.members, &own))
+        .transpose()?;
     let listener = TlsListener {
         inner: listener,
         acceptor: tokio_rustls::TlsAcceptor::from(Arc::new(inbound)),
@@ -727,26 +792,33 @@ pub(crate) async fn start(
         .await
         .pin_witness_group(fingerprint)
         .map_err(|e| e.to_string())?;
+    let service = Arc::new(Listener {
+        group: id.clone(),
+        own,
+        peers,
+    });
+    #[cfg(feature = "witness-internet")]
+    let network = overlay.map(|net| net.start(service.clone()));
     let status = Arc::new(Status {
+        #[cfg(feature = "witness-internet")]
+        network: network.clone(),
         wake: Notify::new(),
         conflict: AtomicBool::new(directory.join("conflict.json").exists()),
         directory: directory.to_owned(),
-        total: peers.len(),
+        total: service.peers.len(),
         threshold: c.threshold,
         last: RwLock::new(Round::default()),
     });
     let router = Router::new()
         .route("/api/v1/witness/group", post(receive))
         .layer(DefaultBodyLimit::max(2048))
-        .with_state(Arc::new(Listener {
-            group: id.clone(),
-            own,
-            peers,
-        }));
+        .with_state(service);
     let routes = Routes::default();
     let worker = Worker {
         config: c.clone(),
         client: Arc::new(Client {
+            #[cfg(feature = "witness-internet")]
+            network,
             id: id.clone(),
             key: key.clone(),
             tls: outbound,
@@ -763,7 +835,9 @@ pub(crate) async fn start(
             tracing::error!("Witness listener stopped: {e}");
         }
     });
-    tokio::spawn(discover(c, id, key, routes, status.clone(), sockets));
+    if let Some(sockets) = sockets {
+        tokio::spawn(discover(c, id, key, routes, status.clone(), sockets));
+    }
     tokio::spawn(worker.run());
     Ok(status)
 }
@@ -778,6 +852,8 @@ mod tests {
             threshold: 1,
             discovery_port: 49271,
             contacts: BTreeMap::new(),
+            #[cfg(feature = "witness-internet")]
+            internet: None,
         }
     }
 

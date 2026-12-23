@@ -12,12 +12,13 @@ categories = ["web-programming", "database"]
 edition = "2021"
 rust-version.workspace = true
 [features]
-default = ["rest", "sparql", "auth", "dag"]
+default = ["rest", "sparql", "auth", "dag", "witness-internet"]
 rest = []
 graphql = ["aingle_time/graphql", "dep:async-graphql", "dep:async-graphql-axum"]
 sparql = ["dep:bytemuck", "dep:memmap2", "dep:rayon", "dep:rustc-hash", "dep:spargebra", "dep:spareval", "dep:oxrdf", "aingle_graph/rdf"]
 auth = ["dep:jsonwebtoken", "dep:argon2"]
 p2p = ["dep:aingle_quic", "dep:quinn", "dep:rustls", "dep:ed25519-dalek", "dep:hex"]
+witness-internet = ["dag", "dep:libp2p", "dep:qrcode"]
 p2p-mdns = ["p2p", "dep:mdns-sd", "dep:if-addrs"]
 cluster = ["p2p", "dep:aingle_wal", "dep:aingle_raft", "dep:openraft", "dep:tokio-rustls"]
 dag = ["cluster", "dep:socket2", "aingle_graph/dag", "aingle_graph/dag-sign", "aingle_raft/dag"]
@@ -27,7 +28,7 @@ mcp-oauth = ["mcp-http", "dep:jsonwebtoken"]
 # Real neural embeddings: forwards to ineru's ONNX embedder.
 # Off by default — default cortex build stays hash-only (MSRV 1.83 unaffected).
 neural-embeddings = ["ineru/neural-embeddings"]
-full =["rest", "graphql", "sparql", "auth", "dag"]
+full =["rest", "graphql", "sparql", "auth", "dag", "witness-internet"]
 
 [[bin]]
 name = "aingle-cortex"
@@ -110,6 +111,8 @@ dashmap = "6.0"
 once_cell = "1.4"
 
 # P2P networking (optional)
+libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "tcp", "noise", "yamux", "macros", "identify", "kad", "relay", "dcutr", "autonat", "request-response", "json", "ed25519", "rendezvous"], optional = true }
+qrcode = { version = "0.14", default-features = false, optional = true }
 aingle_quic = { version = "0.10", path = "../aingle_quic", optional = true }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "bloom"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
