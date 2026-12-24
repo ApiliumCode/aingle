@@ -10,6 +10,9 @@ use serde_json::{json, Value};
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
     Overview,
+    DblpSignaturePath {
+        rank: u32,
+    },
     Neighbors {
         term: String,
         #[serde(default)]
@@ -31,7 +34,7 @@ pub(super) enum Request {
     },
 }
 
-fn postings(rows: &[u64], id: u32) -> &[u64] {
+pub(super) fn postings(rows: &[u64], id: u32) -> &[u64] {
     let k = u64::from(id);
     &rows[rows.partition_point(|x| x >> 32 < k)..rows.partition_point(|x| x >> 32 <= k)]
 }
@@ -88,6 +91,7 @@ impl Snapshot {
 
     pub(super) fn explore(&self, request: Request) -> Option<Value> {
         match request {
+            Request::DblpSignaturePath { rank } => super::signature::path(self, rank),
             Request::Overview => {
                 let columns = self
                     .columns
@@ -103,6 +107,7 @@ impl Snapshot {
                     })
                     .collect::<Vec<_>>();
                 Some(json!({
+                    "dblp_signature_path": super::signature::available(self),
                     "subjects": self.distinct[0],
                     "objects": self.distinct[1],
                     "triples": self.count,

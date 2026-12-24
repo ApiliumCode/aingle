@@ -77,6 +77,8 @@ impl Column {
     }
 }
 pub struct Snapshot {
+    #[cfg(feature = "dag")]
+    pub(super) signature_tree: std::sync::OnceLock<Option<super::signature::Tree>>,
     dict: Vec<Dictionary>,
     pub columns: BTreeMap<u32, Column>,
     pub count: usize,
@@ -330,6 +332,8 @@ impl Snapshot {
             return Err(invalid("inconsistent subject profiles"));
         }
         let mut db = Self {
+            #[cfg(feature = "dag")]
+            signature_tree: Default::default(),
             dict,
             columns,
             count,

@@ -7,6 +7,28 @@ Unrestricted star counts use subject degree profiles maintained under the
 same lock as the SPO index. Scoped MCP reads apply their policy to the
 input triples before aggregating.
 
+## Exploring DBLP credits
+
+On a mounted DBLP snapshot, the authenticated `/api/v1/indexes/{digest}/explore`
+route advertises `data.dblp_signature_path` on the overview response. Send
+`{"op":"dblp_signature_path","rank":29400871}` for the one-based rank of a
+credit among the incoming `rdf:type` links to `dblp:Signature`. The rank
+selects a credit. RDF values determine its groups.
+
+The projection joins each credit to its publication and groups by
+`bibtexType`, `yearOfPublication`, `publishedIn`, publication ID and credit ID.
+Counts are credits. Missing facet values serialize as null. Each level gives
+up to seven siblings, the selected index on that page, and ranks to fetch
+adjacent pages. The first three levels order by decreasing count, then by
+term ID. Works and credits follow their snapshot-local IDs.
+
+The first request checks that every Signature maps to exactly one work and
+builds the directory in memory. Multi-valued grouping predicates are unsupported.
+This implementation accepts at most 40 million links and 12 million credited
+works. The directory reuses the POS column for credits and is released on
+unmount. Its derived counts use the same signed snapshot as the other reads.
+No projection files or DAG actions are written by this operation.
+
 ## Inputs
 
 Use the [DBLP N-Triples 2026-06-01 archive](https://drops.dagstuhl.de/storage/artifacts/dblp/rdf/2026/dblp-2026-06-01.nt.gz)
