@@ -9,7 +9,15 @@ use serde_json::{json, Value};
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
-    Overview,
+    Overview {
+        #[serde(default)]
+        offset: usize,
+    },
+    RdfRoute {
+        steps: Vec<super::route::Step>,
+        rank: u32,
+        label: Option<String>,
+    },
     DblpSignaturePath {
         rank: u32,
     },
@@ -91,22 +99,32 @@ impl Snapshot {
 
     pub(super) fn explore(&self, request: Request) -> Option<Value> {
         match request {
+            Request::RdfRoute { steps, rank, label } => {
+                super::route::path(self, steps, rank, label)
+            }
             Request::DblpSignaturePath { rank } => super::signature::path(self, rank),
-            Request::Overview => {
+            Request::Overview { offset } => {
+                if offset > self.columns.len() {
+                    return None;
+                }
                 let columns = self
                     .columns
                     .iter()
+                    .skip(offset)
                     .take(512)
                     .map(|(&p, c)| {
                         json!({
                             "predicate": self.text(p),
                             "triples": c.rows(false).len(),
                             "subjects": c.distinct[0],
-                            "objects": c.distinct[1]
+                            "objects": c.distinct[1],
+                            "histogram": c.histogram.is_some()
                         })
                     })
                     .collect::<Vec<_>>();
                 Some(json!({
+                    "rdf_routes":true,
+                    "seed":self.columns.values().find_map(|c|c.rows(false).first()).map(|pair|self.text((pair >> 32) as u32)),
                     "dblp_signature_path": super::signature::available(self),
                     "subjects": self.distinct[0],
                     "objects": self.distinct[1],

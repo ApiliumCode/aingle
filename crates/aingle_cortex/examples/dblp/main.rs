@@ -328,7 +328,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reverse["data"]["rows"][0]["term"], "<urn:a>");
+        let route = serde_json::json!({"op":"rdf_route","rank":1,"steps":[
+            {"predicate":"<urn:p>","from":0,"inverse":false},
+            {"predicate":"<urn:p>","from":1,"inverse":true}
+        ]});
+        let answer = explore(route.clone()).send().await.unwrap();
+        assert_eq!(answer.status(), 200);
+        let tree: serde_json::Value = answer.json().await.unwrap();
+        assert_eq!(tree["action_hash"], proof.action_hash);
+        assert_eq!(tree["digest"], id);
+        assert_eq!(tree["data"]["total"], 1);
+        assert_eq!(tree["data"]["levels"][0]["groups"][0]["term"], "<urn:b>");
+        assert_eq!(tree["data"]["levels"][1]["groups"][0]["term"], "<urn:a>");
+        assert_eq!(tree["data"]["rows"][0]["term"], "<urn:a>");
+        let mut forward_ref = route.clone();
+        forward_ref["steps"][1]["from"] = serde_json::json!(2);
+        let mut bad_rank = route;
+        bad_rank["rank"] = serde_json::json!(2);
         for invalid in [
+            forward_ref,
+            bad_rank,
+            serde_json::json!({"op":"rdf_route","rank":1,"steps":[]}),
             serde_json::json!({"op":"neighbors","term":"<urn:a>","limit":0}),
             serde_json::json!({"op":"neighbors","term":"<urn:a>","limit":101}),
             serde_json::json!({"op":"search","predicate":"<urn:p>","prefix":"","limit":5}),

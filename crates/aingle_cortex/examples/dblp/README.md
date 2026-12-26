@@ -7,6 +7,42 @@ Unrestricted star counts use subject degree profiles maintained under the
 same lock as the SPO index. Scoped MCP reads apply their policy to the
 input triples before aggregating.
 
+## Custom RDF routes
+
+For any mounted snapshot with `data.rdf_routes`, send a read-only request to
+the authenticated `/api/v1/indexes/{digest}/explore` endpoint. Fetch predicate
+catalog pages with `{"op":"overview","offset":512}` until all predicates are
+accounted for. The seed is a term from the mounted snapshot.
+
+```json
+{
+  "op": "rdf_route",
+  "rank": 1,
+  "label": "<urn:name>",
+  "steps": [
+    {"from": 0, "predicate": "<urn:area>", "inverse": false},
+    {"from": 0, "predicate": "<urn:sensor>", "inverse": false},
+    {"from": 2, "predicate": "<urn:reads>", "inverse": false}
+  ]
+}
+```
+
+Source 0 is the root. Positive sources refer to the numbered result of an
+earlier step. Inverse traversal binds subjects of triples ending at that
+source. Each complete binding contributes once. Missing edges eliminate that
+binding and multiple values can yield several paths for a single root.
+The final display level identifies the root via the first edge, without
+adding a triple. The label defaults to `rdfs:label` with term fallback.
+
+One-based ranks follow snapshot dictionary order by step results and then
+root. Each response includes up to seven siblings per level, eight root
+previews, the digest and signed DAG action. A zero total denotes no matches.
+The server retains one disposable directory per snapshot. Single steps read
+up to 160 million indexed edges directly. Joins support up to five steps,
+32 million initial edges and completed bindings, and 160 million binding
+visits. Exceeding the work budget returns `data.error = "routeLimit"` and
+never a truncated result. A new route can evict an existing directory.
+
 ## Exploring DBLP credits
 
 On a mounted DBLP snapshot, the authenticated `/api/v1/indexes/{digest}/explore`
