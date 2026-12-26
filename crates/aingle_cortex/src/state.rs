@@ -132,6 +132,8 @@ pub struct AppState {
     /// Ed25519 signing key for DAG actions (mandatory in production).
     #[cfg(feature = "dag")]
     pub dag_signing_key: Option<std::sync::Arc<aingle_graph::dag::DagSigningKey>>,
+    #[cfg(feature = "dag")]
+    pub(crate) witness_group: Option<Arc<crate::rest::witness::group::Status>>,
     /// Runtime MCP policy (folder scope + permission mode) consulted by the MCP
     /// tool router. Shared behind an `Arc<RwLock<_>>` so the host can push policy
     /// updates at runtime while tool calls read a snapshot.
@@ -210,6 +212,8 @@ impl AppState {
             dag_seq: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             #[cfg(feature = "dag")]
             dag_signing_key: None,
+            #[cfg(feature = "dag")]
+            witness_group: None,
             #[cfg(feature = "mcp")]
             mcp_policy: std::sync::Arc::new(std::sync::RwLock::new(
                 crate::mcp::policy::McpPolicy::default(),
@@ -271,6 +275,8 @@ impl AppState {
             dag_seq: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             #[cfg(feature = "dag")]
             dag_signing_key: None,
+            #[cfg(feature = "dag")]
+            witness_group: None,
             #[cfg(feature = "mcp")]
             mcp_policy: std::sync::Arc::new(std::sync::RwLock::new(
                 crate::mcp::policy::McpPolicy::default(),
@@ -332,6 +338,8 @@ impl AppState {
             dag_seq: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             #[cfg(feature = "dag")]
             dag_signing_key: None,
+            #[cfg(feature = "dag")]
+            witness_group: None,
             #[cfg(feature = "mcp")]
             mcp_policy: std::sync::Arc::new(std::sync::RwLock::new(
                 crate::mcp::policy::McpPolicy::default(),
@@ -510,6 +518,8 @@ impl AppState {
             dag_seq: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             #[cfg(feature = "dag")]
             dag_signing_key: None,
+            #[cfg(feature = "dag")]
+            witness_group: None,
             #[cfg(feature = "mcp")]
             mcp_policy: std::sync::Arc::new(std::sync::RwLock::new(
                 crate::mcp::policy::McpPolicy::default(),

@@ -69,6 +69,102 @@ mod tests {
 
     #[cfg(feature = "dag")]
     #[tokio::test]
+    async fn index_explorer_returns_ordered_search_hits_labels_and_complete_pages() {
+        use aingle_cortex::{cluster_init::ensure_dag_ready, state::AppState};
+        use serde_json::{json, Value};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("input.nt.gz");
+        let index = tmp.path().join("snapshot");
+        let mut gz = GzEncoder::new(File::create(&input).unwrap(), Compression::fast());
+        gz.write_all(
+            b"<urn:a> <urn:title> \"Graph\" .\n\
+              <urn:b> <urn:title> \"Graph data\" .\n\
+              <urn:c> <urn:title> \"Graph data\" .\n\
+              <urn:d> <urn:title> \"Graphs\" .\n\
+              <urn:e> <urn:title> \"graph\" .\n\
+              <urn:a> <urn:by> <urn:writer> .\n\
+              <urn:b> <urn:by> <urn:writer> .\n\
+              <urn:c> <urn:by> <urn:writer> .\n",
+        )
+        .unwrap();
+        gz.finish().unwrap();
+        build::run(&index, &input, usize::MAX);
+        let db = snapshot::Snapshot::open(&index).unwrap();
+        let digest = db.digest;
+        let token = "private-explorer-test-token-32-characters";
+        let mut state = AppState::with_db_path(":memory:", None).unwrap();
+        ensure_dag_ready(&mut state, Some(":memory:")).await;
+        snapshot::mount(&mut state, db, digest, token)
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/api/v1/indexes/{digest}/explore",
+            listener.local_addr().unwrap()
+        );
+        let app = aingle_cortex::sparql::router().with_state(state);
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let request = || client.post(&url).header("x-aingle-index-token", token);
+        let fetch = |body: Value| {
+            let req = request().json(&body);
+            async move {
+                let res = req.send().await.unwrap().error_for_status().unwrap();
+                assert_eq!(res.headers()["cache-control"], "no-store");
+                res.json::<Value>().await.unwrap()["data"].take()
+            }
+        };
+        let hits =
+            fetch(json!({"op":"search","predicate":"<urn:title>","prefix":"Graph","limit":2}))
+                .await;
+        assert_eq!(hits["total"], 4);
+        assert_eq!(hits["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(hits["rows"][0]["label"], "\"Graph\"");
+        assert_eq!(hits["rows"][1]["label"], "\"Graph data\"");
+        let hist = fetch(json!({"op":"histogram","predicate":"<urn:by>"})).await;
+        assert_eq!(hist, json!([{"term":"<urn:writer>","count":3}]));
+        let mut query = json!({"op":"neighbors","term":"<urn:writer>","incoming":true,
+            "predicate":"<urn:by>","labels":["<urn:title>"],"limit":2});
+        let first = fetch(query.clone()).await;
+        assert_eq!(first["total"], 3);
+        assert_eq!(first["next"], 2);
+        query["offset"] = first["next"].clone();
+        let last = fetch(query).await;
+        assert!(last["next"].is_null());
+        let mut terms = Vec::new();
+        for page in [first, last] {
+            for row in page["rows"].as_array().unwrap() {
+                let term = row["term"].as_str().unwrap();
+                assert_eq!(
+                    row["fields"]["<urn:title>"],
+                    if term == "<urn:a>" {
+                        "\"Graph\""
+                    } else {
+                        "\"Graph data\""
+                    }
+                );
+                terms.push(term.to_string());
+            }
+        }
+        terms.sort();
+        assert_eq!(terms, ["<urn:a>", "<urn:b>", "<urn:c>"]);
+        assert_eq!(request().body("{}").send().await.unwrap().status(), 415);
+        assert_eq!(
+            request()
+                .header("Content-Type", "application/json")
+                .body(" ".repeat(16385))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            413
+        );
+        task.abort();
+    }
+
+    #[cfg(feature = "dag")]
+    #[tokio::test]
     async fn index_route_requires_its_own_token_and_never_falls_back_to_live_data() {
         use aingle_cortex::{cluster_init::ensure_dag_ready, state::AppState};
         let tmp = tempfile::tempdir().unwrap();
@@ -202,6 +298,108 @@ mod tests {
             .unwrap()
             .contains("/provenance>"));
         assert_eq!(result.text().await.unwrap(), "?n\n1\n");
+        let api = format!("{origin}/api/v1/indexes/{id}/explore");
+        let body = serde_json::json!({"op":"neighbors","term":"<urn:a>","limit":1});
+        assert_eq!(
+            client.post(&api).json(&body).send().await.unwrap().status(),
+            401
+        );
+        let explore = |json: serde_json::Value| {
+            client
+                .post(&api)
+                .header("x-aingle-index-token", token)
+                .json(&json)
+        };
+        let result = explore(body).send().await.unwrap();
+        assert_eq!(result.status(), 200);
+        let page: serde_json::Value = result.json().await.unwrap();
+        assert_eq!(page["action_hash"], proof.action_hash);
+        assert_eq!(page["digest"], id);
+        assert_eq!(page["data"]["total"], 1);
+        assert_eq!(page["data"]["rows"][0]["term"], "<urn:b>");
+        let reverse_request = serde_json::json!({
+            "op":"neighbors","term":"<urn:b>","incoming":true,"predicate":"<urn:p>","limit":1
+        });
+        let reverse: serde_json::Value = explore(reverse_request)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reverse["data"]["rows"][0]["term"], "<urn:a>");
+        let route = serde_json::json!({"op":"rdf_route","rank":1,"steps":[
+            {"predicate":"<urn:p>","from":0,"inverse":false},
+            {"predicate":"<urn:p>","from":1,"inverse":true}
+        ]});
+        let answer = explore(route.clone()).send().await.unwrap();
+        assert_eq!(answer.status(), 200);
+        let tree: serde_json::Value = answer.json().await.unwrap();
+        assert_eq!(tree["action_hash"], proof.action_hash);
+        assert_eq!(tree["digest"], id);
+        assert_eq!(tree["data"]["total"], 1);
+        assert_eq!(tree["data"]["levels"][0]["groups"][0]["term"], "<urn:b>");
+        assert_eq!(tree["data"]["levels"][1]["groups"][0]["term"], "<urn:a>");
+        assert_eq!(tree["data"]["rows"][0]["term"], "<urn:a>");
+        let mut forward_ref = route.clone();
+        forward_ref["steps"][1]["from"] = serde_json::json!(2);
+        let mut bad_rank = route;
+        bad_rank["rank"] = serde_json::json!(2);
+        for invalid in [
+            forward_ref,
+            bad_rank,
+            serde_json::json!({"op":"rdf_route","rank":1,"steps":[]}),
+            serde_json::json!({"op":"neighbors","term":"<urn:a>","limit":0}),
+            serde_json::json!({"op":"neighbors","term":"<urn:a>","limit":101}),
+            serde_json::json!({"op":"search","predicate":"<urn:p>","prefix":"","limit":5}),
+        ] {
+            assert_eq!(explore(invalid).send().await.unwrap().status(), 400);
+        }
+        let overview: serde_json::Value = explore(serde_json::json!({"op":"overview"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        // A requested revision must never silently fall back to the signed base.
+        assert_eq!(
+            explore(serde_json::json!({"op":"overview"}))
+                .header("x-aingle-revision", "aa".repeat(32))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            409
+        );
+        assert_eq!(overview["data"]["triples"], 1);
+        assert_eq!(overview["data"]["columns"][0]["predicate"], "<urn:p>");
+        let end: serde_json::Value =
+            explore(serde_json::json!({"op":"neighbors","term":"<urn:a>","offset":1,"limit":1}))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+        assert_eq!(end["data"]["total"], 1);
+        assert_eq!(end["data"]["rows"], serde_json::json!([]));
+        assert!(end["data"]["next"].is_null());
+        let search =
+            serde_json::json!({"op":"search","prefix":"test","predicate":"<urn:p>","limit":10});
+        let empty: serde_json::Value = explore(search).send().await.unwrap().json().await.unwrap();
+        assert_eq!(empty["data"]["total"], 0);
+        assert_eq!(
+            client
+                .post(format!("{origin}/api/v1/indexes/wrong/explore"))
+                .header("x-aingle-index-token", token)
+                .json(&serde_json::json!({"op":"overview"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
         let live: serde_json::Value = client
             .post(format!("{origin}/api/v1/sparql"))
             .json(&serde_json::json!({"query":q}))

@@ -8,11 +8,19 @@ mod literals;
 mod snapshot;
 pub use snapshot::Snapshot;
 #[cfg(feature = "dag")]
+mod explore;
+#[cfg(feature = "dag")]
 mod http;
+#[cfg(feature = "dag")]
+mod path_select;
+#[cfg(feature = "dag")]
+mod route;
+#[cfg(feature = "dag")]
+mod signature;
 #[cfg(feature = "dag")]
 pub use http::mount;
 #[cfg(feature = "dag")]
-pub(crate) use http::{provenance, select, Mount};
+pub(crate) use http::{explore, project, provenance, select, Mount};
 #[cfg(feature = "dag")]
 mod provenance;
 #[cfg(feature = "dag")]
@@ -21,6 +29,11 @@ pub use provenance::IndexProof;
 mod client;
 #[cfg(feature = "dag")]
 pub use client::IndexClient;
+
+#[cfg(feature = "dag")]
+pub(super) const EXPLORE_LIMIT: usize = 16 * 1024;
+#[cfg(feature = "dag")]
+pub(super) const PROJECTION_LIMIT: usize = 32 * 1024 * 1024;
 
 pub const SHARDS: usize = 192;
 pub fn shard(term: &[u8]) -> usize {

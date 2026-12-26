@@ -265,7 +265,9 @@ jobs:
       - name: Test UTC wire compatibility and signed history
         run: |
           cargo test --locked -p aingle_time --features graphql
-          cargo test --locked -p aingle_graph --features dag-sign --lib dag::store
+          cargo test --locked -p aingle_graph --features dag-sign,sled-backend --lib dag::
+          cargo test --locked -p aingle_cortex --lib rest::studio
+          cargo test --locked -p aingle_cortex --lib rest::witness
           cargo test --locked -p aingle_graph -p aingle_wal --features aingle_graph/dag-sign --test timestamp_compat
 
       - name: Test storage and legacy MessagePack compatibility

@@ -183,8 +183,67 @@ impl CortexServer {
         &self.config
     }
 
+    /// Start an optional reciprocal witness listener, isolated from the local data API.
+    #[cfg(feature = "dag")]
+    pub async fn configure_witness_group(
+        &mut self,
+        db: &std::path::Path,
+        group: Option<&std::path::Path>,
+    ) -> std::result::Result<(), String> {
+        let mut path = db.as_os_str().to_os_string();
+        path.push(".witness-group");
+        let directory = PathBuf::from(path);
+        if let Some(path) = group {
+            if self.config.host != "127.0.0.1"
+                || self.state.raft.is_some()
+                || self.state.witness_group.is_some()
+            {
+                return Err("Incompatible witness group configuration".into());
+            }
+            self.state.witness_group =
+                Some(rest::witness::group::start(&self.state, path, &directory).await?);
+        } else if directory.try_exists().map_err(|e| e.to_string())?
+            || self
+                .state
+                .graph
+                .read()
+                .await
+                .witness_group_pin()
+                .map_err(|e| e.to_string())?
+                .is_some()
+        {
+            return Err("This graph requires its enrolled witness group".into());
+        }
+        Ok(())
+    }
+
     /// Builds the `axum` router, combining all API routes and middleware.
     pub fn build_router(&self) -> Router {
+        if let Some(dir) = std::env::var_os("AINGLE_WITNESS_DIR") {
+            #[cfg(feature = "dag")]
+            if self.state.tls_server_config.is_some() && self.state.raft.is_none() {
+                return rest::witness::router(&std::path::PathBuf::from(dir), &self.state);
+            }
+            let _ = dir;
+            return Router::new();
+        }
+        #[cfg(feature = "dag")]
+        if let Some(secret) = std::env::var_os("AINGLE_STUDIO_TOKEN") {
+            let token = secret.into_string().unwrap_or_default();
+            if token.len() < 32 || self.config.host != "127.0.0.1" || self.state.raft.is_some() {
+                return Router::new();
+            }
+            return rest::studio::router(
+                self.state.clone(),
+                token,
+                std::env::var_os("AINGLE_STUDIO_RESTORE_KEY").is_some(),
+            );
+        }
+        #[cfg(feature = "dag")]
+        if self.state.witness_group.is_some() {
+            // A headless member only exposes the dedicated mutual TLS listener.
+            return Router::new();
+        }
         let mut app: Router<AppState> = Router::new();
 
         // Add REST API routes.
@@ -473,9 +532,9 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, TlsL
 /// `TlsStream<TcpStream>` to axum for request handling. Failed
 /// handshakes are logged and retried automatically.
 #[cfg(feature = "cluster")]
-struct TlsListener {
-    inner: tokio::net::TcpListener,
-    acceptor: tokio_rustls::TlsAcceptor,
+pub(crate) struct TlsListener {
+    pub(crate) inner: tokio::net::TcpListener,
+    pub(crate) acceptor: tokio_rustls::TlsAcceptor,
 }
 
 #[cfg(feature = "cluster")]
@@ -486,9 +545,15 @@ impl axum::serve::Listener for TlsListener {
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
             match self.inner.accept().await {
-                Ok((stream, addr)) => match self.acceptor.accept(stream).await {
-                    Ok(tls_stream) => return (tls_stream, addr),
-                    Err(e) => {
+                Ok((stream, addr)) => match tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    self.acceptor.accept(stream),
+                )
+                .await
+                {
+                    Ok(Ok(tls_stream)) => return (tls_stream, addr),
+                    Err(_) => tracing::debug!("TLS handshake timeout from {addr}"),
+                    Ok(Err(e)) => {
                         tracing::debug!("TLS handshake failed from {addr}: {e}");
                     }
                 },

@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "aingle_cortex"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "aingle_graph",
  "aingle_ingest",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "aingle_graph"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "aingle_time",
  "blake3",

@@ -14,6 +14,9 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
+#[cfg(feature = "dag")]
+mod overlay;
 
 fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
@@ -41,15 +44,17 @@ impl Dictionary {
             [offsets[rank] as usize..offsets[rank + 1] as usize]
     }
 }
+#[derive(Clone)]
 pub(super) struct StringStats {
     pub min: u32,
     pub max: u32,
     pub chars: u64,
 }
 
+#[derive(Clone)]
 pub struct Column {
-    pso: Mmap,
-    pos: Mmap,
+    pso: Arc<Mmap>,
+    pos: Arc<Mmap>,
     pub distinct: [usize; 2],
     pub(super) strings: Option<StringStats>,
     pub histogram: Option<Vec<(u32, u64)>>,
@@ -77,7 +82,12 @@ impl Column {
     }
 }
 pub struct Snapshot {
-    dict: Vec<Dictionary>,
+    #[cfg(feature = "dag")]
+    pub(super) route: std::sync::Mutex<Option<super::route::Projection>>,
+    #[cfg(feature = "dag")]
+    pub(super) signature_tree: std::sync::OnceLock<Option<super::signature::Tree>>,
+    dict: Arc<Vec<Dictionary>>,
+    extension: Vec<String>,
     pub columns: BTreeMap<u32, Column>,
     pub count: usize,
     pub digest: blake3::Hash,
@@ -225,8 +235,8 @@ impl Snapshot {
                     return Err(invalid("invalid predicate"));
                 }
                 let c = Column {
-                    pso: map(dir.join(format!("{p}.pso")))?,
-                    pos: map(dir.join(format!("{p}.pos")))?,
+                    pso: Arc::new(map(dir.join(format!("{p}.pso")))?),
+                    pos: Arc::new(map(dir.join(format!("{p}.pos")))?),
                     distinct: [0; 2],
                     strings: None,
                     histogram: None,
@@ -330,7 +340,12 @@ impl Snapshot {
             return Err(invalid("inconsistent subject profiles"));
         }
         let mut db = Self {
-            dict,
+            #[cfg(feature = "dag")]
+            route: Default::default(),
+            #[cfg(feature = "dag")]
+            signature_tree: Default::default(),
+            dict: Arc::new(dict),
+            extension: Vec::new(),
             columns,
             count,
             distinct,
@@ -347,6 +362,9 @@ impl Snapshot {
         Ok(db)
     }
     pub fn text(&self, id: u32) -> &str {
+        if id >= EXTENSION {
+            return &self.extension[(id - EXTENSION) as usize];
+        }
         std::str::from_utf8(self.dict[(id >> 24) as usize].get((id & 0xffffff) as usize)).unwrap()
     }
     pub fn id(&self, s: &str) -> Option<u32> {
@@ -387,7 +405,8 @@ pub struct View<'a> {
     extra: RefCell<Vec<Term>>,
     ids: RefCell<std::collections::HashMap<Term, u32>>,
 }
-const EXTRA: u32 = 0xc0000000;
+const EXTENSION: u32 = 0xc0000000;
+const EXTRA: u32 = 0xe0000000;
 impl<'a> QueryableDataset<'a> for View<'a> {
     type InternalTerm = u32;
     type Error = io::Error;

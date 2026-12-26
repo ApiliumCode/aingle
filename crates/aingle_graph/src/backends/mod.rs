@@ -9,6 +9,11 @@
 //! - RocksDB: High-performance storage (optional)
 //! - SQLite: Portable IoT-friendly storage (optional)
 
+// Read even when compiled without DAG features, so a plain reopen cannot
+// silently downgrade an immutable graph.
+#[cfg(any(feature = "dag", feature = "sled-backend"))]
+pub(crate) const REVISION_SIGNER: &[u8] = b"_revision_signer_v1";
+
 pub mod memory;
 
 #[cfg(feature = "sled-backend")]

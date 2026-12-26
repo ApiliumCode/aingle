@@ -542,11 +542,7 @@ impl GraphDB {
             .ok_or_else(|| Error::Config("DAG not enabled".into()))?;
 
         let actions = dag_store.ancestors(target)?;
-        let snapshot_db = GraphDB::memory()?;
-
-        for action in &actions {
-            dag::timetravel::replay_payload(&snapshot_db, &action.payload)?;
-        }
+        let snapshot_db = GraphDB::replay_in_memory(&actions)?;
 
         let target_action = dag_store
             .get(target)?
@@ -560,6 +556,17 @@ impl GraphDB {
         };
 
         Ok((snapshot_db, info))
+    }
+
+    /// Materialize a caller-verified action sequence in a disposable memory graph.
+    /// This does not authenticate the actions or write to a persistent store.
+    #[cfg(feature = "dag")]
+    pub fn replay_in_memory(actions: &[dag::DagAction]) -> Result<Self> {
+        let graph = Self::memory()?;
+        for action in actions {
+            dag::timetravel::replay_payload(&graph, &action.payload)?;
+        }
+        Ok(graph)
     }
 
     /// Reconstruct graph state at the latest action on or before a timestamp.
