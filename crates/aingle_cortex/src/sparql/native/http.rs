@@ -214,6 +214,35 @@ impl Mount {
     }
 }
 
+// Check the envelope before parsing. Both wire types reject unknown fields.
+// Keep authenticated archive parsing on the blocking pool and return no input
+// or parser diagnostics to the caller.
+fn json_object<T: serde::de::DeserializeOwned>(
+    headers: &HeaderMap,
+    body: &[u8],
+    limit: usize,
+) -> Result<T, StatusCode> {
+    if body.len() > limit {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let mut types = headers.get_all(header::CONTENT_TYPE).iter();
+    let media = types
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').next());
+    if types.next().is_some()
+        || !media.is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    if body.trim_ascii_start().first() != Some(&b'{') {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    axum::Json::<T>::from_bytes(body)
+        .map(|axum::Json(value)| value)
+        .map_err(|_| StatusCode::BAD_REQUEST)
+}
+
 /// Accept signed history only from the operator-pinned workspace. Never ingest
 /// client-provided rows. Replaying into memory cannot advance either DAG.
 pub(crate) async fn project(
@@ -234,7 +263,7 @@ pub(crate) async fn project(
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let archive: crate::rest::studio::Archive =
-            serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+            json_object(&headers, &body, super::PROJECTION_LIMIT)?;
         let signer = mount.signer.as_ref().ok_or(StatusCode::FORBIDDEN)?;
         archive.verify(signer).map_err(|_| StatusCode::FORBIDDEN)?;
         let mut slot = mount
@@ -279,22 +308,7 @@ pub(crate) async fn explore(
     body: axum::body::Bytes,
 ) -> Result<impl IntoResponse, StatusCode> {
     let mount = authorize(&state, &digest, &headers)?;
-    if body.len() > 16384 {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
-    }
-    if !headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.split(';')
-                .next()
-                .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
-        })
-    {
-        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    }
-    let req = serde_json::from_slice::<super::explore::Request>(&body)
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let req = json_object::<super::explore::Request>(&headers, &body, super::EXPLORE_LIMIT)?;
     let permit = mount
         .slots
         .clone()
@@ -416,4 +430,66 @@ pub(crate) async fn select(
         Body::from_stream(chunks),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    use crate::rest::studio::Archive;
+    use crate::sparql::native::explore::Request;
+
+    #[test]
+    fn native_routes_require_one_bounded_typed_json_object() {
+        let mut headers = HeaderMap::new();
+        let body = br#" {"op":"overview"} "#;
+        let parse = |headers: &HeaderMap, payload: &[u8]| {
+            json_object::<Request>(headers, payload, body.len()).err()
+        };
+        assert_eq!(
+            parse(&headers, body),
+            Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
+        headers.insert(
+            header::CONTENT_TYPE,
+            "application/json; charset=utf-8".parse().unwrap(),
+        );
+        assert_eq!(parse(&headers, body), None);
+        assert_eq!(
+            parse(&headers, &[b' '; 64]),
+            Some(StatusCode::PAYLOAD_TOO_LARGE)
+        );
+        for malformed in [
+            b"".as_slice(),
+            b"[]",
+            b"null",
+            b"{}{}",
+            b"{",
+            br#"{"op":"other"}"#,
+        ] {
+            assert_eq!(parse(&headers, malformed), Some(StatusCode::BAD_REQUEST));
+            assert_eq!(
+                json_object::<Archive>(&headers, malformed, 64).err(),
+                Some(StatusCode::BAD_REQUEST)
+            );
+        }
+        let extra = br#"{"op":"overview","extra":0}"#;
+        assert_eq!(
+            json_object::<Request>(&headers, extra, 128).err(),
+            Some(StatusCode::BAD_REQUEST)
+        );
+        let archive = br#"{"format":"","signer":"","tip":"","actions":[]}"#;
+        assert_eq!(
+            json_object::<Archive>(&headers, archive, 8).err(),
+            Some(StatusCode::PAYLOAD_TOO_LARGE)
+        );
+        assert_eq!(
+            json_object::<Archive>(&headers, &[archive.as_slice(), b"{}"].concat(), 128).err(),
+            Some(StatusCode::BAD_REQUEST)
+        );
+        headers.append(header::CONTENT_TYPE, "text/plain".parse().unwrap());
+        assert_eq!(
+            json_object::<Archive>(&headers, archive, 128).err(),
+            Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
+    }
 }

@@ -30,6 +30,11 @@ mod client;
 #[cfg(feature = "dag")]
 pub use client::IndexClient;
 
+#[cfg(feature = "dag")]
+pub(super) const EXPLORE_LIMIT: usize = 16 * 1024;
+#[cfg(feature = "dag")]
+pub(super) const PROJECTION_LIMIT: usize = 32 * 1024 * 1024;
+
 pub const SHARDS: usize = 192;
 pub fn shard(term: &[u8]) -> usize {
     use std::hash::{Hash, Hasher};
