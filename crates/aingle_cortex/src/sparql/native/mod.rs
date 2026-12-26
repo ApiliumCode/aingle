@@ -12,6 +12,8 @@ mod explore;
 #[cfg(feature = "dag")]
 mod http;
 #[cfg(feature = "dag")]
+mod path_select;
+#[cfg(feature = "dag")]
 mod route;
 #[cfg(feature = "dag")]
 mod signature;
