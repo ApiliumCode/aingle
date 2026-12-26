@@ -1,6 +1,6 @@
 [package]
 name = "aingle_cortex"
-version = "0.12.0-dev.1"
+version = "0.12.0"
 description = "Córtex API - REST/GraphQL/SPARQL interface for AIngle semantic graphs"
 license = "Apache-2.0 OR LicenseRef-Commercial"
 repository = "https://github.com/ApiliumCode/aingle"
@@ -36,7 +36,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Core AIngle crates
-aingle_graph = { version = "0.11.0", path = "../aingle_graph", features = ["sled-backend"] }
+aingle_graph = { version = "0.11.1", path = "../aingle_graph", features = ["sled-backend"] }
 aingle_logic = { version = "0.11.0", path = "../aingle_logic" }
 aingle_zk = { version = "0.11.0", path = "../aingle_zk" }
 ineru = { version = "0.7.8", path = "../ineru" }
@@ -113,7 +113,7 @@ once_cell = "1.4"
 # P2P networking (optional)
 libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "tcp", "noise", "yamux", "macros", "identify", "kad", "relay", "dcutr", "autonat", "request-response", "json", "ed25519", "rendezvous"], optional = true }
 qrcode = { version = "0.14", default-features = false, optional = true }
-aingle_quic = { version = "0.10", path = "../aingle_quic", optional = true }
+aingle_quic = { version = "0.10.1", path = "../aingle_quic", optional = true }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "bloom"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 ed25519-dalek = { version = "3", features = ["rand_core"], optional = true }
