@@ -141,7 +141,7 @@ tokio-test = "0.4"
 rmcp = { version = "3.16", default-features = false, features = ["base64", "skill-digest", "client", "transport-io"] }
 # OAuth integration test: derive a JWK from the test public key + base64url encode.
 rsa = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 
 [[example]]
 name = "dblp"
