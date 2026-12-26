@@ -28,6 +28,10 @@ pub fn router() -> Router<AppState> {
     #[cfg(feature = "dag")]
     let router = router
         .route("/api/v1/indexes/{digest}/explore", post(native::explore))
+        .route(
+            "/api/v1/indexes/{digest}/projection",
+            post(native::project).layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
         .route("/api/v1/indexes/{digest}/sparql", post(native::select))
         .route(
             "/api/v1/indexes/{digest}/provenance",

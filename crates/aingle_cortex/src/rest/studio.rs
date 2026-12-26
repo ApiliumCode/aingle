@@ -25,7 +25,12 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
+
+mod policy;
 
 fn invalid() -> Error {
     Error::InvalidInput("Invalid Studio revision or archive".into())
@@ -89,6 +94,17 @@ struct Change {
 }
 
 async fn commit(State(state): State<AppState>, Json(change): Json<Change>) -> Result<Json<String>> {
+    let registry = PathBuf::from(std::env::var_os("AINGLE_STUDIO_ACCOUNTS").ok_or_else(invalid)?);
+    let policy = std::env::var_os("AINGLE_STUDIO_POLICY").map(PathBuf::from);
+    commit_with_files(&state, change, &registry, policy.as_deref()).await
+}
+
+async fn commit_with_files(
+    state: &AppState,
+    change: Change,
+    registry: &Path,
+    policy: Option<&Path>,
+) -> Result<Json<String>> {
     let mut graph = state.graph.write().await;
     if state
         .witness_group
@@ -98,7 +114,6 @@ async fn commit(State(state): State<AppState>, Json(change): Json<Change>) -> Re
         return Err(Error::Forbidden("Witness history conflict".into()));
     }
     let key = state.dag_signing_key.as_ref().ok_or_else(invalid)?;
-    let registry = std::env::var_os("AINGLE_STUDIO_ACCOUNTS").ok_or_else(invalid)?;
     let directory = std::fs::read(registry).map_err(|_| invalid())?;
     let accounts: std::collections::BTreeMap<String, String> =
         serde_json::from_slice(&directory).map_err(|_| invalid())?;
@@ -115,6 +130,9 @@ async fn commit(State(state): State<AppState>, Json(change): Json<Change>) -> Re
     {
         return Err(invalid());
     }
+    let permissions = policy
+        .map(|path| policy::Permissions::load(path, &change.actor))
+        .transpose()?;
     let mut ops = Vec::new();
     if !change.remove.is_empty() {
         let mut subjects = Vec::new();
@@ -125,7 +143,11 @@ async fn commit(State(state): State<AppState>, Json(change): Json<Change>) -> Re
             }
             let id = TripleId::from_hex(&hex).ok_or_else(invalid)?;
             let triple = graph.get(&id)?.ok_or_else(invalid)?;
-            subjects.push(triple.subject.as_name().ok_or_else(invalid)?.to_owned());
+            let subject = triple.subject.as_name().ok_or_else(invalid)?;
+            if let Some(permissions) = &permissions {
+                permissions.check(policy::Action::Remove, subject, triple.predicate.as_str())?;
+            }
+            subjects.push(subject.to_owned());
             triple_ids.push(*id.as_bytes());
         }
         ops.push(DagPayload::TripleDelete {
@@ -143,6 +165,9 @@ async fn commit(State(state): State<AppState>, Json(change): Json<Change>) -> Re
                     }))
             {
                 return Err(invalid());
+            }
+            if let Some(permissions) = &permissions {
+                permissions.check(policy::Action::Insert, &t.subject, &t.predicate)?;
             }
             if let Some(p) = &t.provenance {
                 if p.source_path.is_empty()
@@ -208,15 +233,15 @@ async fn checkpoint(
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Archive {
+pub(crate) struct Archive {
     format: String,
     signer: String,
-    tip: String,
-    actions: Vec<DagAction>,
+    pub(crate) tip: String,
+    pub(crate) actions: Vec<DagAction>,
 }
 
 impl Archive {
-    fn verify(&self, pinned: &str) -> Result<DagVerifyingKey> {
+    pub(crate) fn verify(&self, pinned: &str) -> Result<DagVerifyingKey> {
         if self.format != "aingle-studio-v1" || self.signer != pinned || !pinned.is_ascii() {
             return Err(invalid());
         }
@@ -367,3 +392,6 @@ mod tests {
         assert!(pack.verify(&key.public_key_hex()).is_err());
     }
 }
+
+#[cfg(test)]
+mod policy_tests;

@@ -18,7 +18,7 @@ mod signature;
 #[cfg(feature = "dag")]
 pub use http::mount;
 #[cfg(feature = "dag")]
-pub(crate) use http::{explore, provenance, select, Mount};
+pub(crate) use http::{explore, project, provenance, select, Mount};
 #[cfg(feature = "dag")]
 mod provenance;
 #[cfg(feature = "dag")]

@@ -362,6 +362,16 @@ mod tests {
             .json()
             .await
             .unwrap();
+        // A requested revision must never silently fall back to the signed base.
+        assert_eq!(
+            explore(serde_json::json!({"op":"overview"}))
+                .header("x-aingle-revision", "aa".repeat(32))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            409
+        );
         assert_eq!(overview["data"]["triples"], 1);
         assert_eq!(overview["data"]["columns"][0]["predicate"], "<urn:p>");
         let end: serde_json::Value =

@@ -86,6 +86,14 @@ impl Snapshot {
             );
             start = end;
         }
+        // Appended workspace terms have stable IDs outside the sorted base shards.
+        for &pair in &rows[start..] {
+            let text = self.text((pair >> 32) as u32);
+            if text != exact && text.starts_with(prefix) {
+                total += 1;
+                matches.push((text, pair as u32));
+            }
+        }
         matches.sort_unstable();
         let result = exact_rows
             .iter()

@@ -21,7 +21,9 @@ use tokio::sync::{mpsc, Semaphore};
 use tokio_stream::wrappers::ReceiverStream;
 
 pub(crate) struct Mount {
-    db: Snapshot,
+    db: Arc<Snapshot>,
+    projection: std::sync::Mutex<Option<(String, Arc<Snapshot>)>>,
+    signer: Option<String>,
     action: DagActionHash,
     public_key: String,
     token: blake3::Hash,
@@ -81,7 +83,11 @@ pub async fn mount(
     };
     tracing::info!(%expected, triples=db.count, "Registered native RDF index");
     state.native_index = Some(Arc::new(Mount {
-        db,
+        db: Arc::new(db),
+        projection: Default::default(),
+        signer: std::env::var("AINGLE_STUDIO_PROJECTION_KEY")
+            .ok()
+            .filter(|v| !v.is_empty()),
         action: action.compute_hash(),
         public_key: key.verifying_key().to_hex(),
         token: blake3::hash(token.as_bytes()),
@@ -104,8 +110,13 @@ impl Write for Stream {
     }
 }
 
-fn write_select(db: &Snapshot, query: &spargebra::Query, mut out: impl Write) -> io::Result<()> {
-    if let Some(tsv) = aggregate::evaluate(db, query) {
+fn write_select(
+    db: &Snapshot,
+    query: &spargebra::Query,
+    derived: bool,
+    mut out: impl Write,
+) -> io::Result<()> {
+    if let Some(tsv) = (!derived).then(|| aggregate::evaluate(db, query)).flatten() {
         out.write_all(tsv.as_bytes())?;
     } else {
         let result = QueryEvaluator::new()
@@ -183,6 +194,81 @@ pub(crate) async fn provenance(
     Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(proof)))
 }
 
+impl Mount {
+    fn view(&self, headers: &HeaderMap) -> Result<(Arc<Snapshot>, Option<String>), StatusCode> {
+        let Some(header) = headers.get("x-aingle-revision") else {
+            return Ok((self.db.clone(), None));
+        };
+        let revision = header.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
+        let slot = self
+            .projection
+            .try_lock()
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+        let (head, view) = slot
+            .as_ref()
+            .filter(|(head, _)| head == revision)
+            .ok_or(StatusCode::CONFLICT)?;
+        Ok((view.clone(), Some(head.clone())))
+    }
+}
+
+/// Accept signed history only from the operator-pinned workspace. Never ingest
+/// client-provided rows. Replaying into memory cannot advance either DAG.
+pub(crate) async fn project(
+    State(state): State<AppState>,
+    Path(digest): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<impl IntoResponse, StatusCode> {
+    let mount = authorize(&state, &digest, &headers)?;
+    if mount.signer.is_none() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let permit = mount
+        .slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let archive: crate::rest::studio::Archive =
+            serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+        let signer = mount.signer.as_ref().ok_or(StatusCode::FORBIDDEN)?;
+        archive.verify(signer).map_err(|_| StatusCode::FORBIDDEN)?;
+        let mut slot = mount
+            .projection
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if let Some((head, _)) = slot.as_ref() {
+            if !archive
+                .actions
+                .iter()
+                .any(|a| a.compute_hash().to_hex() == *head)
+            {
+                return Err(StatusCode::CONFLICT);
+            }
+        }
+        let graph = aingle_graph::GraphDB::replay_in_memory(&archive.actions)
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+        let rows = graph
+            .find(aingle_graph::TriplePattern::any())
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+        let view = mount
+            .db
+            .overlay(rows, slot.as_ref().map(|(_, view)| view.as_ref()))
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+        let count = view.count;
+        *slot = Some((archive.tip.clone(), Arc::new(view)));
+        Ok(serde_json::json!({
+            "digest":digest, "action_hash":mount.action.to_hex(),
+            "revision":archive.tip, "signer":signer, "count":count
+        }))
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+    Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(result)))
+}
+
 /// Explore one page of the mounted index. Never query the live default graph.
 pub(crate) async fn explore(
     State(state): State<AppState>,
@@ -213,9 +299,10 @@ pub(crate) async fn explore(
         .try_acquire_owned()
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     let action_hash = mount.action.to_hex();
+    let (db, revision) = mount.view(&headers)?;
     let data = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        mount.db.explore(req)
+        db.explore(req)
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -223,7 +310,7 @@ pub(crate) async fn explore(
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         axum::Json(
-            serde_json::json!({"digest":digest,"action_hash":action_hash.as_str(),"data":data}),
+            serde_json::json!({"digest":digest,"action_hash":action_hash.as_str(),"revision":revision,"data":data}),
         ),
     ))
 }
@@ -271,14 +358,20 @@ pub(crate) async fn select(
         )
             .into_response();
     }
+    let (db, revision) = match mount.view(&headers) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let derived = revision.is_some();
     let (sender, mut receiver) = mpsc::channel::<Chunk>(4);
     let worker = sender.clone();
     tokio::spawn(async move {
         let result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             write_select(
-                &mount.db,
+                &db,
                 &parsed.query,
+                derived,
                 BufWriter::with_capacity(256 * 1024, Stream(worker)),
             )
         })
@@ -308,6 +401,10 @@ pub(crate) async fn select(
             (
                 header::HeaderName::from_static("x-aingle-dag-action"),
                 action_hash.as_str(),
+            ),
+            (
+                header::HeaderName::from_static("x-aingle-revision"),
+                revision.as_deref().unwrap_or("base"),
             ),
             (
                 header::LINK,
