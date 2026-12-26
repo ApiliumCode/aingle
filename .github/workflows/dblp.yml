@@ -1,0 +1,37 @@
+name: Verified DBLP regression
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Dedicated, pre-provisioned benchmark host. Never run pull-request code here.
+jobs:
+  full:
+    if: github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: [self-hosted, aingle-dblp, linux, x64]
+    timeout-minutes: 90
+    env:
+      BENCH: ${{ vars.DBLP_ROOT }}
+      LIMIT: ${{ vars.DBLP_MAX_GEOMEAN_MS }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --release -p aingle_cortex --bin aingle-cortex
+      - name: Verify the full reference corpus and latency
+        run: |
+          set -eu
+          test -n "$BENCH" && test -n "$LIMIT"
+          cd "$BENCH"
+          python3 "$GITHUB_WORKSPACE/crates/aingle_cortex/examples/dblp/measure.py" \
+            "$GITHUB_WORKSPACE/target/release/aingle-cortex" full \
+            3deebf4cdf11d4c056c484e486bf5222833cd2eba87b818507fd5df582bbba55 \
+            "$RUNNER_TEMP/dblp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --reference checksums.json --max-geomean-ms "$LIMIT"
+      - name: Record benchmark summary
+        if: always()
+        run: |
+          report="$RUNNER_TEMP/dblp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/summary.json"
+          if test -f "$report"; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi
