@@ -62,128 +62,65 @@ jobs:
           cp -R target/package/tmp-crate "$audit_dir/package/tmp-registry"
           CARGO_TARGET_DIR="$audit_dir" bash scripts/audit-packages.sh $RELEASE_PACKAGES
 
-  build:
-    name: Build ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-            name: aingle-minimal-linux-x86_64
-            cortex_name: aingle-cortex-linux-x86_64
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
-            name: aingle-minimal-linux-aarch64
-            cortex_name: aingle-cortex-linux-aarch64
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            name: aingle-minimal-macos-x86_64
-            cortex_name: aingle-cortex-macos-x86_64
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            name: aingle-minimal-macos-aarch64
-            cortex_name: aingle-cortex-macos-aarch64
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            name: aingle-minimal-windows-x86_64.exe
-            cortex_name: aingle-cortex-windows-x86_64.exe
-
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ab040cb584dd2764684579b29206189d3668ab70 # signed v0.12.0
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-          targets: ${{ matrix.target }}
-
-      - name: Install system dependencies (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libsodium-dev libssl-dev pkg-config
-          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
-            sudo apt-get install -y gcc-aarch64-linux-gnu
-          fi
-
-      - name: Install system dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install libsodium openssl@3
-
-      - name: Cache cargo registry
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.target }}-cargo-release-
-
-      - name: Build aingle-minimal
-        run: cargo build --locked --release --target ${{ matrix.target }} -p aingle_minimal --features rest,quic
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-
-      - name: Build aingle-cortex
-        run: cargo build --locked --release --target ${{ matrix.target }} -p aingle_cortex
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-
-      - name: Create archives (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/aingle-minimal dist/${{ matrix.name }}
-          cp target/${{ matrix.target }}/release/aingle-cortex dist/${{ matrix.cortex_name }}
-          cd dist
-          tar -czvf ${{ matrix.name }}.tar.gz ${{ matrix.name }}
-          tar -czvf ${{ matrix.cortex_name }}.tar.gz ${{ matrix.cortex_name }}
-
-      - name: Create archives (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          mkdir dist
-          copy target\${{ matrix.target }}\release\aingle-minimal.exe dist\${{ matrix.name }}
-          copy target\${{ matrix.target }}\release\aingle-cortex.exe dist\${{ matrix.cortex_name }}
-          cd dist
-          7z a -tzip ${{ matrix.name }}.zip ${{ matrix.name }}
-          7z a -tzip ${{ matrix.cortex_name }}.zip ${{ matrix.cortex_name }}
-
-      - name: Upload aingle-minimal artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.name }}
-          path: dist/${{ matrix.name }}.*
-
-      - name: Upload aingle-cortex artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.cortex_name }}
-          path: dist/${{ matrix.cortex_name }}.*
-
   release:
     name: Create Release
-    needs: [build, verify]
+    needs: verify
+    permissions:
+      contents: write
+      actions: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ab040cb584dd2764684579b29206189d3668ab70 # signed v0.12.0
 
-      - name: Download all artifacts
-        uses: actions/download-artifact@v8
-        with:
-          path: artifacts
-
-      - name: Display structure of downloaded files
-        run: ls -laR artifacts/
+      # The signed tag built macOS Intel in run 51966144174. The other
+      # four platforms used the same checkout in run 51966876944.
+      - name: Verify the ten release archives and target architectures
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import hashlib, subprocess, zipfile, io, pathlib, tarfile
+          files = [
+              [17920377101,"9e38817d2150b556310f9c52f8b8ce2e6726f6a19fdd30bbc9f8afc5cc95e02a","aingle-cortex-macos-aarch64"],
+              [17920095653,"5804fb036eacb176c1d73540226aee9ced003e88c0264b8ae9caa7332961cd46","aingle-cortex-windows-x86_64.exe"],
+              [17920006284,"fff3da861fdb119b3fb8ae803ba337d9d1a21f764558efa3f68a3571e8c5c743","aingle-minimal-windows-x86_64.exe"],
+              [17919770722,"f700c87916dc8cc29bc973a488a5d3e7c34de0f240cfd5e960d505226bd58ec2","aingle-minimal-linux-x86_64"],
+              [17919764150,"a633fb3c5a36c45e8cdf2658b9d4b6bb8600cf4c0c478ab6ee5463cd02ec4b18","aingle-minimal-macos-aarch64"],
+              [17919676930,"0fcaf3cc94f5a7a5e1fb95540a16a414723e9d8e13b4c654d68786981a6ac74c","aingle-minimal-linux-aarch64"],
+              [17919359460,"4ef31c857ee1ae7b7ff31ad6860c55ab1bf0be0d26f44ce23360a0c0806d7af9","aingle-cortex-linux-aarch64"],
+              [17919107590,"fd65feb0987517170e93173097b1cb4597ea198670be49e59682bab2b111b08e","aingle-cortex-linux-x86_64"],
+              [17919760532,"c5ec705877e999aacfcaecf52e6d52d367818bcdd9e92c0c42a16969f1f9ab4f","aingle-minimal-macos-x86_64"],
+              [17919501160,"fea16be490845ca5594f87c7f7a494ccb1ca0053e76216591c70fbb10835d22a","aingle-cortex-macos-x86_64"],
+          ]
+          out=pathlib.Path("artifacts")
+          out.mkdir(exist_ok=True)
+          assert len(files)==len({item[2] for item in files})==10
+          for artifact, checksum, name in files:
+              blob=subprocess.check_output(["gh","api",f"repos/ApiliumCode/aingle/actions/artifacts/{artifact}/zip"])
+              if hashlib.sha256(blob).hexdigest()!=checksum:
+                  raise ValueError(f"Incorrect artifact checksum for {name}")
+              filename=name+(".zip" if name.endswith(".exe") else ".tar.gz")
+              with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+                  if archive.namelist()!=[filename]:
+                      raise ValueError(archive.namelist())
+                  data=archive.read(filename)
+              if name.endswith(".exe"):
+                  with zipfile.ZipFile(io.BytesIO(data)) as inner:
+                      assert inner.namelist()==[name] and inner.testzip() is None
+                      binary=inner.read(name)
+                      assert binary[:2]==b"MZ"
+              else:
+                  with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as inner:
+                      assert inner.getnames()==[name] and inner.getmember(name).isfile()
+                      binary=inner.extractfile(name).read()
+                      if "linux" in name:
+                          assert binary[:4]==b"\x7fELF" and int.from_bytes(binary[18:20],"little")== (183 if "aarch64" in name else 62)
+                      else:
+                          assert binary[:4]==bytes.fromhex("cffaedfe") and int.from_bytes(binary[4:8],"little")== (0x100000c if "aarch64" in name else 0x1000007)
+              (out/filename).write_bytes(data)
+              print(filename,hashlib.sha256(data).hexdigest())
 
       - name: Extract release notes
         env:
@@ -195,7 +132,8 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
-          files: artifacts/**/*
+          files: artifacts/*
+          fail_on_unmatched_files: true
           tag_name: ${{ inputs.version || github.ref_name }}
           target_commitish: ab040cb584dd2764684579b29206189d3668ab70
           body_path: RELEASE_NOTES.md
