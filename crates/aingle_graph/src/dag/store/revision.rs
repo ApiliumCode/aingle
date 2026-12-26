@@ -276,6 +276,24 @@ mod tests {
     use crate::{NodeId, Predicate, Triple, TriplePattern, Value};
     use aingle_time::Timestamp;
 
+    // Sled background workers may briefly retain the file lock after drop.
+    // Retry only that transient error on a test-owned path. Persistent locks,
+    // corrupt storage and all revision policy failures must still fail the test.
+    fn reopen(mut open: impl FnMut() -> Result<GraphDB>) -> GraphDB {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match open() {
+                Err(Error::Storage(message))
+                    if message.contains("could not acquire lock")
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                result => return result.unwrap(),
+            }
+        }
+    }
+
     #[test]
     fn witness_membership_survives_reopen_and_cannot_be_replaced() {
         let dir = tempfile::tempdir().unwrap();
@@ -290,7 +308,7 @@ mod tests {
             .unwrap();
         graph.pin_witness_group([1; 32]).unwrap();
         drop(graph);
-        let mut graph = GraphDB::sled_with_dag(path).unwrap();
+        let mut graph = reopen(|| GraphDB::sled_with_dag(path));
         assert_eq!(graph.witness_group_pin().unwrap(), Some([1; 32]));
         assert!(graph.pin_witness_group([2; 32]).is_err());
         graph.pin_witness_group([1; 32]).unwrap();
@@ -306,7 +324,7 @@ mod tests {
         let root = graph.dag_store().unwrap().init_or_migrate(0).unwrap();
         graph.require_user_revisions(&pk).unwrap();
         drop(graph);
-        let mut graph = GraphDB::sled_with_dag(path).unwrap();
+        let mut graph = reopen(|| GraphDB::sled_with_dag(path));
         assert!(graph
             .require_user_revisions(&DagSigningKey::generate().verifying_key())
             .is_err());
@@ -363,13 +381,13 @@ mod tests {
             Value::String("new".into()),
         );
         drop(graph);
-        let plain = GraphDB::sled(path).unwrap();
+        let plain = reopen(|| GraphDB::sled(path));
         assert!(plain.insert(altered.clone()).is_err());
         assert!(plain.insert_batch(vec![altered]).is_err());
         assert!(plain.delete(&triple.id()).is_err());
         assert!(plain.delete_by_subject_prefix("urn:").is_err());
         drop(plain);
-        let graph = GraphDB::sled_with_dag(path).unwrap();
+        let graph = reopen(|| GraphDB::sled_with_dag(path));
         let dag = graph.dag_store().unwrap();
         assert!(dag.prune(&RetentionPolicy::KeepLast(0), false).is_err());
         assert!(dag.restore_tips(vec![root.0]).is_err());
@@ -469,7 +487,7 @@ mod tests {
             2
         );
         drop(graph);
-        let graph = GraphDB::sled_with_dag(path).unwrap();
+        let graph = reopen(|| GraphDB::sled_with_dag(path));
         assert_eq!(graph.dag_store().unwrap().tips().unwrap(), vec![h2]);
         assert_eq!(graph.dag_store().unwrap().action_count(), 3);
         assert_eq!(
