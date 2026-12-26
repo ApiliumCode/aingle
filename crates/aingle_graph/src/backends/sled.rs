@@ -15,6 +15,7 @@ pub struct SledBackend {
     db: sled::Db,
     /// Tree for triple storage
     triples: sled::Tree,
+    policy: sled::Tree,
 }
 
 impl SledBackend {
@@ -27,7 +28,33 @@ impl SledBackend {
             .open_tree("triples")
             .map_err(|e| Error::Storage(format!("failed to open triples tree: {}", e)))?;
 
-        Ok(Self { db, triples })
+        let policy = db
+            .open_tree("dag")
+            .map_err(|e| Error::Storage(e.to_string()))?;
+        Ok(Self {
+            db,
+            triples,
+            policy,
+        })
+    }
+
+    // Check the policy in the same transaction as the change so an already
+    // open handle cannot race the transition to immutable revisions.
+    fn unsealed<T>(
+        &self,
+        apply: impl Fn(
+            &::sled::transaction::TransactionalTree,
+        ) -> ::sled::transaction::ConflictableTransactionResult<T, &'static str>,
+    ) -> Result<T> {
+        use ::sled::transaction::{ConflictableTransactionError::Abort, Transactional};
+        (&self.policy, &self.triples)
+            .transaction(|(policy, triples)| {
+                if policy.get(super::REVISION_SIGNER)?.is_some() {
+                    return Err(Abort("Immutable graph requires a signed revision"));
+                }
+                apply(triples)
+            })
+            .map_err(|e| Error::Storage(e.to_string()))
     }
 
     /// Returns a handle to the underlying Sled database (cheaply clonable;
@@ -47,17 +74,24 @@ impl SledBackend {
             .open_tree("triples")
             .map_err(|e| Error::Storage(format!("failed to open triples tree: {}", e)))?;
 
-        Ok(Self { db, triples })
+        let policy = db
+            .open_tree("dag")
+            .map_err(|e| Error::Storage(e.to_string()))?;
+        Ok(Self {
+            db,
+            triples,
+            policy,
+        })
     }
 }
 
 impl StorageBackend for SledBackend {
     fn put(&self, id: &TripleId, triple: &Triple) -> Result<()> {
         let bytes = triple.to_bytes();
-        self.triples
-            .insert(id.as_bytes(), bytes)
-            .map_err(|e| Error::Storage(format!("sled insert error: {}", e)))?;
-        Ok(())
+        self.unsealed(|tree| {
+            tree.insert(id.as_bytes().as_slice(), bytes.as_slice())?;
+            Ok(())
+        })
     }
 
     fn get(&self, id: &TripleId) -> Result<Option<Triple>> {
@@ -69,11 +103,7 @@ impl StorageBackend for SledBackend {
     }
 
     fn delete(&self, id: &TripleId) -> Result<bool> {
-        match self.triples.remove(id.as_bytes()) {
-            Ok(Some(_)) => Ok(true),
-            Ok(None) => Ok(false),
-            Err(e) => Err(Error::Storage(format!("sled delete error: {}", e))),
-        }
+        self.unsealed(|tree| Ok(tree.remove(id.as_bytes().as_slice())?.is_some()))
     }
 
     fn iter_all(&self) -> Result<Vec<Triple>> {
@@ -97,10 +127,10 @@ impl StorageBackend for SledBackend {
             let bytes = triple.to_bytes();
             batch.insert(id.as_bytes().as_slice(), bytes);
         }
-        self.triples
-            .apply_batch(batch)
-            .map_err(|e| Error::Storage(format!("sled batch insert error: {}", e)))?;
-        Ok(())
+        self.unsealed(|tree| {
+            tree.apply_batch(&batch)?;
+            Ok(())
+        })
     }
 
     fn count(&self) -> usize {

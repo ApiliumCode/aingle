@@ -550,6 +550,110 @@ paths:
           description: No matching index mounted
         '409':
           description: Missing or invalid DAG registration
+  /api/v1/indexes/{digest}/explore:
+    post:
+      tags: [SPARQL]
+      summary: Read a bounded view of a mounted RDF projection
+      description: |
+        The index token grants read access to the entire immutable projection.
+        Terms and predicates use N-Triples spelling. Supply a plain string for
+        prefix. Search is case sensitive and compares the serialized prefix
+        against the stored spelling. Equivalent Unicode escapes can differ.
+        Exact simple literals come first. Other hits follow dictionary order.
+        Neighbors use index order within the pinned projection. Labels return
+        the first stored value per requested predicate. Facets cover the chosen
+        direction before filtering. Overview and facets list up to 512 predicates.
+        Histograms are available for up to 512 distinct object values.
+        The action hash refers to the signed registration of this projection.
+        Individual results are unsigned.
+      operationId: exploreNativeIndex
+      security:
+        - indexToken: []
+      parameters:
+        - in: path
+          name: digest
+          required: true
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+      requestBody:
+        required: true
+        description: UTF-8 JSON with a maximum size of 16384 bytes
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [op]
+                  additionalProperties: false
+                  properties:
+                    op: { const: overview }
+                - type: object
+                  required: [op, predicate]
+                  additionalProperties: false
+                  properties:
+                    op: { const: histogram }
+                    predicate: { type: string }
+                - type: object
+                  required: [op, predicate, prefix, limit]
+                  additionalProperties: false
+                  properties:
+                    op: { const: search }
+                    predicate: { type: string }
+                    prefix: { type: string, minLength: 1, description: Nonblank prefix up to 256 bytes }
+                    limit: { type: integer, minimum: 1, maximum: 25 }
+                - type: object
+                  required: [op, term, limit]
+                  additionalProperties: false
+                  properties:
+                    op: { const: neighbors }
+                    term: { type: string, description: RDF term up to 4096 bytes }
+                    incoming: { type: boolean, default: false }
+                    predicate: { type: [string, 'null'] }
+                    labels: { type: array, maxItems: 4, items: { type: string } }
+                    offset: { type: integer, minimum: 0, default: 0 }
+                    limit: { type: integer, minimum: 1, maximum: 100 }
+            example:
+              op: neighbors
+              term: '<https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17>'
+              predicate: '<https://dblp.org/rdf/schema#authoredBy>'
+              labels: ['<https://dblp.org/rdf/schema#primaryCreatorName>']
+              limit: 8
+      responses:
+        '200':
+          description: The requested view and its projection identifiers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [digest, action_hash, data]
+                properties:
+                  digest: { type: string, pattern: '^[0-9a-f]{64}$' }
+                  action_hash: { type: string, pattern: '^[0-9a-f]{64}$' }
+                  data:
+                    oneOf:
+                      - type: object
+                        required: [subjects, objects, triples, predicates, columns]
+                      - type: array
+                        items:
+                          type: object
+                          required: [term, count]
+                      - type: object
+                        required: [total, rows]
+                        properties:
+                          total: { type: integer, minimum: 0 }
+                          next: { type: [integer, 'null'], description: Next neighbor offset or null on the last page }
+                          rows: { type: array, items: { type: object, required: [term] } }
+        '400':
+          description: Invalid request, unknown term or unavailable histogram
+        '401':
+          description: Missing or invalid index token
+        '404':
+          description: No matching index mounted
+        '413':
+          description: Request exceeds the byte limit
+        '415':
+          description: Expected application/json
+        '429':
+          description: All index query slots are busy
   /api/v1/indexes/{digest}/sparql:
     post:
       tags: [SPARQL]

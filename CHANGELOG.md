@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-26
+
+**Signed graph revisions and native RDF exploration.** Córtex can query a
+read-only RDF index together with a verified workspace revision. Each edit
+appends a signed action to the semantic DAG. The original index stays intact.
+
+### Added
+- Explore subjects, predicates and objects through bounded native queries,
+  two-hop SELECT patterns and configurable RDF paths.
+- Bind edits to user signatures, enforce writer grants and replay verified
+  history. Pin the revision when reading a combined view.
+- Collect signed checkpoints from optional Córtex witnesses. Operators
+  control membership and discovery over local networks or libp2p.
+
+### Operations
+- [Mount a verified projection](https://github.com/ApiliumCode/aingle/blob/v0.12.0/docs/studio-projection.md)
+  and [configure writer grants](https://github.com/ApiliumCode/aingle/blob/v0.12.0/docs/studio-policy.md).
+- [Witness receipts](https://github.com/ApiliumCode/aingle/blob/v0.12.0/crates/aingle_cortex/WITNESSES.md)
+  attest to revision history. Keep separate backups of graph data and keys.
+- Use the Córtex binaries below or build from the signed tag with `--locked`.
+  The registry release covers `aingle_graph 0.11.1` and `aingle_quic 0.10.1`.
+  Publication of `aingle_cortex 0.12.0` on crates.io is deferred until the
+  registry dependency graph clears RUSTSEC-2024-0436 without a workspace patch.
+
 ## [0.11.0] - 2026-12-22
 
 **Compatible DAG timestamps and authenticated runtimes.** AIngle now uses

@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "aingle_graph"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "aingle_time",
  "blake3",

@@ -115,6 +115,42 @@ mod tests {
     }
 
     #[test]
+    fn replay_node_reference_preserves_identity_and_retracts_by_original_id() {
+        let db = GraphDB::memory().unwrap();
+        let triple = Triple::new(
+            NodeId::named("urn:a"),
+            Predicate::named("urn:knows"),
+            Value::Node(NodeId::named("urn:b")),
+        );
+        let insert = DagPayload::TripleInsert {
+            triples: vec![TripleInsertPayload {
+                subject: "urn:a".into(),
+                predicate: "urn:knows".into(),
+                object: serde_json::json!({"node":"urn:b"}),
+                provenance: None,
+            }],
+        };
+        replay_payload(&db, &insert).unwrap();
+        assert!(db.get(&triple.id()).unwrap().is_some());
+        assert_eq!(db.find(crate::TriplePattern::any()).unwrap().len(), 1);
+        replay_payload(
+            &db,
+            &DagPayload::TripleDelete {
+                triple_ids: vec![*triple.id().as_bytes()],
+                subjects: vec!["urn:a".into()],
+            },
+        )
+        .unwrap();
+        assert_eq!(db.count(), 0);
+        for value in [
+            serde_json::json!({"node": 42}),
+            serde_json::json!({"node":"b","key":1}),
+        ] {
+            assert_eq!(json_to_graph_value(&value), Value::Json(value));
+        }
+    }
+
+    #[test]
     fn test_replay_triple_insert() {
         let db = GraphDB::memory().unwrap();
         let payload = DagPayload::TripleInsert {

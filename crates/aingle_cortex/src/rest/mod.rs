@@ -50,7 +50,11 @@ pub mod raft_rpc;
 mod reputation;
 pub mod skill_verification;
 mod stats;
+#[cfg(feature = "dag")]
+pub(crate) mod studio;
 mod triples;
+#[cfg(feature = "dag")]
+pub(crate) mod witness;
 
 // Re-export from proof (legacy validation endpoints)
 pub use proof::{

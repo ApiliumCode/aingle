@@ -7,6 +7,64 @@ Unrestricted star counts use subject degree profiles maintained under the
 same lock as the SPO index. Scoped MCP reads apply their policy to the
 input triples before aggregating.
 
+## Custom RDF routes
+
+For any mounted snapshot with `data.rdf_routes`, send a read-only request to
+the authenticated `/api/v1/indexes/{digest}/explore` endpoint. Fetch predicate
+catalog pages with `{"op":"overview","offset":512}` until all predicates are
+accounted for. The seed is a term from the mounted snapshot.
+
+```json
+{
+  "op": "rdf_route",
+  "rank": 1,
+  "label": "<urn:name>",
+  "steps": [
+    {"from": 0, "predicate": "<urn:area>", "inverse": false},
+    {"from": 0, "predicate": "<urn:sensor>", "inverse": false},
+    {"from": 2, "predicate": "<urn:reads>", "inverse": false}
+  ]
+}
+```
+
+Source 0 is the root. Positive sources refer to the numbered result of an
+earlier step. Inverse traversal binds subjects of triples ending at that
+source. Each complete binding contributes once. Missing edges eliminate that
+binding and multiple values can yield several paths for a single root.
+The final display level identifies the root via the first edge, without
+adding a triple. The label defaults to `rdfs:label` with term fallback.
+
+One-based ranks follow snapshot dictionary order by step results and then
+root. Each response includes up to seven siblings per level, eight root
+previews, the digest and signed DAG action. A zero total denotes no matches.
+The server retains one disposable directory per snapshot. Single steps read
+up to 160 million indexed edges directly. Joins support up to five steps,
+32 million initial edges and completed bindings, and 160 million binding
+visits. Exceeding the work budget returns `data.error = "routeLimit"` and
+never a truncated result. A new route can evict an existing directory.
+
+## Exploring DBLP credits
+
+On a mounted DBLP snapshot, the authenticated `/api/v1/indexes/{digest}/explore`
+route advertises `data.dblp_signature_path` on the overview response. Send
+`{"op":"dblp_signature_path","rank":29400871}` for the one-based rank of a
+credit among the incoming `rdf:type` links to `dblp:Signature`. The rank
+selects a credit. RDF values determine its groups.
+
+The projection joins each credit to its publication and groups by
+`bibtexType`, `yearOfPublication`, `publishedIn`, publication ID and credit ID.
+Counts are credits. Missing facet values serialize as null. Each level gives
+up to seven siblings, the selected index on that page, and ranks to fetch
+adjacent pages. The first three levels order by decreasing count, then by
+term ID. Works and credits follow their snapshot-local IDs.
+
+The first request checks that every Signature maps to exactly one work and
+builds the directory in memory. Multi-valued grouping predicates are unsupported.
+This implementation accepts at most 40 million links and 12 million credited
+works. The directory reuses the POS column for credits and is released on
+unmount. Its derived counts use the same signed snapshot as the other reads.
+No projection files or DAG actions are written by this operation.
+
 ## Inputs
 
 Use the [DBLP N-Triples 2026-06-01 archive](https://drops.dagstuhl.de/storage/artifacts/dblp/rdf/2026/dblp-2026-06-01.nt.gz)

@@ -1,6 +1,6 @@
 [package]
 name = "aingle_cortex"
-version = "0.11.0"
+version = "0.12.0"
 description = "Córtex API - REST/GraphQL/SPARQL interface for AIngle semantic graphs"
 license = "Apache-2.0 OR LicenseRef-Commercial"
 repository = "https://github.com/ApiliumCode/aingle"
@@ -12,22 +12,23 @@ categories = ["web-programming", "database"]
 edition = "2021"
 rust-version.workspace = true
 [features]
-default = ["rest", "sparql", "auth", "dag"]
+default = ["rest", "sparql", "auth", "dag", "witness-internet"]
 rest = []
 graphql = ["aingle_time/graphql", "dep:async-graphql", "dep:async-graphql-axum"]
 sparql = ["dep:bytemuck", "dep:memmap2", "dep:rayon", "dep:rustc-hash", "dep:spargebra", "dep:spareval", "dep:oxrdf", "aingle_graph/rdf"]
 auth = ["dep:jsonwebtoken", "dep:argon2"]
 p2p = ["dep:aingle_quic", "dep:quinn", "dep:rustls", "dep:ed25519-dalek", "dep:hex"]
+witness-internet = ["dag", "dep:libp2p", "dep:qrcode"]
 p2p-mdns = ["p2p", "dep:mdns-sd", "dep:if-addrs"]
 cluster = ["p2p", "dep:aingle_wal", "dep:aingle_raft", "dep:openraft", "dep:tokio-rustls"]
-dag = ["cluster", "aingle_graph/dag", "aingle_graph/dag-sign", "aingle_raft/dag"]
+dag = ["cluster", "dep:socket2", "aingle_graph/dag", "aingle_graph/dag-sign", "aingle_raft/dag"]
 mcp = ["dep:rmcp", "dep:schemars"]
 mcp-http = ["mcp", "rmcp/transport-streamable-http-server", "rmcp/server-side-http"]
 mcp-oauth = ["mcp-http", "dep:jsonwebtoken"]
 # Real neural embeddings: forwards to ineru's ONNX embedder.
 # Off by default — default cortex build stays hash-only (MSRV 1.83 unaffected).
 neural-embeddings = ["ineru/neural-embeddings"]
-full =["rest", "graphql", "sparql", "auth", "dag"]
+full =["rest", "graphql", "sparql", "auth", "dag", "witness-internet"]
 
 [[bin]]
 name = "aingle-cortex"
@@ -35,7 +36,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Core AIngle crates
-aingle_graph = { version = "0.11.0", path = "../aingle_graph", features = ["sled-backend"] }
+aingle_graph = { version = "0.11.1", path = "../aingle_graph", features = ["sled-backend"] }
 aingle_logic = { version = "0.11.0", path = "../aingle_logic" }
 aingle_zk = { version = "0.11.0", path = "../aingle_zk" }
 ineru = { version = "0.7.8", path = "../ineru" }
@@ -110,11 +111,14 @@ dashmap = "6.0"
 once_cell = "1.4"
 
 # P2P networking (optional)
-aingle_quic = { version = "0.10", path = "../aingle_quic", optional = true }
+libp2p = { version = "0.57.1", default-features = false, features = ["tokio", "quic", "tcp", "noise", "yamux", "macros", "identify", "kad", "relay", "dcutr", "autonat", "request-response", "json", "ed25519", "rendezvous"], optional = true }
+qrcode = { version = "0.14", default-features = false, optional = true }
+aingle_quic = { version = "0.10.1", path = "../aingle_quic", optional = true }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "bloom"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 ed25519-dalek = { version = "3", features = ["rand_core"], optional = true }
 hex = { version = "0.4", optional = true }
+socket2 = { version = "0.6", optional = true }
 # Clustering (optional)
 aingle_wal = { version = "0.8.0", path = "../aingle_wal", optional = true }
 aingle_raft = { version = "0.11.0", path = "../aingle_raft", optional = true }

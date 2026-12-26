@@ -27,6 +27,17 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/sparql", post(execute_sparql));
     #[cfg(feature = "dag")]
     let router = router
+        .route(
+            "/api/v1/indexes/{digest}/explore",
+            post(native::explore)
+                .layer(axum::extract::DefaultBodyLimit::max(native::EXPLORE_LIMIT)),
+        )
+        .route(
+            "/api/v1/indexes/{digest}/projection",
+            post(native::project).layer(axum::extract::DefaultBodyLimit::max(
+                native::PROJECTION_LIMIT,
+            )),
+        )
         .route("/api/v1/indexes/{digest}/sparql", post(native::select))
         .route(
             "/api/v1/indexes/{digest}/provenance",
