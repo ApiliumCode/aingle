@@ -359,7 +359,10 @@ impl Overlay {
             .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(90)))
             .build();
         for udp in [true, false] {
-            swarm.listen_on(endpoint(cfg.listen, udp)).map_err(error)?;
+            let address = endpoint(cfg.listen, udp);
+            swarm
+                .listen_on(address.clone())
+                .map_err(|e| error(format!("cannot listen on {address}: {e:?}")))?;
         }
         let public = cfg
             .advertise
@@ -768,9 +771,16 @@ mod tests {
             keys.insert(name.clone(), key.public_key_hex());
         }
         let create = |i: usize| {
-            let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let listen = tcp.local_addr().unwrap();
-            drop(tcp);
+            // The overlay needs one port for both QUIC and TCP. Windows may
+            // reserve different ranges for the two protocols.
+            let listen = (0..64)
+                .find_map(|_| {
+                    let udp = std::net::UdpSocket::bind("127.0.0.1:0").ok()?;
+                    let addr = udp.local_addr().ok()?;
+                    let _tcp = std::net::TcpListener::bind(addr).ok()?;
+                    Some(addr)
+                })
+                .expect("no available loopback TCP/UDP port pair");
             let config = Config {
                 listen,
                 keys: keys.clone(),
