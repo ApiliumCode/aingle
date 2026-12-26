@@ -21,7 +21,9 @@ use tokio::sync::{mpsc, Semaphore};
 use tokio_stream::wrappers::ReceiverStream;
 
 pub(crate) struct Mount {
-    db: Snapshot,
+    db: Arc<Snapshot>,
+    projection: std::sync::Mutex<Option<(String, Arc<Snapshot>)>>,
+    signer: Option<String>,
     action: DagActionHash,
     public_key: String,
     token: blake3::Hash,
@@ -81,7 +83,11 @@ pub async fn mount(
     };
     tracing::info!(%expected, triples=db.count, "Registered native RDF index");
     state.native_index = Some(Arc::new(Mount {
-        db,
+        db: Arc::new(db),
+        projection: Default::default(),
+        signer: std::env::var("AINGLE_STUDIO_PROJECTION_KEY")
+            .ok()
+            .filter(|v| !v.is_empty()),
         action: action.compute_hash(),
         public_key: key.verifying_key().to_hex(),
         token: blake3::hash(token.as_bytes()),
@@ -104,8 +110,15 @@ impl Write for Stream {
     }
 }
 
-fn write_select(db: &Snapshot, query: &spargebra::Query, mut out: impl Write) -> io::Result<()> {
-    if let Some(tsv) = aggregate::evaluate(db, query) {
+fn write_select(
+    db: &Snapshot,
+    query: &spargebra::Query,
+    derived: bool,
+    mut out: impl Write,
+) -> io::Result<()> {
+    if let Some(path) = super::path_select::two_hop(query) {
+        path.write(db, &mut out)?;
+    } else if let Some(tsv) = (!derived).then(|| aggregate::evaluate(db, query)).flatten() {
         out.write_all(tsv.as_bytes())?;
     } else {
         let result = QueryEvaluator::new()
@@ -183,6 +196,141 @@ pub(crate) async fn provenance(
     Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(proof)))
 }
 
+impl Mount {
+    fn view(&self, headers: &HeaderMap) -> Result<(Arc<Snapshot>, Option<String>), StatusCode> {
+        let Some(header) = headers.get("x-aingle-revision") else {
+            return Ok((self.db.clone(), None));
+        };
+        let revision = header.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
+        let slot = self
+            .projection
+            .try_lock()
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+        let (head, view) = slot
+            .as_ref()
+            .filter(|(head, _)| head == revision)
+            .ok_or(StatusCode::CONFLICT)?;
+        Ok((view.clone(), Some(head.clone())))
+    }
+}
+
+// Check the envelope before parsing. Both wire types reject unknown fields.
+// Keep authenticated archive parsing on the blocking pool and return no input
+// or parser diagnostics to the caller.
+fn json_object<T: serde::de::DeserializeOwned>(
+    headers: &HeaderMap,
+    body: &[u8],
+    limit: usize,
+) -> Result<T, StatusCode> {
+    if body.len() > limit {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let mut types = headers.get_all(header::CONTENT_TYPE).iter();
+    let media = types
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').next());
+    if types.next().is_some()
+        || !media.is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    if body.trim_ascii_start().first() != Some(&b'{') {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    axum::Json::<T>::from_bytes(body)
+        .map(|axum::Json(value)| value)
+        .map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+/// Accept signed history only from the operator-pinned workspace. Never ingest
+/// client-provided rows. Replaying into memory cannot advance either DAG.
+pub(crate) async fn project(
+    State(state): State<AppState>,
+    Path(digest): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<impl IntoResponse, StatusCode> {
+    let mount = authorize(&state, &digest, &headers)?;
+    if mount.signer.is_none() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let permit = mount
+        .slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let archive: crate::rest::studio::Archive =
+            json_object(&headers, &body, super::PROJECTION_LIMIT)?;
+        let signer = mount.signer.as_ref().ok_or(StatusCode::FORBIDDEN)?;
+        archive.verify(signer).map_err(|_| StatusCode::FORBIDDEN)?;
+        let mut slot = mount
+            .projection
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if let Some((head, _)) = slot.as_ref() {
+            if !archive
+                .actions
+                .iter()
+                .any(|a| a.compute_hash().to_hex() == *head)
+            {
+                return Err(StatusCode::CONFLICT);
+            }
+        }
+        let graph = aingle_graph::GraphDB::replay_in_memory(&archive.actions)
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+        let rows = graph
+            .find(aingle_graph::TriplePattern::any())
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+        let view = mount
+            .db
+            .overlay(rows, slot.as_ref().map(|(_, view)| view.as_ref()))
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+        let count = view.count;
+        *slot = Some((archive.tip.clone(), Arc::new(view)));
+        Ok(serde_json::json!({
+            "digest":digest, "action_hash":mount.action.to_hex(),
+            "revision":archive.tip, "signer":signer, "count":count
+        }))
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+    Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(result)))
+}
+
+/// Explore one page of the mounted index. Never query the live default graph.
+pub(crate) async fn explore(
+    State(state): State<AppState>,
+    Path(digest): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<impl IntoResponse, StatusCode> {
+    let mount = authorize(&state, &digest, &headers)?;
+    let req = json_object::<super::explore::Request>(&headers, &body, super::EXPLORE_LIMIT)?;
+    let permit = mount
+        .slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let action_hash = mount.action.to_hex();
+    let (db, revision) = mount.view(&headers)?;
+    let data = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        db.explore(req)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::BAD_REQUEST)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(
+            serde_json::json!({"digest":digest,"action_hash":action_hash.as_str(),"revision":revision,"data":data}),
+        ),
+    ))
+}
+
 /// Return TSV in bounded chunks. Fail before sending a success status if
 /// evaluation fails up front, and terminate the stream on a late row error.
 pub(crate) async fn select(
@@ -226,14 +374,20 @@ pub(crate) async fn select(
         )
             .into_response();
     }
+    let (db, revision) = match mount.view(&headers) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let derived = revision.is_some();
     let (sender, mut receiver) = mpsc::channel::<Chunk>(4);
     let worker = sender.clone();
     tokio::spawn(async move {
         let result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             write_select(
-                &mount.db,
+                &db,
                 &parsed.query,
+                derived,
                 BufWriter::with_capacity(256 * 1024, Stream(worker)),
             )
         })
@@ -265,6 +419,10 @@ pub(crate) async fn select(
                 action_hash.as_str(),
             ),
             (
+                header::HeaderName::from_static("x-aingle-revision"),
+                revision.as_deref().unwrap_or("base"),
+            ),
+            (
                 header::LINK,
                 format!("</api/v1/indexes/{digest}/provenance>; rel=\"describedby\"").as_str(),
             ),
@@ -272,4 +430,66 @@ pub(crate) async fn select(
         Body::from_stream(chunks),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    use crate::rest::studio::Archive;
+    use crate::sparql::native::explore::Request;
+
+    #[test]
+    fn native_routes_require_one_bounded_typed_json_object() {
+        let mut headers = HeaderMap::new();
+        let body = br#" {"op":"overview"} "#;
+        let parse = |headers: &HeaderMap, payload: &[u8]| {
+            json_object::<Request>(headers, payload, body.len()).err()
+        };
+        assert_eq!(
+            parse(&headers, body),
+            Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
+        headers.insert(
+            header::CONTENT_TYPE,
+            "application/json; charset=utf-8".parse().unwrap(),
+        );
+        assert_eq!(parse(&headers, body), None);
+        assert_eq!(
+            parse(&headers, &[b' '; 64]),
+            Some(StatusCode::PAYLOAD_TOO_LARGE)
+        );
+        for malformed in [
+            b"".as_slice(),
+            b"[]",
+            b"null",
+            b"{}{}",
+            b"{",
+            br#"{"op":"other"}"#,
+        ] {
+            assert_eq!(parse(&headers, malformed), Some(StatusCode::BAD_REQUEST));
+            assert_eq!(
+                json_object::<Archive>(&headers, malformed, 64).err(),
+                Some(StatusCode::BAD_REQUEST)
+            );
+        }
+        let extra = br#"{"op":"overview","extra":0}"#;
+        assert_eq!(
+            json_object::<Request>(&headers, extra, 128).err(),
+            Some(StatusCode::BAD_REQUEST)
+        );
+        let archive = br#"{"format":"","signer":"","tip":"","actions":[]}"#;
+        assert_eq!(
+            json_object::<Archive>(&headers, archive, 8).err(),
+            Some(StatusCode::PAYLOAD_TOO_LARGE)
+        );
+        assert_eq!(
+            json_object::<Archive>(&headers, &[archive.as_slice(), b"{}"].concat(), 128).err(),
+            Some(StatusCode::BAD_REQUEST)
+        );
+        headers.append(header::CONTENT_TYPE, "text/plain".parse().unwrap());
+        assert_eq!(
+            json_object::<Archive>(&headers, archive, 128).err(),
+            Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
+    }
 }

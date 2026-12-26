@@ -18,9 +18,8 @@ docs/
 *.md
 !README.md
 
-# Tests
+# Keep declared benchmark targets available to Cargo during manifest parsing.
 **/tests/
-**/benches/
 
 # CI/CD
 .github/

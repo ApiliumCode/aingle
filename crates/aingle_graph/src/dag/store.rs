@@ -7,6 +7,9 @@
 //! In-memory indexes (author chain, affected triples) are rebuilt on startup
 //! from the backend, ensuring zero data loss across restarts.
 
+#[cfg(all(feature = "sled-backend", feature = "dag-sign"))]
+mod revision;
+
 use std::cmp::Reverse;
 
 use super::action::{DagAction, DagActionHash, DagPayload, TripleInsertPayload};
@@ -167,6 +170,9 @@ impl DagStore {
             hash_bytes.copy_from_slice(&key[2..]);
 
             if let Some(action) = DagAction::from_bytes(value) {
+                if action.compute_hash().0 != hash_bytes {
+                    return Err(crate::Error::Storage("Stored action hash mismatch".into()));
+                }
                 let author_key = format!("{}", action.author);
                 author_idx.insert((author_key, action.seq), hash_bytes);
 
@@ -181,12 +187,7 @@ impl DagStore {
                 }
                 action_count += 1;
             } else {
-                let hex: String = hash_bytes.iter().map(|b| format!("{:02x}", b)).collect();
-                log::warn!(
-                    "Skipping corrupted DAG action {} ({} bytes) during index rebuild",
-                    &hex[..12],
-                    value.len()
-                );
+                return Err(crate::Error::Storage("Unreadable DAG action".into()));
             }
         }
 
@@ -214,6 +215,19 @@ impl DagStore {
         Ok(())
     }
 
+    fn ensure_unsealed(&self) -> crate::Result<()> {
+        if self
+            .backend
+            .get(crate::backends::REVISION_SIGNER)?
+            .is_some()
+        {
+            return Err(crate::Error::Config(
+                "Immutable DAG requires a signed revision".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Persist the current tip set to the backend.
     fn persist_tips(&self, tips: &DagTipSet) -> crate::Result<()> {
         let raw = tips.to_raw();
@@ -236,6 +250,7 @@ impl DagStore {
     /// Validates that all parent hashes exist in the backend (except for
     /// genesis actions with no parents).
     pub fn put(&self, action: &DagAction) -> crate::Result<DagActionHash> {
+        self.ensure_unsealed()?;
         // Validate parent hashes exist (skip for genesis with no parents)
         for parent in &action.parents {
             if self.backend.get(&action_key(&parent.0))?.is_none() {
@@ -249,7 +264,16 @@ impl DagStore {
         let hash = action.compute_hash();
         let bytes = action.to_bytes();
 
-        // Store in backend
+        // The content hash excludes the signature. Never overwrite an earlier
+        // attestation with different bytes under the same address.
+        if let Some(existing) = self.backend.get(&action_key(&hash.0))? {
+            if existing != bytes {
+                return Err(crate::Error::Storage(
+                    "Conflicting action at existing hash".into(),
+                ));
+            }
+            return Ok(hash);
+        }
         self.backend.put(&action_key(&hash.0), &bytes)?;
 
         // Update author index
@@ -346,6 +370,7 @@ impl DagStore {
 
     /// Restore tip set from raw bytes (for snapshot install).
     pub fn restore_tips(&self, raw: Vec<[u8; 32]>) -> crate::Result<()> {
+        self.ensure_unsealed()?;
         let mut tips = self
             .tips
             .write()
@@ -521,6 +546,7 @@ impl DagStore {
     ///
     /// Returns the action's hash. Skips silently if the action already exists.
     pub fn ingest(&self, action: &DagAction) -> crate::Result<DagActionHash> {
+        self.ensure_unsealed()?;
         let hash = action.compute_hash();
 
         // Skip if already present
@@ -739,6 +765,7 @@ impl DagStore {
         policy: &RetentionPolicy,
         create_checkpoint: bool,
     ) -> crate::Result<PruneResult> {
+        self.ensure_unsealed()?;
         let to_remove = match policy {
             RetentionPolicy::KeepAll => {
                 return Ok(PruneResult {
@@ -1109,6 +1136,12 @@ pub(crate) fn json_to_graph_value(v: &serde_json::Value) -> crate::Value {
         }
         serde_json::Value::Bool(b) => crate::Value::Boolean(*b),
         serde_json::Value::Null => crate::Value::Null,
+        // A named reference has a different content ID than a JSON object.
+        // Match the exact REST wire shape without coercing arbitrary metadata.
+        serde_json::Value::Object(map) if map.len() == 1 => match map.get("node") {
+            Some(serde_json::Value::String(name)) => crate::Value::Node(crate::NodeId::named(name)),
+            _ => crate::Value::Json(v.clone()),
+        },
         _ => crate::Value::Json(v.clone()),
     }
 }

@@ -151,3 +151,11 @@ crates/ineru/test-models/
 /*.html
 /*.py
 /scratch/
+
+# Operator-owned signing keys and witness state
+node.key
+group/network.key
+group/key.pem
+group/routes.json
+group/group.json
+*.witness-group/

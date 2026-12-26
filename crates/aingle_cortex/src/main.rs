@@ -31,6 +31,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Parse command line arguments
     let args: Vec<String> = std::env::args().collect();
+    if std::env::var_os("AINGLE_WITNESS_DIR").is_some()
+        && (!cfg!(feature = "dag")
+            || std::env::var_os("AINGLE_STUDIO_TOKEN").is_some()
+            || args.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "--p2p" | "--cluster" | "--native-index" | "--mcp" | "--memory"
+                )
+            }))
+    {
+        return Err(
+            "Witness mode requires an exclusive persistent Córtex node with DAG support".into(),
+        );
+    }
 
     #[cfg(all(feature = "dag", feature = "sparql"))]
     if args.get(1).is_some_and(|arg| arg == "--verify-index-proof") {
@@ -70,6 +84,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(all(feature = "dag", feature = "sparql"))]
     let mut index = None;
+    let mut group_path = None;
     // Simple argument parsing
     let mut i = 1;
     while i < args.len() {
@@ -88,6 +103,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--public" => {
                 config.host = "0.0.0.0".to_string();
+            }
+            "--witness-group" => {
+                let file = args.get(i + 1).ok_or("Missing witness group file")?;
+                if !cfg!(feature = "dag")
+                    || group_path.replace(std::path::PathBuf::from(file)).is_some()
+                {
+                    return Err(
+                        "Supply one witness group file and build with the DAG feature".into(),
+                    );
+                }
+                i += 1;
             }
             "--db" => {
                 if i + 1 < args.len() {
@@ -228,6 +254,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cfg
     };
 
+    if group_path.is_some()
+        && (config.host != "127.0.0.1"
+            || config.db_path.as_deref().is_none_or(|p| p == ":memory:")
+            || std::env::var_os("AINGLE_STUDIO_RESTORE_KEY").is_some()
+            || std::env::var_os("AINGLE_WITNESS_DIR").is_some()
+            || args.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "--p2p" | "--cluster" | "--mcp" | "--native-index"
+                )
+            }))
+    {
+        return Err("Witness groups need a dedicated persistent local writer and a separate witness listener".into());
+    }
+
     // Capture bind address and db_path before config is moved
     #[allow(unused_variables)]
     let bind_host = config.host.clone();
@@ -275,6 +316,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "dag")]
     if !cluster_config.enabled {
         aingle_cortex::cluster_init::ensure_dag_ready(server.state_mut(), db_path.as_deref()).await;
+    }
+
+    #[cfg(feature = "dag")]
+    if let Some(db) = db_path.as_deref().filter(|p| *p != ":memory:") {
+        server
+            .configure_witness_group(std::path::Path::new(db), group_path.as_deref())
+            .await?;
+    }
+
+    #[cfg(feature = "dag")]
+    if db_path.is_none()
+        && server
+            .state()
+            .graph
+            .read()
+            .await
+            .witness_group_pin()?
+            .is_some()
+    {
+        return Err(
+            "This graph requires its enrolled witness group and an explicit --db path".into(),
+        );
     }
 
     #[cfg(all(feature = "dag", feature = "sparql"))]
@@ -403,6 +466,8 @@ fn print_help() {
     println!(
         "    --db <PATH>          Path to graph database (default: ~/.aingle/cortex/graph.sled)"
     );
+    #[cfg(feature = "dag")]
+    println!("    --witness-group FILE   Discover approved nodes and witness each other's signed histories");
     println!("    --memory             Use volatile in-memory storage (no persistence)");
     println!("    --embed-model <DIR>  Directory with a neural embedding model (requires --features neural-embeddings; falls back to hash if absent)");
     #[cfg(all(feature = "dag", feature = "sparql"))]
@@ -430,6 +495,8 @@ fn print_help() {
     println!("    -V, --version        Print version and exit");
     println!("    --help               Print this help message");
     println!();
+    #[cfg(feature = "dag")]
+    println!("    AINGLE_WITNESS_DIR   Witness-only mTLS listener (source.pub, ca.pem, cert.pem, key.pem)");
     println!("P2P OPTIONS (requires --features p2p):");
     println!("    --p2p                Enable P2P triple synchronization");
     println!("                         Requires PEM paths AINGLE_QUIC_CA, AINGLE_QUIC_CERT and AINGLE_QUIC_KEY");

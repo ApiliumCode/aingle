@@ -27,4 +27,6 @@
 
 # AIngle Cortex
 
+See [signed revisions and optional Córtex witnesses](WITNESSES.md) for user signatures, immutable Sled workspaces and the mutual TLS receipt protocol.
+
 This crate provides the Cortex API gateway for the AIngle framework, offering a unified interface for interacting with the AIngle network via REST, GraphQL, and SPARQL.
