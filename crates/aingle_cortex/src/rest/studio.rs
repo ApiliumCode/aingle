@@ -31,12 +31,14 @@ use std::{
 };
 
 mod policy;
+pub(crate) mod temporal;
 
 fn invalid() -> Error {
     Error::InvalidInput("Invalid Studio revision or archive".into())
 }
 
 pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
+    let cache = temporal::Cache::default();
     let mut routes = Router::new()
         .route("/api/v1/triples", get(triples::list_triples))
         .route("/api/v1/dag/stats", get(dag::get_dag_stats))
@@ -50,6 +52,12 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
         {
             use super::witness::group::internet;
             routes = routes.route(
+                "/api/v1/studio/federation",
+                post(internet::federation::handle)
+                    .layer::<_, std::convert::Infallible>(axum::Extension(cache.clone()))
+                    .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+            );
+            routes = routes.route(
                 "/api/v1/studio/network",
                 get(internet::show)
                     .post(internet::connect)
@@ -57,6 +65,10 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
             );
         }
         routes = routes
+            .route(
+                "/api/v1/studio/temporal",
+                post(temporal::query).layer(axum::Extension(cache)),
+            )
             .route("/api/v1/studio/revision", post(commit))
             .route(
                 "/api/v1/studio/witnesses",

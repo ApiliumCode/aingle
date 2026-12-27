@@ -6,6 +6,7 @@
 import argparse
 import csv
 import hashlib
+import math
 import json
 import re
 import os
@@ -127,7 +128,15 @@ def run_passes(args, url, token, files, flags):
             print(f"Pass {run} verified {len(files)} responses ({args.connection})", flush=True)
     (output / "checksums.json").write_text(json.dumps(hashes, indent=2) + "\n")
     medians = [statistics.median(times) for times in timings]
-    print(f"Geometric mean {statistics.geometric_mean(medians):.3f} ms", flush=True)
+    mean = statistics.geometric_mean(medians)
+    (output / "summary.json").write_text(json.dumps({
+        "queries": len(medians), "passes": args.repetitions + 1,
+        "digest": args.digest, "action": pinned, "geometric_mean_ms": mean,
+        "reference_checked": reference is not None,
+    }, indent=2) + "\n")
+    print(f"Geometric mean {mean:.3f} ms", flush=True)
+    if args.max_geomean_ms is not None and mean > args.max_geomean_ms:
+        raise RuntimeError(f"Exceeded latency budget of {args.max_geomean_ms} ms")
 
 
 def measure(args):
@@ -184,4 +193,9 @@ if __name__ == "__main__":
     parser.add_argument("--connection", choices=("persistent", "close"), default="persistent")
     parser.add_argument("--trusted-key", help="Ed25519 public key in hex, pinned independently")
     parser.add_argument("--reference", type=Path, help="Expected response SHA-256 by query name")
-    measure(parser.parse_args())
+    parser.add_argument("--max-geomean-ms", type=float, help="Fail above the calibrated latency budget")
+    args = parser.parse_args()
+    if args.max_geomean_ms is not None and (
+            not math.isfinite(args.max_geomean_ms) or args.max_geomean_ms <= 0):
+        parser.error("Latency budget must be positive and finite")
+    measure(args)

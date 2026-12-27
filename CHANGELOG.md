@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.13.0] - 2026-12-27
+
+**Signed history and federated queries.** Inspect the origin of a relationship
+across revisions and query selected subjects shared by independent Córtex
+nodes. Each owner controls which revision a peer can read and for how long.
+
+### Added
+
+- Plan connected federated joins over up to six triple patterns. Batch
+  reads of selected subjects and return the source of each matched edge.
+- Share one signed subject revision with an authorized libp2p peer for up
+  to 15 minutes. Evaluate bounded SPARQL joins over independent revisions
+  and keep the original DAGs unchanged.
+- Read historical pages and compare signed Studio revisions in Córtex.
+  Trace a fact through assertions and retractions, and check its membership
+  in the original RDF snapshot independently of the workspace.
+
+### Security and distribution
+
+- Reject JWTs when the verifier has no configured key. Check both witness
+  transports and audit generated registry archives independently.
+- Keep the Córtex crate on hold while the registry dependency graph contains
+  the unmaintained paste macro (RUSTSEC-2024-0436). The locked source and
+  binary builds use the pinned if-watch revision.
+
 ## [0.12.0] - 2026-12-26
 
 **Signed graph revisions and native RDF exploration.** Córtex can query a

@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "aingle_cortex"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "aingle_graph",
  "aingle_ingest",

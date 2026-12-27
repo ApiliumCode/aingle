@@ -12,9 +12,8 @@
 
 <p align="center">
   <a href="https://github.com/ApiliumCode/aingle/actions/workflows/ci.yml"><img src="https://github.com/ApiliumCode/aingle/actions/workflows/ci.yml/badge.svg" alt="Build Status"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License"></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.83%2B-orange.svg" alt="Rust"></a>
-  <a href="https://github.com/ApiliumCode/mayros"><img src="https://img.shields.io/badge/Powers-Mayros%20AI-blueviolet?logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0id2hpdGUiPjxwYXRoIGQ9Ik0xMiAyQzYuNDggMiAyIDYuNDggMiAxMnM0LjQ4IDEwIDEwIDEwIDEwLTQuNDggMTAtMTBTMTcuNTIgMiAxMiAyem0wIDNjMS42NiAwIDMgMS4zNCAzIDNzLTEuMzQgMy0zIDMtMy0xLjM0LTMtMyAxLjM0LTMgMy0zem0wIDE0LjJjLTIuNSAwLTQuNzEtMS4yOC02LTMuMjIuMDMtMS45OSA0LTMuMDggNi0zLjA4IDEuOTkgMCA1Ljk3IDEuMDkgNiAzLjA4LTEuMjkgMS45NC0zLjUgMy4yMi02IDMuMjJ6Ii8+PC9zdmc+" alt="Powers Mayros AI"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Dual-blue.svg" alt="License"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.91%2B-orange.svg" alt="Rust"></a>
 </p>
 
 <p align="center">
@@ -25,6 +24,23 @@
 </p>
 
 ---
+
+## Try your first graph
+
+**What does Station 1 measure?** Open the seven-statement sample bundled with
+AIngle Studio and Córtex. All you need is Docker with Linux containers.
+
+```sh
+docker run -d --name aingle-studio --init --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:mode=1777,size=64m -p 127.0.0.1:48188:48188 -v aingle-studio-data:/data apilium/aingle-studio:0.13.0
+```
+
+Open [Studio on this computer](http://127.0.0.1:48188/) when the container is
+healthy. Select **Station 1** under **AIngle Lab**, then **Center and explore**.
+Follow `reads` to **Temperature**. Reload and try **Station 2** for **Pressure**.
+
+[Walkthrough and troubleshooting](docs/tutorials/getting-started.md) ·
+[Primera prueba en español](docs/tutorials/es/getting-started.md) ·
+[Docker Hub](https://hub.docker.com/r/apilium/aingle-studio)
 
 ## Why AIngle?
 
@@ -363,18 +379,25 @@ certificates. QUIC identities are configured separately.
 
 ## Getting Started
 
-### Quick Start
+### Build Córtex from source
+
+For the visual walkthrough, [run Studio](#try-your-first-graph). For a native
+Córtex binary, build from the locked workspace or use the
+[release archives](https://github.com/ApiliumCode/aingle/releases).
+The 0.13.0 Córtex crate is on hold because the registry package restores
+an unmaintained dependency. See the [release notes](CHANGELOG.md).
 
 ```bash
 # Clone
 git clone https://github.com/ApiliumCode/aingle.git
 cd aingle
 
-# Build
-cargo build --workspace --release
+# Build the API server with its default features
+cargo build --locked --release -p aingle_cortex --bin aingle-cortex
+./target/release/aingle-cortex --version
 
 # Build with clustering support
-cargo build -p aingle_cortex --features cluster --release
+cargo build --locked -p aingle_cortex --features cluster --release
 
 # Test
 cargo test --workspace
@@ -385,21 +408,19 @@ cargo doc --workspace --no-deps --open
 
 ### Prerequisites
 
-- **Rust** 1.83 or later
+- **Rust** 1.91 minimum. This checkout and CI use 1.97.0.
 - **libsodium-dev** (cryptography)
 - **libssl-dev** (TLS)
-- **pkg-config**
+- **pkg-config**, **clang**, **cmake** and **protoc** for native builds
 
 ### Run Examples
 
 ```bash
 # Deep Context - Semantic Git
-cd examples/deep_context
-cargo run --release -- --help
+cargo run --manifest-path examples/deep_context/Cargo.toml --release -- --help
 
 # Semantic Compliance - AML/KYC
-cd examples/semantic_compliance
-cargo run --release -- --help
+cargo run --manifest-path examples/semantic_compliance/Cargo.toml --release -- --help
 ```
 
 ---
@@ -408,7 +429,7 @@ cargo run --release -- --help
 
 | Guide | Description |
 |-------|-------------|
-| [Getting Started](docs/tutorials/getting-started.md) | Build your first AIngle application |
+| [Getting Started](docs/tutorials/getting-started.md) | Follow a relationship in Studio and verify the result |
 | [IoT Networks](docs/tutorials/iot-sensor-network.md) | Deploy sensors with edge intelligence |
 | [Kaneru](docs/tutorials/ai-powered-app.md) | Add autonomous decision-making |
 | [Semantic Queries](docs/tutorials/semantic-queries.md) | Master GraphQL and SPARQL |
@@ -585,8 +606,6 @@ We welcome contributions from the community.
 4. Ensure all tests pass: `cargo test --workspace`
 5. Format code: `cargo fmt --all`
 6. Submit a pull request
-
-See our [contribution guidelines](CONTRIBUTING.md) for details.
 
 ---
 
