@@ -49,7 +49,11 @@ The operator selects up to eight subject IRIs, four remote peers and
 the same revision. The local temporal index reads up to 64 outgoing facts
 per subject at one revision. The registered index returns up to 192 facts
 in a single read, filtering on fixed predicates for longer patterns.
-The host checks grants again after evaluation. Missing or expired grants,
+Studio can reuse the verified bytes of an immutable grant for up to 60
+seconds within the same workspace, keyed by reader, peer and grant ID.
+The host checks grants again with every owner after evaluation, including
+when all the bytes were already present. No decision to authorize a
+read is cached. Missing or expired grants,
 inconsistent revisions and limit violations invalidate the whole result.
 
 For longer patterns Córtex builds transient forward and reverse lookup

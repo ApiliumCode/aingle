@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-27
+
 - Plan connected federated joins over up to six triple patterns. Batch
   reads of selected subjects and return the source of each matched edge.
 - Share one signed subject revision with an authorized libp2p peer for up
