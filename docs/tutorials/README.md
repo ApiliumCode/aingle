@@ -7,16 +7,8 @@ Welcome to the AIngle tutorials collection. These tutorials will guide you from 
 ## Main Tutorials (Recommended order)
 
 ### 1. [Getting Started](./getting-started.md)
-**Time:** 30-45 minutes | **Level:** Beginner
 
-Learn the fundamentals of AIngle:
-- Installation and configuration
-- Create your first node
-- Connect to the network
-- Create and query entries in the DAG
-- Basic troubleshooting
-
-**Start here if you're new to AIngle.**
+Start Studio with Docker, follow two relationships and check what each station measures. Includes expected results and troubleshooting.
 
 ---
 
@@ -135,7 +127,7 @@ Smart contracts in AIngle
 
 | Tutorial | Main Concepts |
 |----------|---------------|
-| Getting Started | Nodes, DAG, Entries, Hash, mDNS, Gossip |
+| Getting Started | Studio, RDF, graph and table views |
 | IoT Sensor Network | CoAP, Minimal node, Power modes, Batch readings |
 | AI-Powered App | Kaneru, Q-Learning, Hierarchical goals, Anomaly detection |
 | Semantic Queries | REST API, GraphQL, SPARQL, WebSocket, Filtering |
@@ -144,50 +136,17 @@ Smart contracts in AIngle
 
 ---
 
-## General Prerequisites
+## What to install
 
-### Required Software:
-- **Rust**: 1.70 or higher
-- **Cargo**: Rust package manager
-- **Git**: To clone the repository
-- **Modern browser**: Chrome, Firefox, or Safari (for visualization)
+The [first walkthrough](getting-started.md) requires Docker with Linux containers and a browser. Studio includes Córtex and the sample data.
 
-### Recommended Knowledge:
-- **Basic**: Basic Rust, command line
-- **Intermediate**: Networking concepts, REST APIs, JSON
-- **Advanced**: Machine learning, cryptography, distributed protocols
-
-### Minimum Hardware:
-- **RAM**: 2 GB (4 GB recommended)
-- **Disk**: 1 GB free space
-- **CPU**: Any modern processor (64-bit)
-- **Network**: Internet connection (to download dependencies)
-
----
-
-## Installation
-
-Before starting any tutorial, install AIngle:
-
-```bash
-# Clone repository
-git clone https://github.com/ApiliumCode/aingle.git
-cd aingle
-
-# Build project
-cargo build --release
-
-# Verify installation
-./target/release/aingle --version
-```
-
----
+For tutorials that build from source, see the [engine instructions](../../README.md#getting-started). The workspace requires Rust 1.91 or later and CI uses 1.97.0.
 
 ## Support and Resources
 
 ### Documentation:
 - [Architecture](../architecture/overview.md)
-- [API Reference](../api/README.md)
+- [Córtex](../../crates/aingle_cortex/README.md)
 - [Core Testing](../core_testing.md)
 
 ### Example Code:

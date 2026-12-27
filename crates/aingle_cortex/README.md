@@ -12,21 +12,17 @@
 
 <p align="center">
   <a href="https://github.com/ApiliumCode/aingle/actions/workflows/ci.yml"><img src="https://github.com/ApiliumCode/aingle/actions/workflows/ci.yml/badge.svg" alt="Build Status"></a>
-  <a href="../LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License"></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.70%2B-orange.svg" alt="Rust"></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-Dual-blue.svg" alt="License"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.91%2B-orange.svg" alt="Rust"></a>
 </p>
 
-<p align="center">
-  <a href="#enterprise-solutions">Solutions</a> •
-  <a href="#key-capabilities">Capabilities</a> •
-  <a href="#getting-started">Get Started</a> •
-  <a href="https://apilium.com">Website</a>
-</p>
+# AIngle Córtex
 
----
+Córtex serves the RDF index and signed workspace history. The default build
+supports REST and SPARQL. Enable the `graphql` feature for GraphQL.
 
-# AIngle Cortex
-
-See [signed revisions and optional Córtex witnesses](WITNESSES.md) for user signatures, immutable Sled workspaces and the mutual TLS receipt protocol.
-
-This crate provides the Cortex API gateway for the AIngle framework, offering a unified interface for interacting with the AIngle network via REST, GraphQL, and SPARQL.
+- [Try the Studio example](../../docs/tutorials/getting-started.md) or
+  [follow it in Spanish](../../docs/tutorials/es/getting-started.md).
+- [Build the server from the locked workspace](../../README.md#getting-started).
+- [Configure signed revisions and optional witnesses](WITNESSES.md).
+- [Check release availability](../../CHANGELOG.md) before choosing a distribution.

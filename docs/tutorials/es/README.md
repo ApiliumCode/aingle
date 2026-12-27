@@ -7,16 +7,8 @@ Bienvenido a la colección de tutoriales de AIngle. Estos tutoriales te guiarán
 ## Tutoriales principales (Recomendado seguir en orden)
 
 ### 1. [Inicio Rápido](./getting-started.md)
-**Tiempo:** 30-45 minutos | **Nivel:** Principiante
 
-Aprende los fundamentos de AIngle:
-- Instalación y configuración
-- Crear tu primer nodo
-- Conectar a la red
-- Crear y consultar entradas en el DAG
-- Troubleshooting básico
-
-**Empieza aquí si eres nuevo en AIngle.**
+Abre Studio con Docker, explora dos estaciones y comprueba qué mide cada una. Incluye los resultados esperados y cómo volver a entrar.
 
 ---
 
@@ -135,7 +127,7 @@ Contratos inteligentes en AIngle
 
 | Tutorial | Conceptos principales |
 |----------|----------------------|
-| Getting Started | Nodos, DAG, Entries, Hash, mDNS, Gossip |
+| Getting Started | Studio, RDF, vistas de grafo y tabla |
 | IoT Sensor Network | CoAP, Minimal node, Power modes, Batch readings |
 | AI-Powered App | Kaneru, Q-Learning, Hierarchical goals, Anomaly detection |
 | Semantic Queries | REST API, GraphQL, SPARQL, WebSocket, Filtering |
@@ -144,50 +136,17 @@ Contratos inteligentes en AIngle
 
 ---
 
-## Prerrequisitos generales
+## Qué instalar
 
-### Software requerido:
-- **Rust**: 1.70 o superior
-- **Cargo**: Gestor de paquetes de Rust
-- **Git**: Para clonar el repositorio
-- **Navegador moderno**: Chrome, Firefox, o Safari (para visualización)
+Para la [primera prueba](getting-started.md) solo necesitas Docker con contenedores Linux y un navegador. Studio incluye Córtex y los datos de ejemplo.
 
-### Conocimientos recomendados:
-- **Básico**: Rust básico, línea de comandos
-- **Intermedio**: Conceptos de redes, APIs REST, JSON
-- **Avanzado**: Aprendizaje automático, criptografía, protocolos distribuidos
-
-### Hardware mínimo:
-- **RAM**: 2 GB (4 GB recomendado)
-- **Disco**: 1 GB de espacio libre
-- **CPU**: Cualquier procesador moderno (64-bit)
-- **Red**: Conexión a internet (para descargar dependencias)
-
----
-
-## Instalación
-
-Antes de comenzar cualquier tutorial, instala AIngle:
-
-```bash
-# Clonar repositorio
-git clone https://github.com/ApiliumCode/aingle.git
-cd aingle
-
-# Compilar proyecto
-cargo build --release
-
-# Verificar instalación
-./target/release/aingle --version
-```
-
----
+Para los tutoriales que compilan código, consulta la [guía del motor](../../../README.md#getting-started). El espacio de trabajo requiere Rust 1.91 como mínimo y utiliza 1.97.0 en CI.
 
 ## Soporte y recursos
 
 ### Documentación:
 - [Arquitectura](../../architecture/overview.md)
-- [API Reference](../../api/README.md)
+- [Córtex](../../../crates/aingle_cortex/README.md)
 - [Core Testing](../../core_testing.md)
 
 ### Código de ejemplo:
