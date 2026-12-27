@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Plan connected federated joins over up to six triple patterns. Batch
+  reads of selected subjects and return the source of each matched edge.
 - Share one signed subject revision with an authorized libp2p peer for up
   to 15 minutes. Evaluate bounded SPARQL joins over independent revisions
   and keep the original DAGs unchanged.

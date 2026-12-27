@@ -12,6 +12,10 @@ pub(super) enum Request {
     IndexFact {
         terms: [String; 3],
     },
+    IndexSlice {
+        subjects: Vec<String>,
+        predicates: Option<Vec<String>>,
+    },
     IndexFrame {
         subject: Option<String>,
         #[serde(default)]
@@ -124,6 +128,49 @@ impl Snapshot {
                     _ => false,
                 };
                 Some(json!({"present":present}))
+            }
+            Request::IndexSlice {
+                subjects,
+                predicates,
+            } => {
+                if subjects.is_empty()
+                    || subjects.len() > 8
+                    || predicates.as_ref().is_some_and(|p| p.len() > 6)
+                {
+                    return None;
+                }
+                let ids = subjects
+                    .iter()
+                    .filter_map(|s| self.id(s))
+                    .collect::<std::collections::BTreeSet<_>>();
+                let columns = predicates.map(|names| {
+                    names
+                        .iter()
+                        .filter_map(|p| self.id(p))
+                        .collect::<std::collections::BTreeSet<_>>()
+                });
+                let mut rows = Vec::new();
+                let mut bytes = 0;
+                for (&p, c) in &self.columns {
+                    if columns.as_ref().is_some_and(|ps| !ps.contains(&p)) {
+                        continue;
+                    }
+                    for &s in &ids {
+                        let found = postings(c.rows(false), s);
+                        if rows.len() + found.len() > 192 {
+                            return Some(json!({"overflow":true}));
+                        }
+                        for &v in found {
+                            let row = [self.text(s), self.text(p), self.text(v as u32)];
+                            bytes += row.iter().map(|t| t.len()).sum::<usize>();
+                            if bytes > 1_000_000 {
+                                return Some(json!({"overflow":true}));
+                            }
+                            rows.push(row);
+                        }
+                    }
+                }
+                Some(json!({"rows":rows,"overflow":false}))
             }
             Request::IndexFrame { subject, offset } => {
                 if !offset.is_multiple_of(8) {

@@ -8,6 +8,38 @@ use oxrdf::{Dataset, GraphName, NamedNode, Quad, Term};
 use spareval::{QueryEvaluator, QueryResults};
 use spargebra::algebra::GraphPattern as G;
 
+mod route;
+
+fn plan(query: &spargebra::Query) -> Result<Option<route::Plan<'_>>, StatusCode> {
+    let spargebra::Query::Select {
+        dataset: None,
+        pattern:
+            G::Slice {
+                inner,
+                start: 0,
+                length: Some(n @ 1..=100),
+            },
+        ..
+    } = query
+    else {
+        return Err(BAD);
+    };
+    match patterns(inner) {
+        Some(1..=2) => Ok(None),
+        Some(3..=6) => route::Plan::new(inner, *n).map(Some),
+        _ => Err(BAD),
+    }
+}
+
+pub(super) fn explain(text: &str) -> Result<Value, StatusCode> {
+    if text.len() > 4096 {
+        return Err(BAD);
+    }
+    let query = crate::sparql::parse_sparql(text).map_err(|_| BAD)?.query;
+    let route = plan(&query)?;
+    Ok(json!({"predicates":route.map(|p|p.predicates())}))
+}
+
 fn patterns(g: &G) -> Option<usize> {
     match g {
         G::Bgp { patterns } if !patterns.is_empty() => Some(patterns.len()),
@@ -26,26 +58,12 @@ pub(super) fn run(
         return Err(BAD);
     }
     let query = crate::sparql::parse_sparql(text).map_err(|_| BAD)?.query;
-    let spargebra::Query::Select {
-        dataset: None,
-        pattern:
-            G::Slice {
-                inner,
-                start: 0,
-                length: Some(1..=100),
-            },
-        ..
-    } = &query
-    else {
-        return Err(BAD);
-    };
-    if !matches!(patterns(inner), Some(1..=2)) {
-        return Err(BAD);
-    }
+    let route = plan(&query)?;
+    let mut edges = Vec::new();
     let mut ds = Dataset::new();
     for (i, (graph, triples)) in graphs.into_iter().enumerate() {
         let name = NamedNode::new(graph).map_err(|_| BAD)?;
-        for [s, p, o] in triples {
+        for (rank, [s, p, o]) in triples.into_iter().enumerate() {
             let subject = s.parse::<NamedNode>().map_err(|_| BAD)?;
             let predicate = p.parse::<NamedNode>().map_err(|_| BAD)?;
             let mut object = o.parse::<Term>().map_err(|_| BAD)?;
@@ -54,11 +72,23 @@ pub(super) fn run(
                     .map_err(|_| BAD)?
                     .into();
             }
+            if route.is_some() {
+                edges.push(route::Edge {
+                    from: subject.into(),
+                    predicate,
+                    to: object,
+                    source: (name.as_str().into(), rank),
+                });
+                continue;
+            }
             let mut q = Quad::new(subject, predicate, object, name.clone());
             ds.insert(&q);
             q.graph_name = GraphName::DefaultGraph;
             ds.insert(&q);
         }
+    }
+    if let Some(route) = route {
+        return route.execute(edges);
     }
     let QueryResults::Solutions(answers) = QueryEvaluator::new()
         .prepare(&query)
@@ -109,6 +139,83 @@ mod tests {
                 .unwrap()
                 .len(),
             2
+        );
+    }
+    #[test]
+    fn bounded_route_returns_signed_input_positions() {
+        let row = |s: &str, p: &str, o: &str| {
+            [
+                format!("<urn:{s}>"),
+                format!("<urn:{p}>"),
+                format!("<urn:{o}>"),
+            ]
+        };
+        let graphs = BTreeMap::from([
+            (
+                "urn:index".into(),
+                vec![row("doc", "by", "a"), row("doc", "by", "other")],
+            ),
+            (
+                "urn:peer".into(),
+                vec![row("a", "at", "lab"), row("lab", "in", "city")],
+            ),
+            ("urn:local".into(), vec![row("city", "country", "es")]),
+        ]);
+        let q="SELECT ?end WHERE { <urn:doc> <urn:by> ?a . ?a <urn:at> ?b . ?b <urn:in> ?c . ?c <urn:country> ?end } LIMIT 10";
+        let result = run(q, graphs.clone()).unwrap();
+        assert_eq!(result["rows"], json!([["<urn:es>"]]));
+        assert_eq!(
+            result["routes"][0],
+            json!([
+                ["urn:index", 0],
+                ["urn:peer", 0],
+                ["urn:peer", 1],
+                ["urn:local", 0]
+            ])
+        );
+        assert_eq!(
+            run(&q.replace("urn:country", "urn:unknown"), graphs).unwrap()["rows"],
+            json!([])
+        );
+    }
+    #[test]
+    fn joins_are_bounded_and_keep_sparql_bag_semantics() {
+        let q = "SELECT ?x WHERE { ?x <urn:a> ?y . ?y <urn:b> ?y . ?y <urn:c> ?last } LIMIT 10";
+        let row = |s: &str, p: &str, o: &str| {
+            [
+                format!("<urn:{s}>"),
+                format!("<urn:{p}>"),
+                format!("<urn:{o}>"),
+            ]
+        };
+        let g = BTreeMap::from([
+            (
+                "urn:one".into(),
+                vec![
+                    row("0", "a", "1"),
+                    row("1", "b", "1"),
+                    row("1", "b", "2"),
+                    row("1", "c", "3"),
+                    row("1", "c", "4"),
+                ],
+            ),
+            ("urn:two".into(), vec![row("1", "c", "3")]),
+        ]);
+        assert_eq!(
+            run(q, g.clone()).unwrap()["rows"],
+            json!([["<urn:0>"], ["<urn:0>"]])
+        );
+        assert_eq!(
+            run(&q.replace("SELECT", "SELECT DISTINCT"), g).unwrap()["rows"],
+            json!([["<urn:0>"]])
+        );
+        assert!(
+            explain("SELECT * WHERE {?a <urn:p> ?b . ?b <urn:q> ?c . ?z <urn:r> ?t} LIMIT 2")
+                .is_err()
+        );
+        assert_eq!(
+            explain(q).unwrap()["predicates"],
+            json!(["<urn:a>", "<urn:b>", "<urn:c>"])
         );
     }
     #[test]

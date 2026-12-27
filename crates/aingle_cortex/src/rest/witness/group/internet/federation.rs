@@ -103,6 +103,10 @@ pub(crate) enum Action {
         id: String,
     },
     #[cfg(feature = "sparql")]
+    Plan {
+        query: String,
+    },
+    #[cfg(feature = "sparql")]
     Select {
         query: String,
         graphs: BTreeMap<String, Vec<[String; 3]>>,
@@ -132,6 +136,10 @@ pub(crate) async fn handle(
     Extension(cache): Extension<temporal::Cache>,
     Json(input): Json<Action>,
 ) -> Result<Json<Value>, StatusCode> {
+    #[cfg(feature = "sparql")]
+    if let Action::Plan { query } = input {
+        return select::explain(&query).map(Json);
+    }
     #[cfg(feature = "sparql")]
     if let Action::Select { query, graphs } = input {
         return tokio::task::spawn_blocking(move || select::run(&query, graphs))
@@ -239,7 +247,7 @@ pub(crate) async fn handle(
             json!(g)
         }
         #[cfg(feature = "sparql")]
-        Action::Select { .. } => unreachable!(),
+        Action::Select { .. } | Action::Plan { .. } => unreachable!(),
     };
     Ok(Json(result))
 }

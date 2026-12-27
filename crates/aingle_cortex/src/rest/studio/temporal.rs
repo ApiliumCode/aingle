@@ -339,6 +339,11 @@ impl Index {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Query {
+    Slice {
+        base: String,
+        target: String,
+        subjects: Vec<String>,
+    },
     Frame {
         base: String,
         target: String,
@@ -374,6 +379,7 @@ pub(crate) async fn query(
 ) -> Result<Json<Value>> {
     let base = match &input {
         Query::Resolve { base, .. }
+        | Query::Slice { base, .. }
         | Query::Frame { base, .. }
         | Query::Compare { base, .. }
         | Query::Lineage { base, .. } => base.clone(),
@@ -386,6 +392,36 @@ pub(crate) async fn query(
         return Err(err);
     }
     let mut reply = match input {
+        Query::Slice {
+            target, subjects, ..
+        } => {
+            if subjects.is_empty()
+                || subjects.len() > 8
+                || subjects.iter().any(|s| s.is_empty() || s.len() > 1024)
+                || subjects.iter().collect::<HashSet<_>>().len() != subjects.len()
+            {
+                return Err(invalid());
+            }
+            let rev = index.revision(&target)?;
+            let mut rows = Vec::new();
+            for subject in subjects {
+                let mut offset = 0;
+                loop {
+                    let page = index.frame(rev, Some(&subject), offset)?;
+                    if page["total"].as_u64().ok_or_else(invalid)? > 64 || rows.len() >= 512 {
+                        return Ok(Json(
+                            json!({"overflow":true,"base":base,"target":target,"signer":key.public_key_hex(),"native":true}),
+                        ));
+                    }
+                    rows.extend_from_slice(page["rows"].as_array().ok_or_else(invalid)?);
+                    if page["next"].is_null() {
+                        break;
+                    }
+                    offset += 8;
+                }
+            }
+            json!({"target":target,"rows":rows,"overflow":false})
+        }
         Query::Frame {
             target,
             subject,

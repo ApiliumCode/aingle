@@ -321,7 +321,8 @@ pub(crate) async fn explore(
         // A combined view may contain extra facts. Never attribute those to
         // the signed base registration, even when both terms exist there.
         match req {
-            super::explore::Request::IndexFrame { .. }
+            super::explore::Request::IndexSlice { .. }
+            | super::explore::Request::IndexFrame { .. }
             | super::explore::Request::IndexFact { .. } => mount.db.explore(req),
             _ => db.explore(req),
         }
