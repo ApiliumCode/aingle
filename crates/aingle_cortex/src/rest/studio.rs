@@ -31,6 +31,7 @@ use std::{
 };
 
 mod policy;
+mod temporal;
 
 fn invalid() -> Error {
     Error::InvalidInput("Invalid Studio revision or archive".into())
@@ -57,6 +58,10 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
             );
         }
         routes = routes
+            .route(
+                "/api/v1/studio/temporal",
+                post(temporal::query).layer(axum::Extension(temporal::Cache::default())),
+            )
             .route("/api/v1/studio/revision", post(commit))
             .route(
                 "/api/v1/studio/witnesses",

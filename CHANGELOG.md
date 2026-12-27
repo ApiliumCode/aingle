@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- Read historical pages and compare signed Studio revisions in Córtex.
+  Trace a fact through assertions and retractions, and check its membership
+  in the original RDF snapshot independently of the workspace.
+
 ## [0.12.0] - 2026-12-26
 
 **Signed graph revisions and native RDF exploration.** Córtex can query a

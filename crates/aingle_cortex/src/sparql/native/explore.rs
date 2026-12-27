@@ -9,6 +9,14 @@ use serde_json::{json, Value};
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
+    IndexFact {
+        terms: [String; 3],
+    },
+    IndexFrame {
+        subject: Option<String>,
+        #[serde(default)]
+        offset: usize,
+    },
     Overview {
         #[serde(default)]
         offset: usize,
@@ -107,6 +115,50 @@ impl Snapshot {
 
     pub(super) fn explore(&self, request: Request) -> Option<Value> {
         match request {
+            Request::IndexFact { terms: [s, p, o] } => {
+                let present = match (self.id(&s), self.id(&p), self.id(&o)) {
+                    (Some(s), Some(p), Some(o)) => self
+                        .rows(p, false)
+                        .binary_search(&((u64::from(s) << 32) | u64::from(o)))
+                        .is_ok(),
+                    _ => false,
+                };
+                Some(json!({"present":present}))
+            }
+            Request::IndexFrame { subject, offset } => {
+                if !offset.is_multiple_of(8) {
+                    return None;
+                }
+                let filter = match subject.as_deref() {
+                    None => None,
+                    Some(term) => match self.id(term) {
+                        Some(id) => Some(id),
+                        None => {
+                            return Some(json!({"total":0,"offset":offset,"next":null,"rows":[]}))
+                        }
+                    },
+                };
+                let (mut skip, mut total) = (offset, 0);
+                let mut rows = Vec::new();
+                // Use PSO column lengths and binary searches even at the last page.
+                for (&p, c) in &self.columns {
+                    let page = c.rows(false);
+                    let list = filter.map_or(page, |id| postings(page, id));
+                    total += list.len();
+                    for &pair in list.iter().skip(skip).take(8 - rows.len()) {
+                        rows.push([
+                            self.text((pair >> 32) as u32),
+                            self.text(p),
+                            self.text(pair as u32),
+                        ]);
+                    }
+                    skip = skip.saturating_sub(list.len());
+                }
+                let end = offset.saturating_add(rows.len());
+                Some(
+                    json!({"total":total,"offset":offset,"next":(end<total).then_some(end),"rows":rows}),
+                )
+            }
             Request::RdfRoute { steps, rank, label } => {
                 super::route::path(self, steps, rank, label)
             }
