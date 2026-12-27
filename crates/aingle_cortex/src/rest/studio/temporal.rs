@@ -11,10 +11,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-pub(super) type Cache = Arc<Mutex<Index>>;
+pub(crate) type Cache = Arc<Mutex<Index>>;
 
 #[derive(Default)]
-pub(super) struct Index {
+pub(crate) struct Index {
     hashes: Vec<String>,
     revisions: HashMap<String, usize>,
     seq: u64,
@@ -252,7 +252,7 @@ impl Index {
             })
             .collect::<Vec<_>>();
         Ok(
-            json!({"target":self.hashes[rev],"total":total,"offset":offset,"next":(end<total).then_some(end),"rows":rows}),
+            json!({"target":self.hashes[rev],"ordinal":rev,"total":total,"offset":offset,"next":(end<total).then_some(end),"rows":rows}),
         )
     }
 
@@ -338,7 +338,7 @@ impl Index {
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Query {
+pub(crate) enum Query {
     Frame {
         base: String,
         target: String,
@@ -367,7 +367,7 @@ pub(super) enum Query {
     },
 }
 
-pub(super) async fn query(
+pub(crate) async fn query(
     State(state): State<AppState>,
     Extension(cache): Extension<Cache>,
     Json(input): Json<Query>,

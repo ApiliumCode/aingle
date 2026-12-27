@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Share one signed subject revision with an authorized libp2p peer for up
+  to 15 minutes. Evaluate bounded SPARQL joins over independent revisions
+  and keep the original DAGs unchanged.
+
 - Read historical pages and compare signed Studio revisions in Córtex.
   Trace a fact through assertions and retractions, and check its membership
   in the original RDF snapshot independently of the workspace.

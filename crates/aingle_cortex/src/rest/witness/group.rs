@@ -461,6 +461,10 @@ impl Status {
     }
     fn freeze(&self, receipt: &Receipt) {
         self.conflict.store(true, Ordering::Release);
+        #[cfg(feature = "witness-internet")]
+        if let Some(net) = &self.network {
+            net.clear_grants();
+        }
         if serde_json::to_vec(receipt)
             .ok()
             .and_then(|b| fs::write(self.directory.join("conflict.json"), b).ok())
