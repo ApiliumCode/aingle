@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.13.0] - 2026-12-28
+## [0.13.0] - 2026-12-27
 
 **Signed history and federated queries.** Inspect the origin of a relationship
 across revisions and query selected subjects shared by independent Córtex
