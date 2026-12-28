@@ -13,6 +13,50 @@ use tokio::sync::Mutex;
 
 pub(crate) type Cache = Arc<Mutex<Index>>;
 
+const LABEL: &str = "http://www.w3.org/2000/01/rdf-schema#label";
+const SHAPE: &str = "urn:aingle:studio:shacl";
+
+#[derive(Clone, Copy, Default)]
+struct Summary {
+    bytes: usize,
+    shapes: usize,
+    duplicate_labels: usize,
+}
+
+impl Summary {
+    // The bridge budgets 128 bytes per live fact plus the displayed ID and
+    // JSON whitespace. Include source metadata for a conservative estimate.
+    fn update(
+        &mut self,
+        row: &TripleInsertPayload,
+        labels: &mut HashMap<String, usize>,
+        add: bool,
+    ) -> Result<()> {
+        let bytes = serde_json::to_vec(row).map_err(|_| invalid())?.len() + 128 + 80;
+        if add {
+            self.bytes += bytes;
+        } else {
+            self.bytes -= bytes;
+        }
+        match row.predicate.as_str() {
+            SHAPE if add => self.shapes += 1,
+            SHAPE => self.shapes -= 1,
+            LABEL => {
+                let count = labels.entry(row.subject.clone()).or_default();
+                if add {
+                    self.duplicate_labels += usize::from(*count > 0);
+                    *count += 1;
+                } else {
+                    *count -= 1;
+                    self.duplicate_labels -= usize::from(*count > 0);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Index {
     hashes: Vec<String>,
@@ -24,6 +68,8 @@ pub(crate) struct Index {
     subjects: HashMap<String, Ranks>,
     changes: Vec<Vec<TripleId>>,
     history: HashMap<TripleId, Vec<(usize, Option<usize>)>>,
+    summaries: Vec<Summary>,
+    labels: HashMap<String, usize>,
 }
 
 struct Fact {
@@ -132,6 +178,7 @@ impl Index {
                     if self.at(&id, rev).is_some() {
                         continue;
                     }
+                    self.summaries[rev].update(row, &mut self.labels, true)?;
                     let pos = self.rows.len();
                     let subject = self.subjects.entry(row.subject.clone()).or_default();
                     self.rows.push(Fact {
@@ -156,6 +203,7 @@ impl Index {
                         continue;
                     };
                     let fact = &self.rows[pos];
+                    self.summaries[rev].update(&fact.wire, &mut self.labels, false)?;
                     self.all.retire(pos, rev);
                     self.subjects
                         .get_mut(&fact.wire.subject)
@@ -177,13 +225,14 @@ impl Index {
         Ok(())
     }
 
-    fn extend(&mut self, graph: &GraphDB, key: &DagVerifyingKey, base: &str) -> Result<()> {
+    fn extend(
+        &mut self,
+        graph: &GraphDB,
+        key: &DagVerifyingKey,
+        mut cursor: DagActionHash,
+    ) -> Result<()> {
         let dag = graph.dag_store().ok_or_else(invalid)?;
-        let tips = dag.tips()?;
-        if tips.len() != 1 || tips[0].to_hex() != base {
-            return Err(invalid());
-        }
-        let mut cursor = tips[0];
+        let start = self.hashes.len();
         let mut suffix = Vec::new();
         while self.hashes.last() != Some(&cursor.to_hex()) {
             if suffix.len() >= dag.action_count() {
@@ -223,12 +272,24 @@ impl Index {
             }
             self.seq = a.seq;
             self.changes.push(Vec::new());
+            self.summaries
+                .push(self.summaries.last().copied().unwrap_or_default());
             self.change(rev, &a.payload)?;
             self.revisions.insert(hash.clone(), rev);
             self.hashes.push(hash);
         }
-        if self.all.prefix(self.rows.len(), self.hashes.len()) != graph.count() {
-            return Err(invalid());
+        // Sled's len() walks the entire tree. Check it once at bootstrap,
+        // then reconcile only IDs touched by the newly verified suffix.
+        if start == 0 {
+            if self.all.prefix(self.rows.len(), self.hashes.len()) != graph.count() {
+                return Err(invalid());
+            }
+        } else {
+            for id in self.changes[start..].iter().flatten() {
+                if self.at(id, self.hashes.len()).is_some() != graph.get(id)?.is_some() {
+                    return Err(invalid());
+                }
+            }
         }
         Ok(())
     }
@@ -236,14 +297,24 @@ impl Index {
     fn revision(&self, hash: &str) -> Result<usize> {
         self.revisions.get(hash).copied().ok_or_else(invalid)
     }
-    fn frame(&self, rev: usize, subject: Option<&str>, offset: usize) -> Result<Value> {
-        if !offset.is_multiple_of(8) {
+    fn frame(
+        &self,
+        rev: usize,
+        subject: Option<&str>,
+        offset: usize,
+        limit: Option<usize>,
+    ) -> Result<Value> {
+        if limit.is_none() && !offset.is_multiple_of(8) {
+            return Err(invalid());
+        }
+        let limit = limit.unwrap_or(8);
+        if !(1..=512).contains(&limit) {
             return Err(invalid());
         }
         let empty = Ranks::default();
         let ranks = subject.map_or(&self.all, |s| self.subjects.get(s).unwrap_or(&empty));
         let total = ranks.prefix(ranks.slots.len(), rev);
-        let end = offset.saturating_add(8).min(total);
+        let end = offset.saturating_add(limit).min(total);
         let rows = (offset..end)
             .map(|rank| {
                 let f = &self.rows[ranks.select(rank, rev)];
@@ -251,9 +322,74 @@ impl Index {
                   "id":f.id.to_hex(),"origin":self.hashes[f.born]})
             })
             .collect::<Vec<_>>();
-        Ok(
-            json!({"target":self.hashes[rev],"ordinal":rev,"total":total,"offset":offset,"next":(end<total).then_some(end),"rows":rows}),
-        )
+        let summary = self.summaries[rev];
+        Ok(json!({
+            "target":self.hashes[rev],"ordinal":rev,"total":total,"offset":offset,
+            "next":(end<total).then_some(end),"rows":rows,"paged":true,
+            "estimatedBytes":summary.bytes, "hasShapes":summary.shapes > 0
+        }))
+    }
+
+    // Resolve only the requested IDs and labels. Keep input order for the
+    // user's signed challenge. The submitted revision still goes through
+    // the full authorization, signature and atomic commit path.
+    fn preview(&self, insert: &[TripleInsertPayload], remove: &[String]) -> Result<Value> {
+        if insert.len() > MAX_CHANGE || remove.len() > MAX_CHANGE {
+            return Err(invalid());
+        }
+        let rev = self.hashes.len() - 1;
+        let mut summary = self.summaries[rev];
+        let mut labels = HashMap::new();
+        let mut account = |row: &TripleInsertPayload, add| {
+            if row.predicate == LABEL {
+                labels
+                    .entry(row.subject.clone())
+                    .or_insert_with(|| self.labels.get(&row.subject).copied().unwrap_or_default());
+            }
+            summary.update(row, &mut labels, add)
+        };
+        let mut requested = HashSet::new();
+        let mut indices = Vec::new();
+        let mut add = Vec::new();
+        for (i, row) in insert.iter().enumerate() {
+            validate_insert(row)?;
+            let id = identity(row)?;
+            if requested.insert(id.clone()) && self.at(&id, rev).is_none() {
+                account(row, true)?;
+                indices.push(i);
+                add.push(row);
+            }
+        }
+        let mut removed = Vec::new();
+        let mut seen = HashSet::new();
+        for raw in remove {
+            if !raw.is_ascii() || !seen.insert(raw) {
+                return Err(invalid());
+            }
+            let id = TripleId::from_hex(raw).ok_or_else(invalid)?;
+            if id.to_hex() != *raw {
+                return Err(invalid());
+            }
+            let pos = self.at(&id, rev).ok_or_else(invalid)?;
+            if requested.contains(&id) {
+                continue;
+            }
+            // Count the effective operations after deduplication, exactly
+            // as they would be submitted to the signed revision handler.
+            if add.len() + removed.len() >= MAX_CHANGE {
+                return Err(invalid());
+            }
+            let row = &self.rows[pos].wire;
+            account(row, false)?;
+            removed.push(json!({"id":raw,"subject":row.subject,"predicate":row.predicate,"object":row.object}));
+        }
+        Ok(json!({
+            "total":self.all.prefix(self.rows.len(),rev),
+            "add":add, "addIndices":indices, "remove":removed,
+            "duplicates":insert.len()-add.len(), "estimatedBytes":summary.bytes,
+            "hasShapes":self.summaries[rev].shapes > 0 || summary.shapes > 0,
+            "labelConflict":summary.duplicate_labels > 0
+        }))
     }
 
     fn lineage(&self, rev: usize, id: &TripleId) -> Result<Value> {
@@ -350,6 +486,12 @@ pub(crate) enum Query {
         subject: Option<String>,
         #[serde(default)]
         offset: usize,
+        limit: Option<usize>,
+    },
+    Preview {
+        base: String,
+        insert: Vec<TripleInsertPayload>,
+        remove: Vec<String>,
     },
     Compare {
         base: String,
@@ -381,13 +523,18 @@ pub(crate) async fn query(
         Query::Resolve { base, .. }
         | Query::Slice { base, .. }
         | Query::Frame { base, .. }
+        | Query::Preview { base, .. }
         | Query::Compare { base, .. }
         | Query::Lineage { base, .. } => base.clone(),
     };
     let key = state.dag_signing_key.as_ref().ok_or_else(invalid)?;
     let mut index = cache.lock().await;
     let graph = state.graph.read().await;
-    if let Err(err) = index.extend(&graph, &key.verifying_key(), &base) {
+    let tips = graph.dag_store().ok_or_else(invalid)?.tips()?;
+    if tips.len() != 1 || tips[0].to_hex() != base {
+        return Err(invalid());
+    }
+    if let Err(err) = index.extend(&graph, &key.verifying_key(), tips[0]) {
         *index = Index::default();
         return Err(err);
     }
@@ -407,7 +554,7 @@ pub(crate) async fn query(
             for subject in subjects {
                 let mut offset = 0;
                 loop {
-                    let page = index.frame(rev, Some(&subject), offset)?;
+                    let page = index.frame(rev, Some(&subject), offset, None)?;
                     if page["total"].as_u64().ok_or_else(invalid)? > 64 || rows.len() >= 512 {
                         return Ok(Json(
                             json!({"overflow":true,"base":base,"target":target,"signer":key.public_key_hex(),"native":true}),
@@ -426,8 +573,10 @@ pub(crate) async fn query(
             target,
             subject,
             offset,
+            limit,
             ..
-        } => index.frame(index.revision(&target)?, subject.as_deref(), offset)?,
+        } => index.frame(index.revision(&target)?, subject.as_deref(), offset, limit)?,
+        Query::Preview { insert, remove, .. } => index.preview(&insert, &remove)?,
         Query::Compare {
             from,
             to,

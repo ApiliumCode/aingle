@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Page signed Studio revisions by insertion order or subject in Córtex.
+  Preview inserts and removals against the same revision before signing.
+  See [native projection and benchmarks](docs/studio-projection.md).
+
 ## [0.13.1] - 2026-12-28
 
 **Córtex registry package.** This patch applies to `aingle_cortex`.

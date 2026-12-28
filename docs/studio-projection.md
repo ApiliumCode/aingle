@@ -16,7 +16,7 @@ Projection verifies and replays the archive on head changes. The implementation 
 
 The running mount has no persistent checkpoint of its own for the writer. Studio verifies its persisted signer and head before mounting. Keep independent witnesses for rollback detection after loss of local state. A registration proof covers the base. Verify the writer archive separately to reproduce the additional facts. [Writer grants](studio-policy.md) apply when committing new revisions.
 
-## Historical reads in 0.13
+## Historical reads and editable pages
 
 The private writer endpoint `POST /api/v1/studio/temporal` requires the Studio token
 and the current signed head as `base`. Only the linear Studio workspace uses
@@ -26,8 +26,23 @@ sole tip and extend the in-memory index under a graph read lock. A stale base
 or inconsistent chain fails the read. The index is disposable and never
 writes to the DAG.
 
-- `frame` selects up to eight live facts at `target`, optionally by subject.
-  Offset is a zero-based rank in insertion order at that revision.
+- `frame` selects live facts at `target`, optionally filtered by outgoing
+  `subject`. Omit `limit` for the original eight-row pages with aligned offsets.
+  A response with `paged: true` supports an explicit `limit` from 1 to 512 and
+  any zero-based `offset` in signed insertion order. Send the same `base`,
+  `target` and subject with the returned `next` offset until it is null.
+  Restart on a stale base. Each row carries its ID and insertion `origin`.
+  The `total` counts matching live facts. The conservative `estimatedBytes`
+  and `hasShapes` describe the entire target revision.
+- `preview` takes the current `base`, an `insert` array of facts and a `remove`
+  array of live IDs. It returns the current `total`, ordered `add` and `remove`
+  rows, `duplicates`, projected `estimatedBytes`, `labelConflict` and `hasShapes`
+  (current or proposed). Use `addIndices` to select original input rows in
+  order, preserving provenance and field order when encoding the challenge.
+  A preview never writes. Validate applicable shapes before signing and
+  submit at most 50,000 combined changes to `studio/revision` at that base.
+  Retrying an already applied import against the new head filters existing
+  facts. Replaying a signed request against an old head is rejected.
 - `compare` compares the live sets at `from` and `to`. Reasserting the same
   fact changes its history even when the net set difference is empty.
 - `lineage` looks up a triple ID. `resolve` accepts its subject, predicate and
@@ -40,3 +55,39 @@ is checked by the running reader. The registration authenticates the
 snapshot digest and does not provide an independent signature per row.
 A signed workspace action and an optional witness receipt for its descendant
 head are separate pieces of evidence. A historical view is never a restore.
+
+## Reproduce the signed writer benchmark
+
+Use Python 3.11 or later in a fresh virtual environment. Check out
+[AIngle Studio](https://github.com/ApiliumCode/aingle-studio) alongside
+this repository. The script imports its local transport, enrollment and
+signature helpers. Use a trusted checkout and record both Git revisions.
+Playwright is imported by the Studio test helpers. No browser is launched.
+
+From the engine repository root, run the following commands. On Windows,
+append `.exe` to the binary path.
+
+```sh
+cargo build --locked --release -p aingle_cortex --bin aingle-cortex
+python -m pip install -r ../aingle-studio/tools/requirements.txt playwright==1.62.0 psutil==7.2.2
+python -B scripts/benchmark-studio.py target/release/aingle-cortex ../aingle-studio/tools --rows 1000000 > studio-scale.jsonl
+```
+
+The default stop is 50,000 facts. Pass `--rows 250000` or `--rows 1000000`
+for larger experimental runs. Each run starts a private loopback writer
+in a temporary directory with fresh keys. The script checks available RAM
+between batches and exits with status 2 and a `memory_guard` record if
+less than 4 GiB remains or writer RSS exceeds 6 GiB. Allow additional room
+for transient allocations. Run without other benchmarks or builds.
+
+The first JSON line identifies the binary by SHA-256. Each `load` line
+records a batch of 50,000 synthetic facts with 100 facts per subject.
+Cumulative `load_s` includes generation, preview, signing, durable commit
+and reading the first page of each new batch. It excludes the separate
+navigation and replacement checks. Each `measure` line reports writer RSS,
+the median and nearest-rank p95 of 100 warm HTTP reads alternating the first
+and last 128 rows, and one replacement latency including the refreshed page.
+The client also checks the previous revision and restores the original fact
+in a new signed revision. These figures cover the native writer and Python
+loopback client. Measure browser rendering, archival replay and projection
+separately. The Studio editing limits remain in force.

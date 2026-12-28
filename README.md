@@ -31,7 +31,7 @@
 AIngle Studio and Córtex. All you need is Docker with Linux containers.
 
 ```sh
-docker run -d --name aingle-studio --init --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:mode=1777,size=64m -p 127.0.0.1:48188:48188 -v aingle-studio-data:/data apilium/aingle-studio:0.13.0
+docker run -d --name aingle-studio --init --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:mode=1777,size=64m -p 127.0.0.1:48188:48188 -v aingle-studio-data:/data apilium/aingle-studio:0.13.1
 ```
 
 Open [Studio on this computer](http://127.0.0.1:48188/) when the container is

@@ -33,6 +33,8 @@ use std::{
 mod policy;
 pub(crate) mod temporal;
 
+const MAX_CHANGE: usize = 50_000;
+
 fn invalid() -> Error {
     Error::InvalidInput("Invalid Studio revision or archive".into())
 }
@@ -138,7 +140,7 @@ async fn commit_with_files(
     let tips = store.tips()?;
     if tips.len() != 1
         || tips[0].to_hex() != change.base
-        || change.insert.len() + change.remove.len() > 50000
+        || change.insert.len() + change.remove.len() > MAX_CHANGE
     {
         return Err(invalid());
     }
@@ -169,28 +171,9 @@ async fn commit_with_files(
     }
     if !change.insert.is_empty() {
         for t in &change.insert {
-            if t.subject.is_empty()
-                || t.predicate.is_empty()
-                || !(t.object.is_string()
-                    || t.object.as_object().is_some_and(|o| {
-                        o.len() == 1 && o.get("node").is_some_and(|v| v.is_string())
-                    }))
-            {
-                return Err(invalid());
-            }
+            validate_insert(t)?;
             if let Some(permissions) = &permissions {
                 permissions.check(policy::Action::Insert, &t.subject, &t.predicate)?;
-            }
-            if let Some(p) = &t.provenance {
-                if p.source_path.is_empty()
-                    || p.source_path.contains(['/', '\\'])
-                    || p.line_start == 0
-                    || p.line_end < p.line_start
-                    || p.content_hash.len() != 64
-                    || !p.content_hash.bytes().all(|c| c.is_ascii_hexdigit())
-                {
-                    return Err(invalid());
-                }
             }
         }
         ops.push(DagPayload::TripleInsert {
@@ -224,6 +207,30 @@ async fn commit_with_files(
         group.wake.notify_one();
     }
     Ok(Json(hash))
+}
+
+fn validate_insert(t: &TripleInsertPayload) -> Result<()> {
+    if t.subject.is_empty()
+        || t.predicate.is_empty()
+        || !(t.object.is_string()
+            || t.object
+                .as_object()
+                .is_some_and(|o| o.len() == 1 && o.get("node").is_some_and(|v| v.is_string())))
+    {
+        return Err(invalid());
+    }
+    if let Some(p) = &t.provenance {
+        if p.source_path.is_empty()
+            || p.source_path.contains(['/', '\\'])
+            || p.line_start == 0
+            || p.line_end < p.line_start
+            || p.content_hash.len() != 64
+            || !p.content_hash.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 /// Export only a signed link between two local revisions. The receiving
