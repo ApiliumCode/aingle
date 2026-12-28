@@ -384,8 +384,10 @@ certificates. QUIC identities are configured separately.
 For the visual walkthrough, [run Studio](#try-your-first-graph). For a native
 Córtex binary, build from the locked workspace or use the
 [release archives](https://github.com/ApiliumCode/aingle/releases).
-The 0.13.0 Córtex crate is on hold because the registry package restores
-an unmaintained dependency. See the [release notes](CHANGELOG.md).
+For the standalone Córtex 0.13.1 package, run
+`cargo install aingle_cortex --version 0.13.1 --locked`. The package
+includes the same default Internet witness transports as the source build.
+See the [transport inventory](crates/aingle_cortex/src/transport/UPSTREAM.md).
 
 ```bash
 # Clone

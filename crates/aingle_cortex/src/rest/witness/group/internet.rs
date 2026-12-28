@@ -10,9 +10,9 @@ use libp2p::{
     allow_block_list::{AllowedPeers, Behaviour as Gate},
     autonat, dcutr, identify, identity, kad,
     multiaddr::Protocol,
-    noise, relay, rendezvous, request_response as rpc,
+    relay, rendezvous, request_response as rpc,
     swarm::{behaviour::toggle::Toggle, ConnectionId, NetworkBehaviour, SwarmEvent},
-    tcp, yamux, Multiaddr, PeerId, StreamProtocol, Swarm, SwarmBuilder,
+    Multiaddr, PeerId, StreamProtocol, Swarm,
 };
 use std::{
     collections::HashSet,
@@ -365,21 +365,14 @@ impl Overlay {
             }
         }
         peers.remove(&me);
-        let mut swarm = SwarmBuilder::with_existing_identity(key)
-            .with_tokio()
-            .with_tcp(
-                tcp::Config::default().nodelay(true),
-                noise::Config::new,
-                yamux::Config::default,
-            )
-            .map_err(error)?
-            .with_quic()
-            .with_relay_client(noise::Config::new, yamux::Config::default)
-            .map_err(error)?
-            .with_behaviour(|key, relay| protocols(key, relay, &peers, cfg.relay))
-            .map_err(error)?
-            .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(90)))
-            .build();
+        let (transport, relay) = crate::transport::build(&key).map_err(error)?;
+        let mut swarm = Swarm::new(
+            transport,
+            protocols(&key, relay, &peers, cfg.relay),
+            me,
+            libp2p_swarm::Config::with_tokio_executor()
+                .with_idle_connection_timeout(Duration::from_secs(90)),
+        );
         for udp in [true, false] {
             let address = endpoint(cfg.listen, udp);
             swarm
@@ -827,10 +820,13 @@ mod tests {
         }
         let create = |i: usize| {
             // The overlay needs one port for both QUIC and TCP. Windows may
-            // reserve different ranges for the two protocols.
+            // reserve different ranges for the two protocols. Consecutive
+            // ephemeral UDP ports can all be in one excluded TCP range.
             let listen = (0..64)
                 .find_map(|_| {
-                    let udp = std::net::UdpSocket::bind("127.0.0.1:0").ok()?;
+                    let port = rand::random_range(16_384..=65_535u16);
+                    let udp =
+                        std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port)).ok()?;
                     let addr = udp.local_addr().ok()?;
                     let _tcp = std::net::TcpListener::bind(addr).ok()?;
                     Some(addr)

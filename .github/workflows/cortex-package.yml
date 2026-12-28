@@ -1,17 +1,36 @@
 name: Córtex registry readiness
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/cortex-package.yml'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'crates/aingle_cortex/**'
+      - 'scripts/audit-*.sh'
   workflow_dispatch:
+    inputs:
+      publish_version:
+        description: 'Exact Córtex version to publish from main (empty for checks only)'
+        type: string
+        required: false
   schedule:
     - cron: "18 6 * * 1"
 
 permissions:
   contents: read
 
+concurrency:
+  group: cortex-registry-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v6
         with:
@@ -19,9 +38,38 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.97.0"
-      - run: cargo install cargo-audit --locked
-      - name: Audit the actual crate without workspace overrides
+      - name: Install build dependencies
         run: |
+          sudo apt-get update
+          sudo apt-get install -y libsodium-dev libssl-dev protobuf-compiler
+          cargo install cargo-audit --locked
+      - name: Verify the registry archive and upstream sources
+        env:
+          REQUESTED: ${{ inputs.publish_version }}
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "aingle_cortex") | .version')
+          if [[ -n "$REQUESTED" ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$REQUESTED" == "$version" ]]
+          fi
           cargo audit --deny warnings --file Cargo.lock
-          cargo package -p aingle_cortex --no-verify
-          bash scripts/audit-packages.sh --packaged -p aingle_cortex
+          bash scripts/audit-witness-sources.sh
+          cargo publish --locked --dry-run -p aingle_cortex
+          bash scripts/audit-packages.sh -p aingle_cortex
+          shopt -s nullglob
+          archives=(target/package/{tmp-crate,tmp-registry}/aingle_cortex-"$version".crate)
+          [[ ${#archives[@]} == 1 ]]
+          tar -xzf "${archives[0]}" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/aingle_cortex-$version"
+          if grep -Fxq 'name = "paste"' Cargo.lock; then exit 1; fi
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cargo test --locked --lib
+          cargo generate-lockfile
+          cargo audit --no-fetch --deny warnings --file Cargo.lock
+      - name: Publish the verified Córtex version
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_version != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          test -n "$CARGO_REGISTRY_TOKEN"
+          cargo publish --locked -p aingle_cortex
