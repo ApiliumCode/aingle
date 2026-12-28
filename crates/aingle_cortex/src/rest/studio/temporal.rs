@@ -143,7 +143,7 @@ impl Ranks {
     }
 }
 
-fn identity(t: &TripleInsertPayload) -> Result<TripleId> {
+pub(super) fn identity(t: &TripleInsertPayload) -> Result<TripleId> {
     let value = match &t.object {
         Value::String(s) => aingle_graph::Value::String(s.clone()),
         Value::Object(o) if o.len() == 1 => aingle_graph::Value::node(NodeId::named(
@@ -239,18 +239,22 @@ impl Index {
                 return Err(invalid());
             }
             let action = dag.get(&cursor)?.ok_or_else(invalid)?;
-            if action.compute_hash() != cursor {
-                return Err(invalid());
-            }
             let parent = action.parents.first().copied();
-            suffix.push((cursor.to_hex(), action));
+            suffix.push(cursor);
             let Some(parent) = parent else { break };
             cursor = parent;
         }
         if self.hashes.len() + suffix.len() != dag.action_count() {
             return Err(invalid());
         }
-        for (hash, a) in suffix.into_iter().rev() {
+        // Keep only hashes on the reverse walk, even on a cold million-row
+        // workspace. Decode and verify one action at a time in forward order.
+        for id in suffix.into_iter().rev() {
+            let a = dag.get(&id)?.ok_or_else(invalid)?;
+            if a.compute_hash() != id {
+                return Err(invalid());
+            }
+            let hash = id.to_hex();
             let rev = self.hashes.len();
             if rev == 0 {
                 if hash != DagStore::new().init_or_migrate(0)?.to_hex() || a.signature.is_some() {
@@ -326,6 +330,7 @@ impl Index {
         Ok(json!({
             "target":self.hashes[rev],"ordinal":rev,"total":total,"offset":offset,
             "next":(end<total).then_some(end),"rows":rows,"paged":true,
+            "maxEditableFacts":1_000_000, "archiveByAction":true,
             "estimatedBytes":summary.bytes, "hasShapes":summary.shapes > 0
         }))
     }

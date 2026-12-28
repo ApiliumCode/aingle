@@ -56,6 +56,51 @@ snapshot digest and does not provide an independent signature per row.
 A signed workspace action and an optional witness receipt for its descendant
 head are separate pieces of evidence. A historical view is never a restore.
 
+## Recover a signed workspace one action at a time
+
+The private writer advertises `archiveByAction: true` and
+`maxEditableFacts: 1000000` on `frame`. These fields let Studio select
+the larger workspace protocol. The 50,000-operation bound per signed
+revision and 32 MiB JSON request limit still apply. The original
+`aingle-studio-v1` archive/check/restore endpoints remain available for
+small archives. The mounted reader's 32 MiB projection limit also remains.
+
+1. Pin the original signing public key and a trusted head independently.
+   On the writer, `GET /api/v1/studio/recovery` returns `signer`, `tip`,
+   `actions` (including genesis) and live fact `count`. Check the first two
+   against the trusted state. The summary itself is unsigned.
+2. For each hash in the verified chain, request
+   `GET /api/v1/studio/archive/{hash}?base={tip}` with the same head.
+   Discard the partial export on a stale base. Each response contains
+   `format` (`aingle-studio-action-v1`), `signer`, `hash` and the original
+   native `action`. Its single parent is a 32-byte array in `action.parents`.
+   Genesis has no parent. Store the summary and exactly the declared records
+   in genesis-first order. Protect the archive like the original data.
+3. Optional preflight uses `POST /api/v1/studio/check/action` on the writer.
+   Send one record and compare the returned hash. This checks the pinned
+   signer, hash, node signature and any individual signature. A record
+   alone cannot prove completeness, ordering or freshness.
+4. Start a dedicated loopback process in a fresh temporary directory with
+   its own Studio token and `AINGLE_STUDIO_RESTORE_KEY` set to the trusted
+   public key. Send each record to `POST /api/v1/studio/restore/action`
+   and compare the returned hash. Each revision must extend the previous
+   acknowledgement. On failure discard the staged copy and restart from
+   genesis. A new process cannot append to an existing nonempty copy.
+5. Compare all four recovery fields to the trusted summary before and
+   after restarting the staged node in restore mode. Reject missing or
+   additional records. Publish a separate restored directory only after
+   both checks. A valid signed prefix can still represent an older head.
+
+Recovery verifies the sole parent chain, increasing sequence numbers,
+signature continuity, live content IDs and cardinality. It scans one action
+at a time and keeps a set of distinct IDs. The storage and temporal indexes
+also consume memory proportional to the data. Startup rebuilds the indexes.
+The verification route does not create another graph or serialize the
+entire history. No private signing key, account registry, grant policy or
+witness journal is exported. Restore mode only needs the original public
+key. Resuming writes requires separately secured original credentials and
+operator configuration.
+
 ## Reproduce the signed writer benchmark
 
 Use Python 3.11 or later in a fresh virtual environment. Check out

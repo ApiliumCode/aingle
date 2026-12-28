@@ -31,6 +31,7 @@ use std::{
 };
 
 mod policy;
+mod recovery;
 pub(crate) mod temporal;
 
 const MAX_CHANGE: usize = 50_000;
@@ -42,13 +43,17 @@ fn invalid() -> Error {
 pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
     let cache = temporal::Cache::default();
     let mut routes = Router::new()
+        .route("/api/v1/studio/recovery", get(recovery::report))
         .route("/api/v1/triples", get(triples::list_triples))
         .route("/api/v1/dag/stats", get(dag::get_dag_stats))
         .route("/api/v1/dag/tips", get(dag::get_dag_tips))
         .route("/api/v1/dag/action/{hash}", get(dag::get_dag_action))
         .route("/api/v1/dag/at/{hash}", get(dag::get_dag_at));
     if restore {
-        routes = routes.route("/api/v1/studio/restore", post(load));
+        routes = routes.route("/api/v1/studio/restore", post(load)).route(
+            "/api/v1/studio/restore/action",
+            post(recovery::restore).layer(axum::Extension(recovery::Session::default())),
+        );
     } else {
         #[cfg(feature = "witness-internet")]
         {
@@ -78,6 +83,8 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
             )
             .route("/api/v1/studio/checkpoint/{hash}", get(checkpoint))
             .route("/api/v1/studio/archive", get(export))
+            .route("/api/v1/studio/archive/{hash}", get(recovery::export))
+            .route("/api/v1/studio/check/action", post(recovery::check))
             .route("/api/v1/studio/verified-tip", get(verified_tip))
             .route("/api/v1/studio/check", post(check));
     }
@@ -329,8 +336,7 @@ async fn export(State(state): State<AppState>) -> Result<Json<Archive>> {
 }
 
 async fn verified_tip(state: State<AppState>) -> Result<Json<String>> {
-    let Json(pack) = export(state).await?;
-    Ok(Json(pack.tip))
+    Ok(Json(recovery::report(state).await?.0.tip))
 }
 
 async fn check(State(state): State<AppState>, Json(pack): Json<Archive>) -> Result<Json<String>> {
@@ -347,7 +353,7 @@ async fn check(State(state): State<AppState>, Json(pack): Json<Archive>) -> Resu
 // Only an empty, temporary restore process can receive this route. The host
 // publishes the directory after successful replay and a durable restart check.
 async fn load(State(state): State<AppState>, Json(pack): Json<Archive>) -> Result<Json<String>> {
-    let expected = std::env::var("AINGLE_STUDIO_RESTORE_KEY").map_err(|_| invalid())?;
+    let expected = state.dag_restore_key.as_ref().ok_or_else(invalid)?.to_hex();
     let key = pack.verify(&expected)?;
     let mut graph = state.graph.write().await;
     let store = graph.dag_store().ok_or_else(invalid)?;

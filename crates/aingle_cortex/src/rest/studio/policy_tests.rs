@@ -611,3 +611,144 @@ async fn editable_retry_rejects_replayed_or_altered_signatures() {
         2
     );
 }
+
+async fn studio_api(router: &Router, path: &str, body: Option<&Value>) -> (StatusCode, Value) {
+    use tower::ServiceExt;
+    let request = axum::http::Request::builder()
+        .uri(format!("/api/v1/{path}"))
+        .method(if body.is_some() { "POST" } else { "GET" })
+        .header("x-aingle-studio-token", "test")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            body.map(|b| b.to_string()).unwrap_or_default(),
+        ))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn per_action_backup_authenticates_the_head_and_restores_only_in_order() {
+    let w = Writer::new();
+    w.set(&w.rules(json!({"actions":["insert","remove"],"subject_prefix":"*","predicate":"*"})));
+    let change = w.signed(&[("urn:a", "urn:p")], &[]).await;
+    let root = change.base.clone();
+    let first = commit_with_files(&w.state, change, &w.registry, None)
+        .await
+        .unwrap()
+        .0;
+    let old = w
+        .state
+        .graph
+        .read()
+        .await
+        .find(TriplePattern::any())
+        .unwrap()[0]
+        .id();
+    let tip = w.write(&[("urn:b", "urn:p")], &[&old]).await.unwrap();
+    let signer = w.state.dag_signing_key.as_ref().unwrap().public_key_hex();
+    let live = router(w.state.clone(), "test".into(), false);
+    let status = json!({"signer":signer,"tip":tip,"actions":3,"count":1});
+    assert_eq!(
+        studio_api(&live, "studio/recovery", None).await,
+        (StatusCode::OK, status.clone())
+    );
+    assert_eq!(studio_api(&live, "studio/verified-tip", None).await.1, tip);
+    let frame = studio_api(
+        &live,
+        "studio/temporal",
+        Some(&json!({"op":"frame","base":tip,"target":tip})),
+    )
+    .await
+    .1;
+    assert_eq!(frame["maxEditableFacts"], 1_000_000);
+    assert_eq!(frame["archiveByAction"], true);
+    let old_archive = studio_api(&live, "studio/archive", None).await.1;
+    let mut records = Vec::new();
+    for (i, hash) in [&root, &first, &tip].into_iter().enumerate() {
+        let path = format!("studio/archive/{hash}?base={tip}");
+        let (code, record) = studio_api(&live, &path, None).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(
+            record,
+            json!({"format":"aingle-studio-action-v1","hash":hash,"signer":signer,"action":old_archive["actions"][i]})
+        );
+        assert_eq!(
+            studio_api(&live, "studio/check/action", Some(&record))
+                .await
+                .1,
+            *hash
+        );
+        records.push(record);
+    }
+    assert_eq!(
+        studio_api(&live, &format!("studio/archive/{first}?base={first}"), None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        studio_api(&live, "studio/restore/action", Some(&records[0]))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut copy =
+        AppState::with_graph(GraphDB::sled_with_dag(dir.path().to_str().unwrap()).unwrap());
+    copy.graph
+        .read()
+        .await
+        .dag_store()
+        .unwrap()
+        .init_or_migrate(0)
+        .unwrap();
+    copy.dag_restore_key = w.state.dag_verifying_key();
+    let staging = router(copy.clone(), "test".into(), true);
+    let post = "studio/restore/action";
+    assert_eq!(
+        studio_api(&staging, post, Some(&records[1])).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(studio_api(&staging, post, Some(&records[0])).await.1, root);
+    assert_eq!(
+        studio_api(&staging, post, Some(&records[2])).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut forged = records[1].clone();
+    forged["action"]["seq"] = json!(9);
+    for (app, path) in [(&live, "studio/check/action"), (&staging, post)] {
+        assert_eq!(
+            studio_api(app, path, Some(&forged)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let mut other = records[1].clone();
+    other["signer"] = json!(DagSigningKey::generate().public_key_hex());
+    assert_eq!(
+        studio_api(&staging, post, Some(&other)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(studio_api(&staging, post, Some(&records[1])).await.1, first);
+    assert_eq!(
+        studio_api(&staging, post, Some(&records[1])).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(studio_api(&staging, post, Some(&records[2])).await.1, tip);
+    let reopened = router(copy, "test".into(), true);
+    assert_eq!(
+        studio_api(&reopened, post, Some(&records[0])).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        studio_api(&reopened, "studio/recovery", None).await,
+        (StatusCode::OK, status)
+    );
+}

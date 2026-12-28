@@ -448,6 +448,23 @@ pub async fn ensure_dag_ready(state: &mut crate::state::AppState, db_path: Optio
         state.dag_author = Some(aingle_graph::NodeId::named(format!("node:{}", node_id)));
     }
 
+    // A restore can verify the original signer, but must never create a
+    // replacement identity in the staged directory or read a private key.
+    if std::env::var_os("AINGLE_STUDIO_TOKEN").is_some() {
+        if let Some(raw) = std::env::var_os("AINGLE_STUDIO_RESTORE_KEY") {
+            let pin = raw
+                .to_str()
+                .filter(|s| s.is_ascii())
+                .expect("Invalid Studio restore key");
+            let key = aingle_graph::dag::DagVerifyingKey::from_hex(pin)
+                .expect("Invalid Studio restore key");
+            assert_eq!(key.to_hex(), pin, "Noncanonical Studio restore key");
+            state.dag_signing_key = None;
+            state.dag_restore_key = Some(key);
+            return;
+        }
+    }
+
     // Initialize the Ed25519 signing key for DAG actions.
     // Persistent nodes reuse the `node.key` seed next to the DB; in-memory
     // nodes generate an ephemeral key.

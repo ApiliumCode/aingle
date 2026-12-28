@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Export and restore signed Studio histories one action at a time and
+  verify the live state on restart without creating a replacement signing key.
 - Page signed Studio revisions by insertion order or subject in Córtex.
   Preview inserts and removals against the same revision before signing.
   See [native projection and benchmarks](docs/studio-projection.md).
