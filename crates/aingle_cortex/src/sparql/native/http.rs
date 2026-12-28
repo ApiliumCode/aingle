@@ -318,7 +318,14 @@ pub(crate) async fn explore(
     let (db, revision) = mount.view(&headers)?;
     let data = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        db.explore(req)
+        // A combined view may contain extra facts. Never attribute those to
+        // the signed base registration, even when both terms exist there.
+        match req {
+            super::explore::Request::IndexSlice { .. }
+            | super::explore::Request::IndexFrame { .. }
+            | super::explore::Request::IndexFact { .. } => mount.db.explore(req),
+            _ => db.explore(req),
+        }
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?

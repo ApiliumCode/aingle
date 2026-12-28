@@ -2,15 +2,23 @@
 # Cargo may resolve different dependencies when it assembles registry packages.
 set -euo pipefail
 shopt -s nullglob
-registry="${CARGO_TARGET_DIR:-target}/package/tmp-registry"
+packages="${CARGO_TARGET_DIR:-target}/package"
 work=$(mktemp -d)
 trap 'rm -f -- "$work/Cargo.lock" && rmdir -- "$work"' EXIT
+mode=publish
+if [[ ${1:-} == --packaged ]]; then mode=package; shift; fi
 [[ $# -gt 0 ]]
 while [[ $# -gt 0 ]]; do
   [[ $1 == -p && -n ${2:-} ]]
-  archives=("$registry/$2"-[0-9]*.crate)
+  # Cargo uses tmp-crate for independent crates, tmp-registry for dependent sets.
+  # An ambiguous result must never choose a stale archive.
+  if [[ $mode == package ]]; then
+    archives=("$packages/$2"-[0-9]*.crate)
+  else
+    archives=("$packages"/{tmp-crate,tmp-registry}/"$2"-[0-9]*.crate)
+  fi
   if [[ ${#archives[@]} -ne 1 ]]; then
-    echo "Expected exactly one package for $2 in $registry" >&2
+    echo "Expected exactly one package for $2 under $packages" >&2
     exit 1
   fi
   archive=${archives[0]}

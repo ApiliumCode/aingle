@@ -14,17 +14,19 @@ use crate::state::AppState;
 use dashmap::DashSet;
 use once_cell::sync::Lazy;
 
-/// JWT secret loaded from AINGLE_JWT_SECRET environment variable.
-/// Panics at startup if the variable is not set — this is intentional
-/// to prevent running with an insecure default.
-static JWT_SECRET: Lazy<Vec<u8>> = Lazy::new(|| {
-    std::env::var("AINGLE_JWT_SECRET")
-        .expect(
-            "AINGLE_JWT_SECRET environment variable must be set. \
-             Generate one with: openssl rand -base64 64",
-        )
-        .into_bytes()
-});
+/// A node may serve only native indexes or MCP, without JWTs configured.
+/// Reject JWT operations in that case, even if a bearer token arrives on another route.
+fn jwt_secret() -> Result<&'static [u8]> {
+    static KEY: once_cell::sync::OnceCell<Vec<u8>> = once_cell::sync::OnceCell::new();
+    let key = KEY.get_or_try_init(|| {
+        std::env::var("AINGLE_JWT_SECRET")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(String::into_bytes)
+            .ok_or_else(|| Error::AuthError("JWT authentication is unavailable".into()))
+    })?;
+    Ok(key.as_slice())
+}
 
 /// Global set of revoked refresh token JTIs (JWT IDs).
 /// Tokens are added here upon use in a refresh operation,
@@ -181,7 +183,7 @@ pub async fn create_token(
     let access_token = encode(
         &Header::default(),
         &access_claims,
-        &EncodingKey::from_secret(&JWT_SECRET)
+        &EncodingKey::from_secret(jwt_secret()?)
             .map_err(|_| Error::Internal("Invalid JWT signing secret".into()))?,
     )
     .map_err(|e| Error::Internal(format!("Failed to create access token: {}", e)))?;
@@ -189,7 +191,7 @@ pub async fn create_token(
     let refresh_token = encode(
         &Header::default(),
         &refresh_claims,
-        &EncodingKey::from_secret(&JWT_SECRET)
+        &EncodingKey::from_secret(jwt_secret()?)
             .map_err(|_| Error::Internal("Invalid JWT signing secret".into()))?,
     )
     .map_err(|e| Error::Internal(format!("Failed to create refresh token: {}", e)))?;
@@ -219,7 +221,7 @@ pub async fn refresh_token(
     // Decode and validate refresh token
     let claims = decode::<Claims>(
         &req.refresh_token,
-        &DecodingKey::from_secret(&JWT_SECRET)
+        &DecodingKey::from_secret(jwt_secret()?)
             .map_err(|_| Error::Internal("Invalid JWT signing secret".into()))?,
         &Validation::new(Algorithm::HS256),
     )
@@ -251,7 +253,7 @@ pub async fn refresh_token(
     let access_token = encode(
         &Header::default(),
         &access_claims,
-        &EncodingKey::from_secret(&JWT_SECRET)
+        &EncodingKey::from_secret(jwt_secret()?)
             .map_err(|_| Error::Internal("Invalid JWT signing secret".into()))?,
     )
     .map_err(|e| Error::Internal(format!("Failed to create access token: {}", e)))?;
@@ -259,7 +261,7 @@ pub async fn refresh_token(
     let refresh_token = encode(
         &Header::default(),
         &refresh_claims,
-        &EncodingKey::from_secret(&JWT_SECRET)
+        &EncodingKey::from_secret(jwt_secret()?)
             .map_err(|_| Error::Internal("Invalid JWT signing secret".into()))?,
     )
     .map_err(|e| Error::Internal(format!("Failed to create refresh token: {}", e)))?;
@@ -318,7 +320,7 @@ pub async fn verify_token_endpoint(
 pub fn verify_token(token: &str) -> Result<Claims> {
     let token_data = decode::<Claims>(
         token,
-        &DecodingKey::from_secret(&JWT_SECRET)
+        &DecodingKey::from_secret(jwt_secret()?)
             .map_err(|_| Error::Internal("Invalid JWT signing secret".into()))?,
         &Validation::new(Algorithm::HS256),
     )
@@ -384,6 +386,23 @@ mod tests {
     }
 
     #[test]
+    fn jwt_unconfigured() {
+        // Use a fresh process so neither a cached key nor parallel tests affect the result.
+        if std::env::var_os("AINGLE_TEST_NO_JWT").is_some() {
+            assert!(matches!(jwt_secret(), Err(Error::AuthError(_))));
+            assert!(matches!(verify_token("invalid"), Err(Error::AuthError(_))));
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "auth::jwt::tests::jwt_unconfigured"])
+            .env_remove("AINGLE_JWT_SECRET")
+            .env("AINGLE_TEST_NO_JWT", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
     fn test_token_roundtrip() {
         std::env::set_var(
             "AINGLE_JWT_SECRET",
@@ -394,7 +413,7 @@ mod tests {
         let token = encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(&JWT_SECRET).unwrap(),
+            &EncodingKey::from_secret(jwt_secret().unwrap()).unwrap(),
         )
         .unwrap();
 

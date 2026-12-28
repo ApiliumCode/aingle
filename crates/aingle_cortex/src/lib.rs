@@ -198,3 +198,6 @@ pub mod prelude {
     pub use crate::server::{CortexConfig, CortexServer};
     pub use crate::state::AppState;
 }
+
+#[cfg(feature = "witness-internet")]
+mod transport;

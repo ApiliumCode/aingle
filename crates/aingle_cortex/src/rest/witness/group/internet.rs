@@ -10,15 +10,16 @@ use libp2p::{
     allow_block_list::{AllowedPeers, Behaviour as Gate},
     autonat, dcutr, identify, identity, kad,
     multiaddr::Protocol,
-    noise, relay, rendezvous, request_response as rpc,
+    relay, rendezvous, request_response as rpc,
     swarm::{behaviour::toggle::Toggle, ConnectionId, NetworkBehaviour, SwarmEvent},
-    tcp, yamux, Multiaddr, PeerId, StreamProtocol, Swarm, SwarmBuilder,
+    Multiaddr, PeerId, StreamProtocol, Swarm,
 };
 use std::{
     collections::HashSet,
     net::{IpAddr, SocketAddr},
 };
 use tokio::sync::{mpsc, oneshot};
+pub(crate) mod federation;
 const PREFIX: &str = "aingle://connect";
 fn namespace() -> rendezvous::Namespace {
     rendezvous::Namespace::from_static("aingle-witness-v1")
@@ -48,6 +49,7 @@ struct Protocols {
     upgrade: dcutr::Behaviour,
     directory: rendezvous::server::Behaviour,
     lookup: rendezvous::client::Behaviour,
+    reads: rpc::json::Behaviour<federation::Request, Option<Value>>,
     receipts: rpc::json::Behaviour<Request, Option<Receipt>>,
 }
 fn protocols(
@@ -97,6 +99,18 @@ fn protocols(
         upgrade: dcutr::Behaviour::new(own),
         directory: rendezvous::server::Behaviour::new(Default::default()),
         lookup: rendezvous::client::Behaviour::new(k.clone()),
+        reads: rpc::Behaviour::with_codec(
+            rpc::json::codec::Codec::default()
+                .set_request_size_maximum(512)
+                .set_response_size_maximum(131072),
+            [(
+                StreamProtocol::new("/aingle/federation/1"),
+                rpc::ProtocolSupport::Full,
+            )],
+            rpc::Config::default()
+                .with_request_timeout(Duration::from_secs(3))
+                .with_max_concurrent_streams(8),
+        ),
         receipts: rpc::Behaviour::with_codec(
             rpc::json::codec::Codec::default()
                 .set_request_size_maximum(2048)
@@ -175,6 +189,7 @@ fn parse(link: &str, local: bool, peers: &BTreeMap<PeerId, String>) -> Option<(P
 
 type Reply = oneshot::Sender<Option<Receipt>>;
 enum Command {
+    Read(PeerId, federation::Request, federation::Reply),
     Send(PeerId, Box<Request>, Reply),
     Add(String, oneshot::Sender<bool>),
 }
@@ -191,6 +206,7 @@ struct View {
 }
 #[derive(Clone)]
 pub(super) struct Handle {
+    grants: federation::Grants,
     peers: Arc<BTreeMap<PeerId, String>>,
     tx: mpsc::Sender<Command>,
     view: Arc<RwLock<View>>,
@@ -199,6 +215,11 @@ pub(super) struct Handle {
     local: bool,
 }
 impl Handle {
+    pub(super) fn clear_grants(&self) {
+        if let Ok(mut grants) = self.grants.lock() {
+            grants.clear();
+        }
+    }
     pub(super) async fn connected(&self) -> Vec<String> {
         if self.tx.is_closed() {
             return vec![];
@@ -296,6 +317,7 @@ pub(super) struct Overlay {
     handle: Handle,
     rx: mpsc::Receiver<Command>,
     pending: HashMap<rpc::OutboundRequestId, Reply>,
+    reading: HashMap<rpc::OutboundRequestId, federation::Reply>,
     cache: PathBuf,
     contacts: BTreeMap<PeerId, Vec<Multiaddr>>,
     // Track physical paths, including a direct upgrade of a relayed session.
@@ -343,23 +365,19 @@ impl Overlay {
             }
         }
         peers.remove(&me);
-        let mut swarm = SwarmBuilder::with_existing_identity(key)
-            .with_tokio()
-            .with_tcp(
-                tcp::Config::default().nodelay(true),
-                noise::Config::new,
-                yamux::Config::default,
-            )
-            .map_err(error)?
-            .with_quic()
-            .with_relay_client(noise::Config::new, yamux::Config::default)
-            .map_err(error)?
-            .with_behaviour(|key, relay| protocols(key, relay, &peers, cfg.relay))
-            .map_err(error)?
-            .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(90)))
-            .build();
+        let (transport, relay) = crate::transport::build(&key).map_err(error)?;
+        let mut swarm = Swarm::new(
+            transport,
+            protocols(&key, relay, &peers, cfg.relay),
+            me,
+            libp2p_swarm::Config::with_tokio_executor()
+                .with_idle_connection_timeout(Duration::from_secs(90)),
+        );
         for udp in [true, false] {
-            swarm.listen_on(endpoint(cfg.listen, udp)).map_err(error)?;
+            let address = endpoint(cfg.listen, udp);
+            swarm
+                .listen_on(address.clone())
+                .map_err(|e| error(format!("cannot listen on {address}: {e:?}")))?;
         }
         let public = cfg
             .advertise
@@ -377,6 +395,7 @@ impl Overlay {
         let mut net = Self {
             swarm,
             handle: Handle {
+                grants: Default::default(),
                 peers: Arc::new(peers),
                 tx,
                 view: Default::default(),
@@ -386,6 +405,7 @@ impl Overlay {
             },
             rx,
             pending: Default::default(),
+            reading: Default::default(),
             cache,
             contacts: Default::default(),
             paths: Default::default(),
@@ -562,6 +582,12 @@ impl Overlay {
             tokio::select! {
                 _=timer.tick()=>{self.maintain(tick); tick+=1;}
                 Some(command)=self.rx.recv()=>match command {
+                    Command::Read(id,req,reply)=>{
+                        if self.swarm.is_connected(&id) && self.reading.len()<16 {
+                            let request=self.swarm.behaviour_mut().reads.send_request(&id,req);
+                            self.reading.insert(request,reply);
+                        }
+                    }
                     Command::Send(id,req,reply)=>{
                         if self.swarm.is_connected(&id){
                             let request=self.swarm.behaviour_mut().receipts.send_request(&id,*req);
@@ -677,6 +703,31 @@ impl Overlay {
                     self.dial(id, false);
                 }
             }
+            S::Behaviour(E::Reads(rpc::Event::Message { peer, message, .. })) => match message {
+                rpc::Message::Request {
+                    request, channel, ..
+                } => {
+                    let result = self.handle.peers.get(&peer).and_then(|reader| {
+                        federation::answer(&self.handle.grants, reader, request)
+                    });
+                    let _ = self
+                        .swarm
+                        .behaviour_mut()
+                        .reads
+                        .send_response(channel, result);
+                }
+                rpc::Message::Response {
+                    request_id,
+                    response,
+                } => {
+                    if let Some(tx) = self.reading.remove(&request_id) {
+                        let _ = tx.send(response);
+                    }
+                }
+            },
+            S::Behaviour(E::Reads(rpc::Event::OutboundFailure { request_id, .. })) => {
+                self.reading.remove(&request_id);
+            }
             S::Behaviour(E::Receipts(rpc::Event::Message { peer, message, .. })) => match message {
                 rpc::Message::Request {
                     request, channel, ..
@@ -768,9 +819,19 @@ mod tests {
             keys.insert(name.clone(), key.public_key_hex());
         }
         let create = |i: usize| {
-            let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let listen = tcp.local_addr().unwrap();
-            drop(tcp);
+            // The overlay needs one port for both QUIC and TCP. Windows may
+            // reserve different ranges for the two protocols. Consecutive
+            // ephemeral UDP ports can all be in one excluded TCP range.
+            let listen = (0..64)
+                .find_map(|_| {
+                    let port = rand::random_range(16_384..=65_535u16);
+                    let udp =
+                        std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port)).ok()?;
+                    let addr = udp.local_addr().ok()?;
+                    let _tcp = std::net::TcpListener::bind(addr).ok()?;
+                    Some(addr)
+                })
+                .expect("no available loopback TCP/UDP port pair");
             let config = Config {
                 listen,
                 keys: keys.clone(),
