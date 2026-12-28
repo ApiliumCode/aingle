@@ -7,6 +7,7 @@ on:
       - 'Cargo.lock'
       - 'Cargo.toml'
       - 'crates/aingle_cortex/**'
+      - 'crates/aingle_graph/**'
       - 'scripts/audit-*.sh'
   workflow_dispatch:
     inputs:
@@ -54,15 +55,21 @@ jobs:
           fi
           cargo audit --deny warnings --file Cargo.lock
           bash scripts/audit-witness-sources.sh
-          cargo publish --locked --dry-run -p aingle_cortex
-          bash scripts/audit-packages.sh -p aingle_cortex
-          shopt -s nullglob
-          archives=(target/package/{tmp-crate,tmp-registry}/aingle_cortex-[0-9]*.crate)
-          [[ ${#archives[@]} == 1 && ${archives[0]##*/} == "aingle_cortex-$version.crate" ]]
-          tar -xzf "${archives[0]}" -C "$RUNNER_TEMP"
+          graph=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "aingle_graph") | .version')
+          bash scripts/test-audit-packages.sh
+          cargo package --locked -p aingle_graph -p aingle_cortex
+          bash scripts/audit-packages.sh --packaged -p aingle_graph -p aingle_cortex
+          for package in "aingle_graph-$graph" "aingle_cortex-$version"; do
+            tar -xzf "target/package/$package.crate" -C "$RUNNER_TEMP"
+          done
           cd "$RUNNER_TEMP/aingle_cortex-$version"
           if grep -Fxq 'name = "paste"' Cargo.lock; then exit 1; fi
+          # Until Graph is published, test against the exact packaged source.
+          # The package step above built and audited the unmodified archives.
           export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          mkdir -p .cargo
+          printf '[patch.crates-io]\naingle_graph = { path = "../aingle_graph-%s" }\n' "$graph" > .cargo/config.toml
+          cargo tree --offline -p aingle_graph --depth 0
           cargo test --locked --lib
           cargo generate-lockfile
           cargo audit --no-fetch --deny warnings --file Cargo.lock

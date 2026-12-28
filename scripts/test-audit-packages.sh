@@ -28,5 +28,8 @@ if audit; then exit 1; fi
 for layout in tmp-crate tmp-registry; do
   cp "$tmp/saved.crate" "$CARGO_TARGET_DIR/package/$layout/demo-0.1.0.crate"
 done
+# A paired publish dry run can stage an identical archive in both directories.
+audit
+printf 'altered' >> "$CARGO_TARGET_DIR/package/tmp-registry/demo-0.1.0.crate"
 if audit; then exit 1; fi
-echo 'Both Cargo layouts, missing and ambiguous inputs, and audit failures covered.'
+echo 'Both Cargo layouts, identical copies, missing and ambiguous inputs, and audit failures covered.'
