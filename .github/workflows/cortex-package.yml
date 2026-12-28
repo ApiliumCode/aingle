@@ -57,8 +57,8 @@ jobs:
           cargo publish --locked --dry-run -p aingle_cortex
           bash scripts/audit-packages.sh -p aingle_cortex
           shopt -s nullglob
-          archives=(target/package/{tmp-crate,tmp-registry}/aingle_cortex-"$version".crate)
-          [[ ${#archives[@]} == 1 ]]
+          archives=(target/package/{tmp-crate,tmp-registry}/aingle_cortex-[0-9]*.crate)
+          [[ ${#archives[@]} == 1 && ${archives[0]##*/} == "aingle_cortex-$version.crate" ]]
           tar -xzf "${archives[0]}" -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/aingle_cortex-$version"
           if grep -Fxq 'name = "paste"' Cargo.lock; then exit 1; fi
