@@ -18,8 +18,7 @@ env:
   # Pinned on purpose: see the note in ci.yml.
   RUST_VERSION: "1.97.0"
   CARGO_TERM_COLOR: always
-  # Registry archives omit the if-watch patch. Hold Córtex until the
-  # upstream release removes paste (RUSTSEC-2024-0436) on Linux.
+  # Córtex patch releases use the isolated archive gate in cortex-package.yml.
   # Graph and QUIC were published with 0.12. Set only unpublished versions.
   RELEASE_PACKAGES: ""
   VERIFY_PACKAGES: "-p aingle_graph -p aingle_quic"

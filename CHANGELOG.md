@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-28
+
+**Córtex registry package.** This patch applies to `aingle_cortex`.
+The Studio image and the 0.13.0 release archives remain unchanged.
+
+### Fixed
+
+- Keep the default TCP, QUIC and relay transports available to registry
+  consumers without a workspace override or the unmaintained paste macro.
+- Audit the generated archive, a fresh resolution and the bundled transport
+  sources before publishing. Exercise authenticated TCP and QUIC connections
+  and signed witness receipts through an encrypted relay.
+
 ## [0.13.0] - 2026-12-27
 
 **Signed history and federated queries.** Inspect the origin of a relationship
