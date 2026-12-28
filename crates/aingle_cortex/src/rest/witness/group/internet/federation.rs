@@ -191,6 +191,7 @@ pub(crate) async fn handle(
                         target: target.clone(),
                         subject: Some(subject.clone()),
                         offset: rows.len(),
+                        limit: None,
                     }),
                 )
                 .await

@@ -64,7 +64,7 @@ pub async fn action(state: &AppState, hash: &str) -> Result<DagActionDto> {
         .map_err(|e| Error::Internal(e.to_string()))?
         .ok_or_else(|| Error::NotFound(format!("DAG action {} not found", hash)))?;
 
-    let node_key = state.dag_signing_key.as_ref().map(|k| k.verifying_key());
+    let node_key = state.dag_verifying_key();
     Ok(action_to_dto_verifiable(&action, node_key.as_ref()))
 }
 
@@ -101,10 +101,7 @@ pub async fn stats(state: &AppState) -> Result<DagStatsResponse> {
         tip_count,
         // Published for out-of-band pinning: a client compares this against the
         // key offered with each signed action, so key substitution is visible.
-        signing_public_key: state
-            .dag_signing_key
-            .as_ref()
-            .map(|k| k.verifying_key().to_hex()),
+        signing_public_key: state.dag_verifying_key().map(|k| k.to_hex()),
     })
 }
 
