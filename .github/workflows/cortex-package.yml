@@ -69,7 +69,8 @@ jobs:
           export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
           mkdir -p .cargo
           printf '[patch.crates-io]\naingle_graph = { path = "../aingle_graph-%s" }\n' "$graph" > .cargo/config.toml
-          cargo tree --offline -p aingle_graph --depth 0
+          # The build cache may not yet contain test-only crates on a fresh runner.
+          cargo tree -p aingle_graph --depth 0
           cargo test --locked --lib
           cargo generate-lockfile
           cargo audit --no-fetch --deny warnings --file Cargo.lock
