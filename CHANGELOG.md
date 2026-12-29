@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.15.0] - Unreleased
 
+- Require tiny_http 0.12.2 for the optional minimal-node REST server (RUSTSEC-2026-0729 and RUSTSEC-2026-0730).
+
 - Validate project signing roles at commit time, including revocation between preview and commit. Existing predicate policies remain in force.
 - Require a separate signed approval before linking entities across producers and preserve that approval as immutable evidence.
 

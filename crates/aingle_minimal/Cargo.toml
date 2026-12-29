@@ -125,7 +125,7 @@ ineru = { version = "0.7.8", path = "../ineru", optional = true }
 kaneru = { version = "0.7.3", path = "../kaneru", optional = true }
 
 # REST API server (lightweight HTTP)
-tiny_http = { version = "0.12", optional = true }
+tiny_http = { version = "0.12.2", optional = true }
 
 [dev-dependencies]
 rcgen = "0.13"
