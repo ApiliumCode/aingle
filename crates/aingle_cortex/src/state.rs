@@ -132,6 +132,9 @@ pub struct AppState {
     /// Ed25519 signing key for DAG actions (mandatory in production).
     #[cfg(feature = "dag")]
     pub dag_signing_key: Option<std::sync::Arc<aingle_graph::dag::DagSigningKey>>,
+    /// The isolated restore process has a pinned verification key and no signing seed.
+    #[cfg(feature = "dag")]
+    pub(crate) dag_restore_key: Option<aingle_graph::dag::DagVerifyingKey>,
     #[cfg(feature = "dag")]
     pub(crate) witness_group: Option<Arc<crate::rest::witness::group::Status>>,
     /// Runtime MCP policy (folder scope + permission mode) consulted by the MCP
@@ -159,6 +162,13 @@ pub struct AppState {
 }
 
 impl AppState {
+    #[cfg(feature = "dag")]
+    pub(crate) fn dag_verifying_key(&self) -> Option<aingle_graph::dag::DagVerifyingKey> {
+        self.dag_restore_key
+            .clone()
+            .or_else(|| self.dag_signing_key.as_ref().map(|k| k.verifying_key()))
+    }
+
     /// Creates a new `AppState` with an in-memory graph database.
     /// This is useful for testing or development environments.
     pub fn new() -> crate::error::Result<Self> {
@@ -212,6 +222,8 @@ impl AppState {
             dag_seq: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             #[cfg(feature = "dag")]
             dag_signing_key: None,
+            #[cfg(feature = "dag")]
+            dag_restore_key: None,
             #[cfg(feature = "dag")]
             witness_group: None,
             #[cfg(feature = "mcp")]
@@ -276,6 +288,8 @@ impl AppState {
             #[cfg(feature = "dag")]
             dag_signing_key: None,
             #[cfg(feature = "dag")]
+            dag_restore_key: None,
+            #[cfg(feature = "dag")]
             witness_group: None,
             #[cfg(feature = "mcp")]
             mcp_policy: std::sync::Arc::new(std::sync::RwLock::new(
@@ -338,6 +352,8 @@ impl AppState {
             dag_seq: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             #[cfg(feature = "dag")]
             dag_signing_key: None,
+            #[cfg(feature = "dag")]
+            dag_restore_key: None,
             #[cfg(feature = "dag")]
             witness_group: None,
             #[cfg(feature = "mcp")]
@@ -518,6 +534,8 @@ impl AppState {
             dag_seq: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             #[cfg(feature = "dag")]
             dag_signing_key: None,
+            #[cfg(feature = "dag")]
+            dag_restore_key: None,
             #[cfg(feature = "dag")]
             witness_group: None,
             #[cfg(feature = "mcp")]

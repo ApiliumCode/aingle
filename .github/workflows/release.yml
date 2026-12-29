@@ -18,9 +18,8 @@ env:
   # Pinned on purpose: see the note in ci.yml.
   RUST_VERSION: "1.97.0"
   CARGO_TERM_COLOR: always
-  # Córtex patch releases use the isolated archive gate in cortex-package.yml.
-  # Graph and QUIC were published with 0.12. Set only unpublished versions.
-  RELEASE_PACKAGES: ""
+  # Graph 0.11.2 is already on crates.io. Publish only the two changed crates.
+  RELEASE_PACKAGES: "-p aingle_minimal -p aingle_cortex"
   VERIFY_PACKAGES: "-p aingle_graph -p aingle_quic"
 
 jobs:
@@ -37,7 +36,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsodium-dev libssl-dev pkg-config
+          sudo apt-get install -y libsodium-dev libssl-dev pkg-config protobuf-compiler
       - name: Check release version
         env:
           REQUESTED: ${{ inputs.version || github.ref_name }}
@@ -222,7 +221,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsodium-dev libssl-dev pkg-config
+          sudo apt-get install -y libsodium-dev libssl-dev pkg-config protobuf-compiler
 
       - name: Publish verified packages in dependency order
         env:

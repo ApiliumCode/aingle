@@ -30,8 +30,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod events;
 mod policy;
+mod recovery;
+mod registry;
 pub(crate) mod temporal;
+
+const MAX_CHANGE: usize = 50_000;
 
 fn invalid() -> Error {
     Error::InvalidInput("Invalid Studio revision or archive".into())
@@ -40,13 +45,17 @@ fn invalid() -> Error {
 pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
     let cache = temporal::Cache::default();
     let mut routes = Router::new()
+        .route("/api/v1/studio/recovery", get(recovery::report))
         .route("/api/v1/triples", get(triples::list_triples))
         .route("/api/v1/dag/stats", get(dag::get_dag_stats))
         .route("/api/v1/dag/tips", get(dag::get_dag_tips))
         .route("/api/v1/dag/action/{hash}", get(dag::get_dag_action))
         .route("/api/v1/dag/at/{hash}", get(dag::get_dag_at));
     if restore {
-        routes = routes.route("/api/v1/studio/restore", post(load));
+        routes = routes.route("/api/v1/studio/restore", post(load)).route(
+            "/api/v1/studio/restore/action",
+            post(recovery::restore).layer(axum::Extension(recovery::Session::default())),
+        );
     } else {
         #[cfg(feature = "witness-internet")]
         {
@@ -76,6 +85,8 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
             )
             .route("/api/v1/studio/checkpoint/{hash}", get(checkpoint))
             .route("/api/v1/studio/archive", get(export))
+            .route("/api/v1/studio/archive/{hash}", get(recovery::export))
+            .route("/api/v1/studio/check/action", post(recovery::check))
             .route("/api/v1/studio/verified-tip", get(verified_tip))
             .route("/api/v1/studio/check", post(check));
     }
@@ -127,24 +138,21 @@ async fn commit_with_files(
     }
     let key = state.dag_signing_key.as_ref().ok_or_else(invalid)?;
     let directory = std::fs::read(registry).map_err(|_| invalid())?;
-    let accounts: std::collections::BTreeMap<String, String> =
-        serde_json::from_slice(&directory).map_err(|_| invalid())?;
-    if accounts.get(&change.actor.account) != Some(&change.actor.key) {
-        return Err(Error::Forbidden(
-            "Unregistered or revoked signing key".into(),
-        ));
-    }
+    let accounts = registry::authorize(&directory, &change)?;
     let store = graph.dag_store().ok_or_else(invalid)?;
     let tips = store.tips()?;
     if tips.len() != 1
         || tips[0].to_hex() != change.base
-        || change.insert.len() + change.remove.len() > 50000
+        || change.insert.len() + change.remove.len() > MAX_CHANGE
     {
         return Err(invalid());
     }
     let permissions = policy
         .map(|path| policy::Permissions::load(path, &change.actor))
         .transpose()?;
+    if !change.insert.is_empty() {
+        events::check_insert(&graph, &change, &key.public_key_hex(), &accounts)?;
+    }
     let mut ops = Vec::new();
     if !change.remove.is_empty() {
         let mut subjects = Vec::new();
@@ -156,6 +164,7 @@ async fn commit_with_files(
             let id = TripleId::from_hex(&hex).ok_or_else(invalid)?;
             let triple = graph.get(&id)?.ok_or_else(invalid)?;
             let subject = triple.subject.as_name().ok_or_else(invalid)?;
+            events::check_remove(&change.actor.account, subject)?;
             if let Some(permissions) = &permissions {
                 permissions.check(policy::Action::Remove, subject, triple.predicate.as_str())?;
             }
@@ -169,28 +178,9 @@ async fn commit_with_files(
     }
     if !change.insert.is_empty() {
         for t in &change.insert {
-            if t.subject.is_empty()
-                || t.predicate.is_empty()
-                || !(t.object.is_string()
-                    || t.object.as_object().is_some_and(|o| {
-                        o.len() == 1 && o.get("node").is_some_and(|v| v.is_string())
-                    }))
-            {
-                return Err(invalid());
-            }
+            validate_insert(t)?;
             if let Some(permissions) = &permissions {
                 permissions.check(policy::Action::Insert, &t.subject, &t.predicate)?;
-            }
-            if let Some(p) = &t.provenance {
-                if p.source_path.is_empty()
-                    || p.source_path.contains(['/', '\\'])
-                    || p.line_start == 0
-                    || p.line_end < p.line_start
-                    || p.content_hash.len() != 64
-                    || !p.content_hash.bytes().all(|c| c.is_ascii_hexdigit())
-                {
-                    return Err(invalid());
-                }
             }
         }
         ops.push(DagPayload::TripleInsert {
@@ -224,6 +214,30 @@ async fn commit_with_files(
         group.wake.notify_one();
     }
     Ok(Json(hash))
+}
+
+fn validate_insert(t: &TripleInsertPayload) -> Result<()> {
+    if t.subject.is_empty()
+        || t.predicate.is_empty()
+        || !(t.object.is_string()
+            || t.object
+                .as_object()
+                .is_some_and(|o| o.len() == 1 && o.get("node").is_some_and(|v| v.is_string())))
+    {
+        return Err(invalid());
+    }
+    if let Some(p) = &t.provenance {
+        if p.source_path.is_empty()
+            || p.source_path.contains(['/', '\\'])
+            || p.line_start == 0
+            || p.line_end < p.line_start
+            || p.content_hash.len() != 64
+            || !p.content_hash.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 /// Export only a signed link between two local revisions. The receiving
@@ -322,8 +336,7 @@ async fn export(State(state): State<AppState>) -> Result<Json<Archive>> {
 }
 
 async fn verified_tip(state: State<AppState>) -> Result<Json<String>> {
-    let Json(pack) = export(state).await?;
-    Ok(Json(pack.tip))
+    Ok(Json(recovery::report(state).await?.0.tip))
 }
 
 async fn check(State(state): State<AppState>, Json(pack): Json<Archive>) -> Result<Json<String>> {
@@ -340,7 +353,7 @@ async fn check(State(state): State<AppState>, Json(pack): Json<Archive>) -> Resu
 // Only an empty, temporary restore process can receive this route. The host
 // publishes the directory after successful replay and a durable restart check.
 async fn load(State(state): State<AppState>, Json(pack): Json<Archive>) -> Result<Json<String>> {
-    let expected = std::env::var("AINGLE_STUDIO_RESTORE_KEY").map_err(|_| invalid())?;
+    let expected = state.dag_restore_key.as_ref().ok_or_else(invalid)?.to_hex();
     let key = pack.verify(&expected)?;
     let mut graph = state.graph.write().await;
     let store = graph.dag_store().ok_or_else(invalid)?;

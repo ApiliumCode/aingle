@@ -31,7 +31,7 @@
 AIngle Studio and Córtex. All you need is Docker with Linux containers.
 
 ```sh
-docker run -d --name aingle-studio --init --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:mode=1777,size=64m -p 127.0.0.1:48188:48188 -v aingle-studio-data:/data apilium/aingle-studio:0.13.0
+docker run -d --name aingle-studio --init --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:mode=1777,size=64m -p 127.0.0.1:48188:48188 -v aingle-studio-data:/data apilium/aingle-studio:0.15.0
 ```
 
 Open [Studio on this computer](http://127.0.0.1:48188/) when the container is
@@ -384,8 +384,10 @@ certificates. QUIC identities are configured separately.
 For the visual walkthrough, [run Studio](#try-your-first-graph). For a native
 Córtex binary, build from the locked workspace or use the
 [release archives](https://github.com/ApiliumCode/aingle/releases).
-For the standalone Córtex 0.13.1 package, run
-`cargo install aingle_cortex --version 0.13.1 --locked`. The package
+Córtex 0.15.0 supports signed Connect records and [revision-scoped agent memory and impact analysis](docs/studio-projection.md) with Studio 0.15.0.
+
+For the standalone Córtex 0.15.0 package, run
+`cargo install aingle_cortex --version 0.15.0 --locked`. The package
 includes the same default Internet witness transports as the source build.
 See the [transport inventory](crates/aingle_cortex/src/transport/UPSTREAM.md).
 

@@ -17,6 +17,12 @@ while [[ $# -gt 0 ]]; do
   else
     archives=("$packages"/{tmp-crate,tmp-registry}/"$2"-[0-9]*.crate)
   fi
+  # A paired publish may stage the same archive twice. Never select between
+  # different versions or different bytes.
+  if [[ ${#archives[@]} -eq 2 && ${archives[0]##*/} == "${archives[1]##*/}" ]] &&
+      cmp -s "${archives[0]}" "${archives[1]}"; then
+    archives=("${archives[0]}")
+  fi
   if [[ ${#archives[@]} -ne 1 ]]; then
     echo "Expected exactly one package for $2 under $packages" >&2
     exit 1
