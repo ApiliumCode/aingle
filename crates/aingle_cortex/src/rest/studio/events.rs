@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) const PREFIX: &str = "urn:aingle:decision:v1:";
 pub(super) const EVENT: &str = "urn:aingle:event:v1:";
+const RELATION: &str = "urn:aingle:relation:v1:";
 const DOMAIN: &[u8] = b"aingle-connect-v1\n";
 
 #[derive(Deserialize)]
@@ -25,8 +26,54 @@ struct Event {
     summary: String,
     #[serde(default)]
     depends_on: Vec<String>,
+    #[serde(default, deserialize_with = "present_relations")]
+    relations: Vec<Relation>,
     #[serde(default, deserialize_with = "present_string")]
     supersedes: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Relation {
+    predicate: String,
+    object: String,
+}
+
+fn present_relations<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<Relation>, D::Error> {
+    let links = Vec::<Relation>::deserialize(d)?;
+    if !(1..=4).contains(&links.len()) {
+        return Err(serde::de::Error::custom("expected one to four links"));
+    }
+    Ok(links)
+}
+
+fn identifier(value: &str) -> bool {
+    (1..=48).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_alphabetic()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn valid_link(link: &Relation, source: &str) -> bool {
+    let Some(name) = link.predicate.strip_prefix(RELATION) else {
+        return false;
+    };
+    let Some((kind, key)) = link
+        .object
+        .strip_prefix(&format!("urn:aingle:entity:v1:{source}:"))
+        .and_then(|v| v.split_once(':'))
+    else {
+        return false;
+    };
+    identifier(name)
+        && identifier(kind)
+        && key.len() == 64
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn present_string<'de, D: serde::Deserializer<'de>>(
@@ -88,17 +135,31 @@ fn iri(s: &str) -> bool {
 }
 
 fn verify(rows: &[TripleInsertPayload], pins: &HashMap<String, String>) -> Result<()> {
-    if !(8..=51).contains(&rows.len()) {
+    if !(8..=55).contains(&rows.len()) {
         return Err(invalid());
     }
     let mut literals = HashMap::new();
     let mut dependencies = HashSet::new();
+    let mut links = HashMap::new();
     let subject = &rows[0].subject;
     let mut agent = None;
     let mut supersedes = None;
     for row in rows {
         if row.subject != *subject || row.provenance.is_some() {
             return Err(invalid());
+        }
+        if row.predicate.starts_with(RELATION) {
+            let target = row
+                .object
+                .as_object()
+                .filter(|o| o.len() == 1)
+                .and_then(|o| o.get("node"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(invalid)?;
+            if links.insert(row.predicate.as_str(), target).is_some() || links.len() > 4 {
+                return Err(invalid());
+            }
+            continue;
         }
         let field = row.predicate.strip_prefix(PREFIX).ok_or_else(invalid)?;
         if let Some(value) = row.object.as_str() {
@@ -160,6 +221,11 @@ fn verify(rows: &[TripleInsertPayload], pins: &HashMap<String, String>) -> Resul
         || aingle_time::Timestamp::parse_from_rfc3339(&event.occurred_at).is_err()
         || field("producer")? != pin
         || field("digest")? != blake3::hash(&raw).to_hex().as_str()
+        || event.relations.len() != links.len()
+        || !event.relations.iter().all(|link| {
+            valid_link(link, &event.source)
+                && links.remove(link.predicate.as_str()) == Some(link.object.as_str())
+        })
         || event.depends_on.len() > 32
         || dependencies.len() != event.depends_on.len()
         || !event
@@ -186,12 +252,22 @@ mod tests {
     use serde_json::json;
 
     fn sample() -> (String, Vec<TripleInsertPayload>) {
+        fixture(None)
+    }
+
+    fn fixture(relation: Option<(&str, &str)>) -> (String, Vec<TripleInsertPayload>) {
         let local = SigningKey::from_bytes(&rand::random());
         let pin = hex::encode(local.verifying_key().to_bytes());
         let raw = br#"{"source":"bank","id":"r1","agent":"urn:bot","kind":"decision","summary":"review","occurredAt":"2026-12-29T11:00:00Z","dependsOn":["urn:policy"]}"#;
-        let message = [DOMAIN, raw.as_slice()].concat();
+        let mut event: serde_json::Value = serde_json::from_slice(raw).unwrap();
+        if let Some((predicate, object)) = relation {
+            event["relations"] = json!([{"predicate":predicate,"object":object}]);
+        }
+        let bytes = serde_json::to_vec(&event).unwrap();
+        let raw = bytes.as_slice();
+        let message = [DOMAIN, raw].concat();
         let sig = hex::encode(local.sign(&message).to_bytes());
-        let rows = [
+        let mut rows: Vec<TripleInsertPayload> = [
             ("agent", json!({"node":"urn:bot"})),
             ("kind", json!("decision")),
             ("summary", json!("review")),
@@ -210,7 +286,41 @@ mod tests {
             provenance: None,
         })
         .collect();
+        if let Some((predicate, object)) = relation {
+            rows.push(TripleInsertPayload {
+                subject: format!("{EVENT}bank:r1"),
+                predicate: predicate.into(),
+                object: json!({"node":object}),
+                provenance: None,
+            });
+        }
         (pin, rows)
+    }
+
+    #[test]
+    fn typed_links_are_exactly_the_signed_edges() {
+        let target = format!("urn:aingle:entity:v1:bank:Account:{}", "a".repeat(64));
+        let relation = "urn:aingle:relation:v1:paidBy";
+        let (key, mut rows) = fixture(Some((relation, &target)));
+        let pins = HashMap::from([("bank".into(), key)]);
+        assert!(verify(&rows, &pins).is_ok());
+        let edge = rows.pop().unwrap();
+        assert!(verify(&rows, &pins).is_err());
+        rows.push(edge.clone());
+        rows.push(edge);
+        assert!(verify(&rows, &pins).is_err());
+        rows.pop();
+        rows.last_mut().unwrap().predicate.push('X');
+        assert!(verify(&rows, &pins).is_err());
+        for (predicate, node) in [
+            (relation, target.replace(":bank:", ":other:")),
+            ("urn:other:paidBy", target.clone()),
+            (relation, target.to_uppercase()),
+            (relation, "urn:aingle:entity:v1:bank:Account:1234".into()),
+        ] {
+            let (key, rows) = fixture(Some((predicate, &node)));
+            assert!(verify(&rows, &HashMap::from([("bank".into(), key)])).is_err());
+        }
     }
 
     #[test]
