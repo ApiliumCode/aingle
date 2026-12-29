@@ -155,6 +155,9 @@ async fn commit_with_files(
     let permissions = policy
         .map(|path| policy::Permissions::load(path, &change.actor))
         .transpose()?;
+    if !change.insert.is_empty() {
+        events::check_insert(&graph, &change, &key.public_key_hex(), &accounts)?;
+    }
     let mut ops = Vec::new();
     if !change.remove.is_empty() {
         let mut subjects = Vec::new();
@@ -185,7 +188,6 @@ async fn commit_with_files(
                 permissions.check(policy::Action::Insert, &t.subject, &t.predicate)?;
             }
         }
-        events::check_insert(&graph, &change.actor.account, &change.insert)?;
         ops.push(DagPayload::TripleInsert {
             triples: change.insert,
         });

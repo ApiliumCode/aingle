@@ -53,6 +53,25 @@ impl Writer {
     }
 
     async fn signed(&self, insert: &[(&str, &str)], remove: &[&TripleId]) -> Change {
+        let insert: Vec<_> = insert
+            .iter()
+            .map(|&(s, p)| TripleInsertPayload {
+                subject: s.into(),
+                predicate: p.into(),
+                object: json!("value"),
+                provenance: None,
+            })
+            .collect();
+        self.signed_rows("alice", &self.user, insert, remove).await
+    }
+
+    async fn signed_rows(
+        &self,
+        account: &str,
+        key: &DagSigningKey,
+        insert: Vec<TripleInsertPayload>,
+        remove: &[&TripleId],
+    ) -> Change {
         let graph = self.state.graph.read().await;
         let parent = graph.dag_store().unwrap().tips().unwrap()[0];
         let mut ops = Vec::new();
@@ -74,29 +93,18 @@ impl Writer {
                     .collect(),
             });
         }
-        let insert: Vec<_> = insert
-            .iter()
-            .map(|&(s, p)| TripleInsertPayload {
-                subject: s.into(),
-                predicate: p.into(),
-                object: json!("value"),
-                provenance: None,
-            })
-            .collect();
         if !insert.is_empty() {
             ops.push(DagPayload::TripleInsert {
                 triples: insert.clone(),
             });
         }
         let mut actor = UserProof {
-            account: "alice".into(),
-            key: self.user.public_key_hex(),
+            account: account.into(),
+            key: key.public_key_hex(),
             signature: vec![],
         };
         let node = self.state.dag_signing_key.as_ref().unwrap().verifying_key();
-        actor.signature = self
-            .user
-            .sign_hash(&actor.challenge(&node, parent, &ops).unwrap());
+        actor.signature = key.sign_hash(&actor.challenge(&node, parent, &ops).unwrap());
         Change {
             actor,
             base: parent.to_hex(),
@@ -752,3 +760,5 @@ async fn per_action_backup_authenticates_the_head_and_restores_only_in_order() {
         (StatusCode::OK, status)
     );
 }
+
+mod approvals;

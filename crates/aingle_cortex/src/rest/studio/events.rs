@@ -3,15 +3,18 @@
 
 //! Reserved, write-once records. Authenticate the original bytes independently
 //! from the workspace user proof and compare every projected RDF statement.
-use super::{invalid, Error, GraphDB, Result, TripleInsertPayload, TriplePattern};
+use super::{invalid, Change, Error, GraphDB, Result, TripleInsertPayload, TriplePattern};
 use aingle_graph::NodeId;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+mod approval;
 
 pub(super) const PREFIX: &str = "urn:aingle:decision:v1:";
 pub(super) const EVENT: &str = "urn:aingle:event:v1:";
+const SHARED: &str = "urn:aingle:shared:v1:";
 const RELATION: &str = "urn:aingle:relation:v1:";
 const DOMAIN: &[u8] = b"aingle-connect-v1\n";
 
@@ -68,12 +71,7 @@ fn valid_link(link: &Relation, source: &str) -> bool {
     else {
         return false;
     };
-    identifier(name)
-        && identifier(kind)
-        && key.len() == 64
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    identifier(name) && identifier(kind) && approval::hex64(key)
 }
 
 fn present_string<'de, D: serde::Deserializer<'de>>(
@@ -83,25 +81,55 @@ fn present_string<'de, D: serde::Deserializer<'de>>(
 }
 
 fn denied() -> Error {
-    Error::Forbidden("Connect event is reserved, invalid or already recorded".into())
+    Error::Forbidden("Connect record is reserved, invalid or already recorded".into())
 }
 
 pub(super) fn check_insert(
     graph: &GraphDB,
-    actor: &str,
-    rows: &[TripleInsertPayload],
+    change: &Change,
+    project: &str,
+    accounts: &BTreeMap<String, String>,
 ) -> Result<()> {
+    let rows = &change.insert;
     let account = std::env::var("AINGLE_CONNECT_ACCOUNT").ok();
-    let connector = account.as_deref() == Some(actor);
-    if !rows.iter().any(|r| r.subject.starts_with(EVENT)) {
-        return if connector { Err(denied()) } else { Ok(()) };
-    }
-    if !connector {
+    let connector = account.as_ref() == Some(&change.actor.account);
+    // Only signed, grant-checked relation objects can refer to a shared node.
+    // In particular a dependency or agent must not create a second way in.
+    if rows.iter().any(|row| {
+        row.subject.starts_with(SHARED)
+            || (row
+                .object
+                .get("node")
+                .and_then(|v| v.as_str())
+                .is_some_and(|id| id.starts_with(SHARED))
+                && !(connector && row.predicate.starts_with(RELATION)))
+    }) {
         return Err(denied());
+    }
+    let approving = rows.iter().any(|r| r.subject.starts_with(approval::PREFIX));
+    if !approving && !rows.iter().any(|r| r.subject.starts_with(EVENT)) {
+        return if connector { Err(denied()) } else { Ok(()) };
     }
     let sources = std::env::var("AINGLE_CONNECT_SOURCES").map_err(|_| denied())?;
     let pins = serde_json::from_str(&sources).map_err(|_| denied())?;
-    verify(rows, &pins).map_err(|_| denied())?;
+    if approving {
+        // The registry and countersignature are checked by the Studio writer.
+        // An alias of the Connect signing key cannot approve its own links.
+        let account = account.ok_or_else(denied)?;
+        if connector
+            || accounts.get(&account) == Some(&change.actor.key)
+            || rows.len() != 1
+            || !change.remove.is_empty()
+        {
+            return Err(denied());
+        }
+        approval::check(&rows[0], project, &pins)?;
+    } else {
+        if !connector {
+            return Err(denied());
+        }
+        verify_event(rows, &pins, graph, project).map_err(|_| denied())?;
+    }
     // The writer holds the graph write lock across this lookup and commit.
     if !graph
         .find(TriplePattern::subject(NodeId::named(&rows[0].subject)))?
@@ -113,7 +141,9 @@ pub(super) fn check_insert(
 }
 
 pub(super) fn check_remove(actor: &str, subject: &str) -> Result<()> {
-    if subject.starts_with(EVENT) || std::env::var("AINGLE_CONNECT_ACCOUNT").as_deref() == Ok(actor)
+    if subject.starts_with(EVENT)
+        || subject.starts_with(approval::PREFIX)
+        || std::env::var("AINGLE_CONNECT_ACCOUNT").as_deref() == Ok(actor)
     {
         return Err(denied());
     }
@@ -134,7 +164,12 @@ fn iri(s: &str) -> bool {
         && !s.chars().any(|c| c <= ' ' || r#"<>"{}|\^"#.contains(c))
 }
 
-fn verify(rows: &[TripleInsertPayload], pins: &HashMap<String, String>) -> Result<()> {
+fn verify_event(
+    rows: &[TripleInsertPayload],
+    pins: &HashMap<String, String>,
+    graph: &GraphDB,
+    project: &str,
+) -> Result<()> {
     if !(8..=55).contains(&rows.len()) {
         return Err(invalid());
     }
@@ -222,10 +257,10 @@ fn verify(rows: &[TripleInsertPayload], pins: &HashMap<String, String>) -> Resul
         || field("producer")? != pin
         || field("digest")? != blake3::hash(&raw).to_hex().as_str()
         || event.relations.len() != links.len()
-        || !event.relations.iter().all(|link| {
-            valid_link(link, &event.source)
-                && links.remove(link.predicate.as_str()) == Some(link.object.as_str())
-        })
+        || !event
+            .relations
+            .iter()
+            .all(|link| links.remove(link.predicate.as_str()) == Some(link.object.as_str()))
         || event.depends_on.len() > 32
         || dependencies.len() != event.depends_on.len()
         || !event
@@ -242,7 +277,8 @@ fn verify(rows: &[TripleInsertPayload], pins: &HashMap<String, String>) -> Resul
     VerifyingKey::from_bytes(&key)
         .map_err(|_| invalid())?
         .verify_strict(&[DOMAIN, &raw].concat(), &Signature::from_bytes(&proof))
-        .map_err(|_| invalid())
+        .map_err(|_| invalid())?;
+    approval::authorize(graph, &event, project, pins)
 }
 
 #[cfg(test)]
@@ -250,6 +286,10 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use serde_json::json;
+
+    fn verify(rows: &[TripleInsertPayload], pins: &HashMap<String, String>) -> Result<()> {
+        verify_event(rows, pins, &GraphDB::memory().unwrap(), &"a".repeat(64))
+    }
 
     fn sample() -> (String, Vec<TripleInsertPayload>) {
         fixture(None)
