@@ -459,16 +459,58 @@ fn filter_name(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-fn filter_object(raw: String) -> Value {
-    use crate::rest::ValueDto;
+// Decode only the flat wire grammar used by the SDKs. Never build a general
+// JSON tree or deserialize an API DTO from a query parameter.
+fn filter_object(raw: String) -> Result<Value> {
+    use serde::de::{Error as _, MapAccess, Visitor};
+    use serde::Deserializer;
 
-    // URL parameters are text. The Swift SDK also sends JSON scalars and
-    // {"node":"..."} here. A quoted JSON string disambiguates text like "42".
-    match serde_json::from_str::<ValueDto>(&raw) {
-        Ok(ValueDto::Node { node }) => Value::Node(NodeId::named(filter_name(&node))),
-        Ok(value) => value.into(),
-        Err(_) => Value::String(raw),
+    if raw.len() > 64 * 1024 {
+        return Err(Error::InvalidInput("Object filter exceeds 64 KiB".into()));
     }
+
+    struct ObjectFilter;
+    impl<'de> Visitor<'de> for ObjectFilter {
+        type Value = Value;
+        fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+            out.write_str("a scalar or a single named node")
+        }
+        fn visit_str<E>(self, text: &str) -> std::result::Result<Value, E> {
+            Ok(Value::String(text.to_owned()))
+        }
+        fn visit_bool<E>(self, value: bool) -> std::result::Result<Value, E> {
+            Ok(Value::Boolean(value))
+        }
+        fn visit_i64<E>(self, value: i64) -> std::result::Result<Value, E> {
+            Ok(Value::Integer(value))
+        }
+        fn visit_u64<E: serde::de::Error>(self, value: u64) -> std::result::Result<Value, E> {
+            i64::try_from(value).map(Value::Integer).map_err(E::custom)
+        }
+        fn visit_f64<E>(self, value: f64) -> std::result::Result<Value, E> {
+            Ok(Value::Float(value))
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Value, A::Error> {
+            if map.next_key::<String>()?.as_deref() != Some("node") {
+                return Err(A::Error::custom("expected node"));
+            }
+            let name = map.next_value::<String>()?;
+            if map.next_key::<String>()?.is_some() {
+                return Err(A::Error::custom("unexpected node attribute"));
+            }
+            Ok(Value::Node(NodeId::named(filter_name(&name))))
+        }
+    }
+
+    // Plain text remains a literal, including whitespace and incomplete JSON.
+    // Quoted JSON strings disambiguate text such as "42" from numbers.
+    let mut input = serde_json::Deserializer::from_str(&raw);
+    if let Ok(value) = input.deserialize_any(ObjectFilter) {
+        if input.end().is_ok() {
+            return Ok(value);
+        }
+    }
+    Ok(Value::String(raw))
 }
 
 /// List triples matching optional subject, predicate and object filters with pagination.
@@ -480,8 +522,6 @@ pub async fn list_triples(
     query: ListTriplesQuery,
     namespace: Option<String>,
 ) -> Result<ListTriplesResponse> {
-    let graph = state.graph.read().await;
-
     // Build pattern based on provided filters
     let mut pattern = TriplePattern::any();
 
@@ -492,9 +532,10 @@ pub async fn list_triples(
         pattern = pattern.with_predicate(Predicate::named(filter_name(predicate)));
     }
     if let Some(object) = query.object {
-        pattern = pattern.with_object(filter_object(object));
+        pattern = pattern.with_object(filter_object(object)?);
     }
 
+    let graph = state.graph.read().await;
     let triples = graph.find(pattern)?;
 
     // Filter by namespace if present
@@ -911,6 +952,36 @@ mod tests {
             seqs.sort_unstable();
             assert_eq!(seqs, vec![1, 2, 3], "{author} must own a gapless sequence");
         }
+    }
+
+    #[test]
+    fn exact_object_filters_never_coerce_nested_or_ambiguous_values() {
+        assert!(filter_object("é".repeat(32 * 1024 + 1)).is_err());
+        assert!(filter_object("a".repeat(64 * 1024)).is_ok());
+        for raw in [
+            r#"{"node":"a","node":"b"}"#,
+            r#"{"node":"a","extra":"data"}"#,
+            r#"{"node":{"node":"a"}}"#,
+            r#"["a"]"#,
+            r#"{"node":"a"} trailing"#,
+            "null",
+            "  literal  ",
+        ] {
+            assert_eq!(
+                filter_object(raw.to_owned()).unwrap(),
+                Value::String(raw.to_owned())
+            );
+        }
+        assert_eq!(
+            filter_object(r#""a\u00f1o""#.into()).unwrap(),
+            Value::String("año".into())
+        );
+        assert_eq!(filter_object("-42".into()).unwrap(), Value::Integer(-42));
+        assert_eq!(filter_object("1.25".into()).unwrap(), Value::Float(1.25));
+        assert_eq!(
+            filter_object(r#" { "node": "<lab:b>" } "#.into()).unwrap(),
+            Value::Node(NodeId::named("lab:b"))
+        );
     }
 
     #[tokio::test]
