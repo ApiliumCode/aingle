@@ -53,6 +53,25 @@ impl Writer {
     }
 
     async fn signed(&self, insert: &[(&str, &str)], remove: &[&TripleId]) -> Change {
+        let insert: Vec<_> = insert
+            .iter()
+            .map(|&(s, p)| TripleInsertPayload {
+                subject: s.into(),
+                predicate: p.into(),
+                object: json!("value"),
+                provenance: None,
+            })
+            .collect();
+        self.signed_rows("alice", &self.user, insert, remove).await
+    }
+
+    async fn signed_rows(
+        &self,
+        account: &str,
+        key: &DagSigningKey,
+        insert: Vec<TripleInsertPayload>,
+        remove: &[&TripleId],
+    ) -> Change {
         let graph = self.state.graph.read().await;
         let parent = graph.dag_store().unwrap().tips().unwrap()[0];
         let mut ops = Vec::new();
@@ -74,29 +93,18 @@ impl Writer {
                     .collect(),
             });
         }
-        let insert: Vec<_> = insert
-            .iter()
-            .map(|&(s, p)| TripleInsertPayload {
-                subject: s.into(),
-                predicate: p.into(),
-                object: json!("value"),
-                provenance: None,
-            })
-            .collect();
         if !insert.is_empty() {
             ops.push(DagPayload::TripleInsert {
                 triples: insert.clone(),
             });
         }
         let mut actor = UserProof {
-            account: "alice".into(),
-            key: self.user.public_key_hex(),
+            account: account.into(),
+            key: key.public_key_hex(),
             signature: vec![],
         };
         let node = self.state.dag_signing_key.as_ref().unwrap().verifying_key();
-        actor.signature = self
-            .user
-            .sign_hash(&actor.challenge(&node, parent, &ops).unwrap());
+        actor.signature = key.sign_hash(&actor.challenge(&node, parent, &ops).unwrap());
         Change {
             actor,
             base: parent.to_hex(),
@@ -751,4 +759,80 @@ async fn per_action_backup_authenticates_the_head_and_restores_only_in_order() {
         studio_api(&reopened, "studio/recovery", None).await,
         (StatusCode::OK, status)
     );
+}
+
+mod approvals;
+
+#[tokio::test]
+async fn project_roles_are_checked_at_commit_and_cannot_widen_policy() {
+    let w = Writer::new();
+    let register = |role: &str| {
+        fs::write(
+            &w.registry,
+            json!({"version":2, "accounts":{
+                "alice":{"key":w.user.public_key_hex(),"role":role}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    w.set(
+        &w.rules(
+            json!({"actions":["insert"],"subject_prefix":"urn:team:","predicate":"urn:title"}),
+        ),
+    );
+    let binding = json!({"key":w.user.public_key_hex(),"role":"editor"});
+    for malformed in [
+        format!(r#"[2,{{"alice":{binding}}}]"#),
+        format!(r#"{{"version":2,"accounts":{{"alice":{binding},"alice":{binding}}}}}"#),
+        format!(r#"{{"version":2,"accounts":{{"alice":{binding},"bob":{binding}}}}}"#),
+    ] {
+        fs::write(&w.registry, &malformed).unwrap();
+        assert!(
+            w.write(&[("urn:team:alice", "urn:title")], &[])
+                .await
+                .is_err(),
+            "{malformed}"
+        );
+    }
+    register("editor");
+    let pending = w.signed(&[("urn:team:alice", "urn:title")], &[]).await;
+    register("reader");
+    assert!(commit_with_files(&w.state, pending, &w.registry, None)
+        .await
+        .is_err());
+    for role in ["reader", "approver", "connect", "admin"] {
+        register(role);
+        assert!(w
+            .write(&[("urn:team:alice", "urn:title")], &[])
+            .await
+            .is_err());
+    }
+    for role in ["editor", "maintainer"] {
+        register(role);
+        denied(w.write(&[("urn:other:alice", "urn:title")], &[]).await);
+        w.write(&[(&format!("urn:team:{role}"), "urn:title")], &[])
+            .await
+            .unwrap();
+    }
+    let id = w
+        .state
+        .graph
+        .read()
+        .await
+        .find(TriplePattern::any())
+        .unwrap()[0]
+        .id();
+    for role in ["reader", "approver", "connect"] {
+        register(role);
+        let change = w.signed(&[], &[&id]).await;
+        assert!(commit_with_files(&w.state, change, &w.registry, None)
+            .await
+            .is_err());
+    }
+    register("editor");
+    let change = w.signed(&[], &[&id]).await;
+    let _ = commit_with_files(&w.state, change, &w.registry, None)
+        .await
+        .unwrap();
 }

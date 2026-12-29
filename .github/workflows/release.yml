@@ -18,8 +18,8 @@ env:
   # Pinned on purpose: see the note in ci.yml.
   RUST_VERSION: "1.97.0"
   CARGO_TERM_COLOR: always
-  # Publish the updated graph before the engine that requires its revision checks.
-  RELEASE_PACKAGES: "-p aingle_graph -p aingle_cortex"
+  # Graph 0.11.2 is already on crates.io. Publish only the two changed crates.
+  RELEASE_PACKAGES: "-p aingle_minimal -p aingle_cortex"
   VERIFY_PACKAGES: "-p aingle_graph -p aingle_quic"
 
 jobs:

@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+mod memory;
+
 pub(crate) type Cache = Arc<Mutex<Index>>;
 
 const LABEL: &str = "http://www.w3.org/2000/01/rdf-schema#label";
@@ -66,6 +68,8 @@ pub(crate) struct Index {
     rows: Vec<Fact>,
     all: Ranks,
     subjects: HashMap<String, Ranks>,
+    events: memory::Postings,
+    actors: Vec<Option<memory::Actor>>,
     changes: Vec<Vec<TripleId>>,
     history: HashMap<TripleId, Vec<(usize, Option<usize>)>>,
     summaries: Vec<Summary>,
@@ -189,6 +193,7 @@ impl Index {
                     });
                     subject.push(pos, rev);
                     self.all.push(pos, rev);
+                    self.events.update(row, pos, rev, true)?;
                     self.history
                         .entry(id.clone())
                         .or_default()
@@ -205,6 +210,7 @@ impl Index {
                     let fact = &self.rows[pos];
                     self.summaries[rev].update(&fact.wire, &mut self.labels, false)?;
                     self.all.retire(pos, rev);
+                    self.events.update(&fact.wire, pos, rev, false)?;
                     self.subjects
                         .get_mut(&fact.wire.subject)
                         .ok_or_else(invalid)?
@@ -256,10 +262,11 @@ impl Index {
             }
             let hash = id.to_hex();
             let rev = self.hashes.len();
-            if rev == 0 {
+            let actor = if rev == 0 {
                 if hash != DagStore::new().init_or_migrate(0)?.to_hex() || a.signature.is_some() {
                     return Err(invalid());
                 }
+                None
             } else {
                 if a.parents.len() != 1
                     || a.parents[0].to_hex() != self.hashes[rev - 1]
@@ -268,12 +275,14 @@ impl Index {
                 {
                     return Err(invalid());
                 }
-                let individual = UserProof::verify_action(&a, key)?.is_some();
-                if self.individual && !individual {
+                let proof = UserProof::verify_action(&a, key)?;
+                if self.individual && proof.is_none() {
                     return Err(invalid());
                 }
-                self.individual = individual;
-            }
+                self.individual = proof.is_some();
+                proof.map(memory::Actor::from)
+            };
+            self.actors.push(actor);
             self.seq = a.seq;
             self.changes.push(Vec::new());
             self.summaries
@@ -480,6 +489,19 @@ impl Index {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Query {
+    Memory {
+        base: String,
+        target: String,
+        subject: String,
+        limit: Option<usize>,
+    },
+    Impact {
+        base: String,
+        target: String,
+        subject: String,
+        depth: Option<usize>,
+        limit: Option<usize>,
+    },
     Slice {
         base: String,
         target: String,
@@ -526,6 +548,8 @@ pub(crate) async fn query(
 ) -> Result<Json<Value>> {
     let base = match &input {
         Query::Resolve { base, .. }
+        | Query::Memory { base, .. }
+        | Query::Impact { base, .. }
         | Query::Slice { base, .. }
         | Query::Frame { base, .. }
         | Query::Preview { base, .. }
@@ -544,6 +568,19 @@ pub(crate) async fn query(
         return Err(err);
     }
     let mut reply = match input {
+        Query::Memory {
+            target,
+            subject,
+            limit,
+            ..
+        } => index.memory(index.revision(&target)?, &subject, limit)?,
+        Query::Impact {
+            target,
+            subject,
+            depth,
+            limit,
+            ..
+        } => index.impact(index.revision(&target)?, &subject, depth, limit)?,
         Query::Slice {
             target, subjects, ..
         } => {
