@@ -11,6 +11,7 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod approval;
+pub(super) const APPROVAL: &str = approval::PREFIX;
 
 pub(super) const PREFIX: &str = "urn:aingle:decision:v1:";
 pub(super) const EVENT: &str = "urn:aingle:event:v1:";

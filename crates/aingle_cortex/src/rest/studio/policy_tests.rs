@@ -762,3 +762,77 @@ async fn per_action_backup_authenticates_the_head_and_restores_only_in_order() {
 }
 
 mod approvals;
+
+#[tokio::test]
+async fn project_roles_are_checked_at_commit_and_cannot_widen_policy() {
+    let w = Writer::new();
+    let register = |role: &str| {
+        fs::write(
+            &w.registry,
+            json!({"version":2, "accounts":{
+                "alice":{"key":w.user.public_key_hex(),"role":role}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    w.set(
+        &w.rules(
+            json!({"actions":["insert"],"subject_prefix":"urn:team:","predicate":"urn:title"}),
+        ),
+    );
+    let binding = json!({"key":w.user.public_key_hex(),"role":"editor"});
+    for malformed in [
+        format!(r#"[2,{{"alice":{binding}}}]"#),
+        format!(r#"{{"version":2,"accounts":{{"alice":{binding},"alice":{binding}}}}}"#),
+        format!(r#"{{"version":2,"accounts":{{"alice":{binding},"bob":{binding}}}}}"#),
+    ] {
+        fs::write(&w.registry, &malformed).unwrap();
+        assert!(
+            w.write(&[("urn:team:alice", "urn:title")], &[])
+                .await
+                .is_err(),
+            "{malformed}"
+        );
+    }
+    register("editor");
+    let pending = w.signed(&[("urn:team:alice", "urn:title")], &[]).await;
+    register("reader");
+    assert!(commit_with_files(&w.state, pending, &w.registry, None)
+        .await
+        .is_err());
+    for role in ["reader", "approver", "connect", "admin"] {
+        register(role);
+        assert!(w
+            .write(&[("urn:team:alice", "urn:title")], &[])
+            .await
+            .is_err());
+    }
+    for role in ["editor", "maintainer"] {
+        register(role);
+        denied(w.write(&[("urn:other:alice", "urn:title")], &[]).await);
+        w.write(&[(&format!("urn:team:{role}"), "urn:title")], &[])
+            .await
+            .unwrap();
+    }
+    let id = w
+        .state
+        .graph
+        .read()
+        .await
+        .find(TriplePattern::any())
+        .unwrap()[0]
+        .id();
+    for role in ["reader", "approver", "connect"] {
+        register(role);
+        let change = w.signed(&[], &[&id]).await;
+        assert!(commit_with_files(&w.state, change, &w.registry, None)
+            .await
+            .is_err());
+    }
+    register("editor");
+    let change = w.signed(&[], &[&id]).await;
+    let _ = commit_with_files(&w.state, change, &w.registry, None)
+        .await
+        .unwrap();
+}

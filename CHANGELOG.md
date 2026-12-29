@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.15.0] - Unreleased
 
+- Validate project signing roles at commit time, including revocation between preview and commit. Existing predicate policies remain in force.
+- Require a separate signed approval before linking entities across producers and preserve that approval as immutable evidence.
+
 - Reserve signed Connect events in the editable Studio projection. Verify the producer against configured keys and the exact RDF mapping before the existing signed commit.
 - Add bounded native memory and dependency lookups at a verified revision. Corrections are separate events.
 - Apply exact object filters before pagination in triple listings and accept returned named subjects and predicates as filters.

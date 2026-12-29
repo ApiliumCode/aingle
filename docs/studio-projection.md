@@ -190,3 +190,25 @@ The client also checks the previous revision and restores the original fact
 in a new signed revision. These figures cover the native writer and Python
 loopback client. Measure browser rendering, archival replay and projection
 separately. The Studio editing limits remain in force.
+
+## Project signing roles
+
+A version 2 registry binds each account to a unique public key and role.
+For example, the operator can grant an editor the ability to sign ordinary edits
+while reserving cross-producer approvals for a second account.
+
+```json
+{"version":2,"accounts":{"alice":{"key":"<64 lowercase hex characters>","role":"editor"}}}
+```
+
+Córtex reads the registry again while holding the writer lock. A stale preview
+does not retain a revoked permission. A reader cannot commit, an editor cannot
+approve, and an approver can only insert a single approval. A maintainer can
+edit and approve. A connect account can only append verified producer events
+and must also be the configured service account. These roles never widen a
+subject or predicate policy. They govern writes, not access to read endpoints.
+
+Legacy account-to-key maps keep their original permissions until migrated
+by Studio. Migrate with the existing Connect service configured so its key can
+be identified. Protect the registry and keep its location outside the graph.
+Role changes affect future commits and leave historical signatures intact.

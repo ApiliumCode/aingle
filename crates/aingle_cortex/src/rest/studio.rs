@@ -33,6 +33,7 @@ use std::{
 mod events;
 mod policy;
 mod recovery;
+mod registry;
 pub(crate) mod temporal;
 
 const MAX_CHANGE: usize = 50_000;
@@ -137,13 +138,7 @@ async fn commit_with_files(
     }
     let key = state.dag_signing_key.as_ref().ok_or_else(invalid)?;
     let directory = std::fs::read(registry).map_err(|_| invalid())?;
-    let accounts: std::collections::BTreeMap<String, String> =
-        serde_json::from_slice(&directory).map_err(|_| invalid())?;
-    if accounts.get(&change.actor.account) != Some(&change.actor.key) {
-        return Err(Error::Forbidden(
-            "Unregistered or revoked signing key".into(),
-        ));
-    }
+    let accounts = registry::authorize(&directory, &change)?;
     let store = graph.dag_store().ok_or_else(invalid)?;
     let tips = store.tips()?;
     if tips.len() != 1

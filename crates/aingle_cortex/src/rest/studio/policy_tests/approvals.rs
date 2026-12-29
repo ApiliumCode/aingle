@@ -210,6 +210,32 @@ async fn shared_links_require_one_immutable_operator_approval() {
         *bad.pointer_mut(path).unwrap() = value;
         denied(w.submit("alice", &w.user, &[approval(&bad)], &[]).await);
     }
+    let roles = |role: &str| {
+        fs::write(
+            &w.registry,
+            json!({"version":2,"accounts":{
+                "alice":{"key":w.user.public_key_hex(),"role":role},
+                "connect":{"key":connector.public_key_hex(),"role":"connect"}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    roles("editor");
+    denied(
+        w.submit("alice", &w.user, std::slice::from_ref(&grant_row), &[])
+            .await,
+    );
+    roles("approver");
+    denied(
+        w.submit(
+            "alice",
+            &w.user,
+            &[row("urn:other", "urn:edit", json!("x"))],
+            &[],
+        )
+        .await,
+    );
     let mut local = grant.clone();
     local["scope"] = json!("c".repeat(64));
     local["right"]["producer"] = json!(pin(1));
