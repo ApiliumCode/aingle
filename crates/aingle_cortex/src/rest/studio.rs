@@ -30,6 +30,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod events;
 mod policy;
 mod recovery;
 pub(crate) mod temporal;
@@ -165,6 +166,7 @@ async fn commit_with_files(
             let id = TripleId::from_hex(&hex).ok_or_else(invalid)?;
             let triple = graph.get(&id)?.ok_or_else(invalid)?;
             let subject = triple.subject.as_name().ok_or_else(invalid)?;
+            events::check_remove(&change.actor.account, subject)?;
             if let Some(permissions) = &permissions {
                 permissions.check(policy::Action::Remove, subject, triple.predicate.as_str())?;
             }
@@ -183,6 +185,7 @@ async fn commit_with_files(
                 permissions.check(policy::Action::Insert, &t.subject, &t.predicate)?;
             }
         }
+        events::check_insert(&graph, &change.actor.account, &change.insert)?;
         ops.push(DagPayload::TripleInsert {
             triples: change.insert,
         });

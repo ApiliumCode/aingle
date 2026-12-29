@@ -451,7 +451,27 @@ pub async fn delete_triple(
     }
 }
 
-/// List triples matching optional subject/predicate filters with pagination.
+// TripleDto displays named nodes and predicates as <name>. Accept that same
+// representation on reads without changing stored names or signed payloads.
+fn filter_name(name: &str) -> &str {
+    name.strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(name)
+}
+
+fn filter_object(raw: String) -> Value {
+    use crate::rest::ValueDto;
+
+    // URL parameters are text. The Swift SDK also sends JSON scalars and
+    // {"node":"..."} here. A quoted JSON string disambiguates text like "42".
+    match serde_json::from_str::<ValueDto>(&raw) {
+        Ok(ValueDto::Node { node }) => Value::Node(NodeId::named(filter_name(&node))),
+        Ok(value) => value.into(),
+        Err(_) => Value::String(raw),
+    }
+}
+
+/// List triples matching optional subject, predicate and object filters with pagination.
 ///
 /// `namespace` filters subjects when `Some` (REST passes the request namespace;
 /// MCP passes `None`).
@@ -466,10 +486,13 @@ pub async fn list_triples(
     let mut pattern = TriplePattern::any();
 
     if let Some(ref subject) = query.subject {
-        pattern = pattern.with_subject(NodeId::named(subject));
+        pattern = pattern.with_subject(NodeId::named(filter_name(subject)));
     }
     if let Some(ref predicate) = query.predicate {
-        pattern = pattern.with_predicate(Predicate::named(predicate));
+        pattern = pattern.with_predicate(Predicate::named(filter_name(predicate)));
+    }
+    if let Some(object) = query.object {
+        pattern = pattern.with_object(filter_object(object));
     }
 
     let triples = graph.find(pattern)?;
@@ -888,6 +911,80 @@ mod tests {
             seqs.sort_unstable();
             assert_eq!(seqs, vec![1, 2, 3], "{author} must own a gapless sequence");
         }
+    }
+
+    #[tokio::test]
+    async fn list_reuses_returned_names_and_filters_objects_before_pagination() {
+        let state = AppState::with_db_path(":memory:", None).unwrap();
+        let first = create_triple(&state, req("lab:a", "ex:p", "ex:b"), None, None)
+            .await
+            .unwrap();
+        for (subject, object) in [
+            ("lab:a", Value::String("alpha".into())),
+            ("lab:b", Value::String("alpha".into())),
+            ("lab:c", Value::String("beta".into())),
+            ("other:d", Value::String("alpha".into())),
+            ("lab:e", Value::String("42".into())),
+            ("lab:f", Value::Integer(42)),
+            ("lab:g", Value::Boolean(true)),
+        ] {
+            state
+                .graph
+                .read()
+                .await
+                .insert(Triple::new(
+                    NodeId::named(subject),
+                    Predicate::named("ex:p"),
+                    object,
+                ))
+                .unwrap();
+        }
+        let filter = |object: &str| ListTriplesQuery {
+            subject: None,
+            predicate: None,
+            object: Some(object.into()),
+            limit: 100,
+            offset: 0,
+        };
+        let query = ListTriplesQuery {
+            subject: Some(first.subject),
+            predicate: Some(first.predicate),
+            ..filter(&serde_json::to_string(&first.object).unwrap())
+        };
+        let result = list_triples(&state, query, None).await.unwrap();
+        assert_eq!(result.total, 1);
+        assert_eq!(result.triples[0].id, first.id);
+
+        for (object, subject) in [
+            (r#"{"node":"ex:b"}"#, "<lab:a>"),
+            (r#""42""#, "<lab:e>"),
+            ("42", "<lab:f>"),
+            ("true", "<lab:g>"),
+        ] {
+            let result = list_triples(&state, filter(object), None).await.unwrap();
+            assert_eq!(result.total, 1, "{object}");
+            assert_eq!(result.triples[0].subject, subject);
+        }
+        let query = ListTriplesQuery {
+            offset: 1,
+            limit: 1,
+            ..filter("alpha")
+        };
+        let page = list_triples(&state, query, None).await.unwrap();
+        assert_eq!(page.total, 3);
+        assert_eq!(page.triples.len(), 1);
+        assert!(matches!(&page.triples[0].object, ValueDto::String(s) if s == "alpha"));
+        let foreign = ListTriplesQuery {
+            subject: Some("<other:d>".into()),
+            ..filter("alpha")
+        };
+        let denied = list_triples(&state, foreign, Some("lab".into()))
+            .await
+            .unwrap();
+        assert_eq!(denied.total, 0);
+        assert!(denied.triples.is_empty());
+        let none = list_triples(&state, filter("absent"), None).await.unwrap();
+        assert_eq!(none.total, 0);
     }
 
     #[tokio::test]

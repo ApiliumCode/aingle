@@ -56,6 +56,60 @@ snapshot digest and does not provide an independent signature per row.
 A signed workspace action and an optional witness receipt for its descendant
 head are separate pieces of evidence. A historical view is never a restore.
 
+## Agent memory and decision impact
+
+Send either request to the same private `POST /api/v1/studio/temporal` endpoint.
+Replace `base` with the current signed head and `target` with that head or a
+verified ancestor. Both operations are read-only. They use the live assertions
+at `target`, including their original signers, even after later retractions or
+reassertions. The declared occurrence time never moves a fact into an earlier
+revision. After initial replay, the reader only indexes newly signed actions.
+
+```json
+{"op":"memory","base":"<head>","target":"<revision>","subject":"urn:agent:finance","limit":32}
+```
+
+`memory` accepts an agent or event IRI. The response includes `records` with
+`subject`, `kind` and `depth`. A direct record appears first at depth 0.
+Records naming the agent appear at depth 1, newest live agent assertion first.
+Self-references appear once.
+
+```json
+{"op":"impact","base":"<head>","target":"<revision>","subject":"urn:policy:42","depth":4,"limit":32}
+```
+
+`impact` walks incoming `dependsOn` node links in breadth-first order, even
+when the starting document has no local metadata. It ignores literal strings,
+`supersedes` and unrelated RDF links. Each reachable decision, action or outcome
+appears once in `decisions` with its `subject`, `kind`, `depth` and one shortest
+`path`. The path lists evidence row IDs from the starting document outwards.
+Signed insertion order breaks ties. For example, if a decision depends on
+a policy and an action depends on the decision, the action's path contains
+the decision's dependency row ID followed by the action's dependency row ID.
+These paths describe declared dependencies. They do not establish causation.
+
+Check `native`, `signer`, `base`, `target` and `subject` against trusted request
+state. Both replies include `rows` for the projected records and intermediates.
+Each row contains the RDF subject, predicate and object, `id`, insertion
+`origin` hash, `depth`, optional source provenance in `source` and the verified
+workspace `actor` with `account` and `key`. A null actor means that only the node
+signed the revision. The declared agent and the workspace signer are separate
+identities. Use the signed archive at `origin` to check a row independently.
+Only `kind`, `agent`, `occurredAt`, `dependsOn`, `supersedes`, `summary` and
+`digest` in the `urn:aingle:decision:v1:` namespace appear in this projection.
+Hidden fields do not count toward the row limits.
+
+- `missing` lists subjects with no record or no unambiguous supported kind.
+  An unclassified record has kind `unknown`. Missing metadata does not rule
+  out incoming references.
+- `limit` defaults to 32 and accepts 1–128 records. Impact counts all visited
+  dependents, including intermediates, excluding the starting subject. Its
+  `depth` defaults to 4 and accepts 1–8 hops. The subject is 1–1024 Unicode characters.
+- `truncated` flags incomplete results. The reader bounds work at 4,096 incoming
+  links, 64 public rows per record, 1,024 public rows in total and 2 MiB of
+  projected RDF and provenance text before JSON encoding. Records are included
+  whole. Every path ID resolves to a returned row, including in partial results.
+
 ## Recover a signed workspace one action at a time
 
 The private writer advertises `archiveByAction: true` and

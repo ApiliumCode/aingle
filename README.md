@@ -384,6 +384,8 @@ certificates. QUIC identities are configured separately.
 For the visual walkthrough, [run Studio](#try-your-first-graph). For a native
 Córtex binary, build from the locked workspace or use the
 [release archives](https://github.com/ApiliumCode/aingle/releases).
+The 0.15 development branch adds signed Connect records and [revision-scoped agent memory and impact analysis](docs/studio-projection.md). Use matching Studio sources to try these features locally.
+
 For the standalone Córtex 0.14.0 package, run
 `cargo install aingle_cortex --version 0.14.0 --locked`. The package
 includes the same default Internet witness transports as the source build.
