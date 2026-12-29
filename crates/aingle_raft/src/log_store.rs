@@ -3,17 +3,19 @@
 
 //! Raft log storage backed by WAL segments.
 //!
-//! Implements `RaftLogReader` and `RaftLogStorage` from openraft,
-//! persisting entries as `WalEntryKind::RaftEntry` variants and
-//! vote/committed state as JSON files alongside the WAL directory.
+//! Studio keeps its entire history. A checksummed manifest publishes the
+//! durable WAL prefix, logical end of log, vote and committed ID atomically.
+//! The general Cortex store also supports snapshots and legacy sidecars.
 
 use crate::types::CortexTypeConfig;
-use aingle_wal::{WalEntryKind, WalWriter};
+use aingle_wal::{segment, WalEntry, WalEntryKind, WalWriter};
 use openraft::alias::{EntryOf, LogIdOf, VoteOf};
 use openraft::storage::{IOFlushed, LogState, RaftLogStorage};
 use openraft::RaftLogReader;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::ops::RangeBounds;
 use std::path::{Path, PathBuf};
@@ -24,98 +26,228 @@ type C = CortexTypeConfig;
 type Vote = VoteOf<C>;
 type LogId = LogIdOf<C>;
 type Entry = EntryOf<C>;
+type Log = BTreeMap<u64, Entry>;
+
+const STUDIO_MANIFEST: &str = "raft_studio.json";
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HardState {
+    vote: Option<Vote>,
+    committed: Option<LogId>,
+    // Physical WAL and logical Raft indices diverge after truncation.
+    frames: u64,
+    hash: [u8; 32],
+    tail: Option<LogId>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Truncation {
+    next_seq: u64,
+    keep: Option<LogId>,
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn decode_entry(index: u64, term: u64, data: &[u8]) -> io::Result<Entry> {
+    let entry: Entry = serde_json::from_slice(data).map_err(|e| invalid(e.to_string()))?;
+    if entry.log_id.index != index || entry.log_id.leader_id.term != term {
+        return Err(invalid(format!(
+            "Raft WAL header mismatch at index {index}"
+        )));
+    }
+    Ok(entry)
+}
 
 /// Durable Raft log store backed by the AIngle WAL.
-///
-/// In-memory BTreeMap serves reads; WAL provides persistence.
-/// Vote and committed state are persisted as JSON files.
 pub struct CortexLogStore {
-    vote: RwLock<Option<Vote>>,
-    committed: RwLock<Option<LogId>>,
-    log: RwLock<BTreeMap<u64, Entry>>,
+    state: RwLock<HardState>,
+    log: RwLock<Log>,
     purged_log_id: RwLock<Option<LogId>>,
-    /// Truncation boundary — entries with index > this are invalid.
-    truncated_after: RwLock<Option<LogId>>,
-    /// WAL writer for durable persistence.
     wal: Arc<WalWriter>,
-    /// Directory for vote/committed JSON files.
     wal_dir: PathBuf,
+    // Held for the lifetime of a Studio store, including recovery.
+    studio_lock: Option<File>,
 }
 
 impl CortexLogStore {
-    /// Open or create a log store backed by the WAL at `wal_dir`.
-    ///
-    /// On recovery, reads WAL segments, filters `RaftEntry` variants,
-    /// rebuilds the in-memory BTreeMap, then applies persisted
-    /// truncation/purge boundaries to discard stale entries.
+    /// Open a general Cortex log, retaining support for existing sidecars.
     pub fn open(wal_dir: &Path) -> io::Result<Self> {
+        if wal_dir.join(STUDIO_MANIFEST).try_exists()? {
+            return Err(invalid("Studio WAL requires open_studio"));
+        }
         let wal = Arc::new(WalWriter::open(wal_dir)?);
-
-        // Recover vote from disk
         let vote = Self::load_vote(wal_dir)?;
-
-        // Recover committed from disk
         let committed = Self::load_committed(wal_dir)?;
-
-        // Recover purged boundary from disk
         let purged_log_id = Self::load_purged(wal_dir)?;
-
-        // Recover truncation boundary from disk
-        let truncated_after = Self::load_truncated_after(wal_dir)?;
-
-        // Rebuild log from WAL
-        let reader = aingle_wal::WalReader::open(wal_dir)?;
-        let wal_entries = reader.read_from(0)?;
-        let mut log = BTreeMap::new();
-
-        for wal_entry in &wal_entries {
-            if let WalEntryKind::RaftEntry {
-                index,
-                term: _,
-                data,
-            } = &wal_entry.kind
-            {
-                match serde_json::from_slice::<Entry>(data) {
-                    Ok(entry) => {
-                        log.insert(*index, entry);
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            index = index,
-                            "Failed to deserialize RaftEntry from WAL: {}",
-                            e
-                        );
-                    }
+        let truncation = Self::load_truncation(wal_dir, &wal)?;
+        let mut log = Log::new();
+        for entry in aingle_wal::WalReader::open(wal_dir)?.read_from(0)? {
+            if let WalEntryKind::RaftEntry { index, term, data } = entry.kind {
+                if purged_log_id.is_some_and(|id| index <= id.index)
+                    || truncation.as_ref().is_some_and(|t| {
+                        entry.seq < t.next_seq && t.keep.is_none_or(|id| index > id.index)
+                    })
+                {
+                    continue;
                 }
+                log.insert(index, decode_entry(index, term, &data)?);
             }
         }
-
-        // Apply persisted boundaries: remove entries outside the valid range
-        if let Some(ref purged) = purged_log_id {
-            log.retain(|idx, _| *idx > purged.index);
-        }
-        if let Some(ref trunc) = truncated_after {
-            log.retain(|idx, _| *idx <= trunc.index);
-        }
-
-        tracing::info!(
-            entries = log.len(),
-            vote = ?vote,
-            committed = ?committed,
-            purged = ?purged_log_id,
-            truncated_after = ?truncated_after,
-            "CortexLogStore recovered from WAL"
-        );
-
         Ok(Self {
-            vote: RwLock::new(vote),
-            committed: RwLock::new(committed),
+            state: RwLock::new(HardState {
+                vote,
+                committed,
+                ..Default::default()
+            }),
             log: RwLock::new(log),
             purged_log_id: RwLock::new(purged_log_id),
-            truncated_after: RwLock::new(truncated_after),
             wal,
             wal_dir: wal_dir.to_path_buf(),
+            studio_lock: None,
         })
+    }
+
+    /// Open an exclusive, full-history Studio log. Never treat a missing
+    /// checkpoint in a populated WAL directory as a fresh voter.
+    pub fn open_studio(wal_dir: &Path) -> io::Result<Self> {
+        fs::create_dir_all(wal_dir)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(wal_dir.join("raft_studio.lock"))?;
+        lock.try_lock().map_err(io::Error::from)?;
+        let path = wal_dir.join(STUDIO_MANIFEST);
+        let segments = segment::list_segments(wal_dir)?;
+        for segment in &segments {
+            let seq = segment::parse_segment_seq(segment)
+                .ok_or_else(|| invalid("invalid Studio WAL segment filename"))?;
+            if segment != &wal_dir.join(format!("wal-{seq:016}.seg"))
+                || !segment.symlink_metadata()?.is_file()
+            {
+                return Err(invalid("unexpected Studio WAL segment"));
+            }
+        }
+        if !path.try_exists()? {
+            if !segments.is_empty()
+                || Self::vote_path(wal_dir).try_exists()?
+                || Self::committed_path(wal_dir).try_exists()?
+                || Self::purged_path(wal_dir).try_exists()?
+                || Self::truncated_after_path(wal_dir).try_exists()?
+            {
+                return Err(invalid("missing Studio Raft manifest for existing WAL"));
+            }
+            Self::persist_studio(wal_dir, &HardState::default())?;
+        }
+        let (state, checksum): (HardState, [u8; 32]) =
+            serde_json::from_slice(&fs::read(path)?).map_err(|e| invalid(e.to_string()))?;
+        if checksum != *blake3::hash(&serde_json::to_vec(&state)?).as_bytes() {
+            return Err(invalid("Studio Raft manifest checksum mismatch"));
+        }
+        let log = Self::recover_studio(&segments, state)?;
+        let wal = Arc::new(WalWriter::open(wal_dir)?);
+        Ok(Self {
+            state: RwLock::new(state),
+            log: RwLock::new(log),
+            purged_log_id: RwLock::new(None),
+            wal,
+            wal_dir: wal_dir.to_path_buf(),
+            studio_lock: Some(lock),
+        })
+    }
+
+    /// Only the initial membership can be present in a fixed Studio group.
+    pub async fn validate_studio_membership(
+        &self,
+        expected: &openraft::Membership<u64, crate::CortexNode>,
+    ) -> io::Result<()> {
+        let entries = self.log.read().await;
+        for (index, entry) in entries.iter() {
+            match &entry.payload {
+                openraft::EntryPayload::Membership(m) if *index == 0 && m == expected => (),
+                openraft::EntryPayload::Blank if *index > 0 => (),
+                openraft::EntryPayload::Normal(req)
+                    if *index > 0 && matches!(req.kind, WalEntryKind::StudioCommand { .. }) => {}
+                _ => return Err(invalid("unexpected Studio log membership or payload")),
+            }
+        }
+        Ok(())
+    }
+
+    fn persist_studio(dir: &Path, state: &HardState) -> io::Result<()> {
+        let checksum = *blake3::hash(&serde_json::to_vec(state)?).as_bytes();
+        Self::atomic_write(
+            &dir.join(STUDIO_MANIFEST),
+            &serde_json::to_vec(&(state, checksum))?,
+        )
+    }
+
+    fn recover_studio(segments: &[PathBuf], state: HardState) -> io::Result<Log> {
+        let mut log = Log::new();
+        let mut seq = 0;
+        let mut hash = [0; 32];
+        let mut end = None;
+        for (i, path) in segments.iter().enumerate() {
+            if segment::parse_segment_seq(path) != Some(seq) {
+                return Err(invalid(format!("expected WAL segment starting at {seq}")));
+            }
+            let (entries, offset) = segment::read_prefix(path, state.frames - seq)?;
+            for frame in entries {
+                if frame.seq != seq
+                    || frame.prev_hash != hash
+                    || frame.hash
+                        != WalEntry::compute_hash(seq, &frame.timestamp, &frame.kind, &hash)
+                {
+                    return Err(invalid(format!("invalid Studio WAL hash chain at {seq}")));
+                }
+                let WalEntryKind::RaftEntry { index, term, data } = frame.kind else {
+                    return Err(invalid(format!("non-Raft WAL frame at {seq}")));
+                };
+                let entry = decode_entry(index, term, &data)?;
+                // Appends are contiguous, so each surviving index is the
+                // most recent occurrence at or below the published tail.
+                if state.tail.is_some_and(|id| index <= id.index) {
+                    log.insert(index, entry);
+                }
+                seq += 1;
+                hash = frame.hash;
+            }
+            if seq == state.frames {
+                end = Some((i, offset));
+                break;
+            }
+        }
+        if seq != state.frames || hash != state.hash {
+            return Err(invalid("missing or corrupted durable Studio WAL prefix"));
+        }
+        if log.values().next_back().map(|e| e.log_id) != state.tail
+            || log.keys().copied().ne(0..log.len() as u64)
+            || state
+                .committed
+                .is_some_and(|id| log.get(&id.index).map(|e| e.log_id) != Some(id))
+        {
+            return Err(invalid(
+                "incomplete Studio Raft log or mismatched committed ID",
+            ));
+        }
+        // Only after verifying the entire acknowledged prefix may we roll
+        // back bytes from a batch interrupted before its manifest rename.
+        if let Some((i, offset)) = end {
+            let path = &segments[i];
+            if fs::metadata(path)?.len() > offset {
+                let file = File::options().write(true).open(path)?;
+                file.set_len(offset)?;
+                file.sync_all()?;
+            }
+            for extra in segments[i + 1..].iter().rev() {
+                fs::remove_file(extra)?;
+            }
+        }
+        Ok(log)
     }
 
     /// Get the WAL writer reference.
@@ -135,10 +267,9 @@ impl CortexLogStore {
         }
         std::fs::rename(&tmp, target)?;
         // fsync the parent directory to ensure the rename is durable
+        #[cfg(unix)]
         if let Some(parent) = target.parent() {
-            if let Ok(dir) = std::fs::File::open(parent) {
-                let _ = dir.sync_all();
-            }
+            File::open(parent)?.sync_all()?;
         }
         Ok(())
     }
@@ -169,7 +300,7 @@ impl CortexLogStore {
 
     fn load_vote(dir: &Path) -> io::Result<Option<Vote>> {
         let path = Self::vote_path(dir);
-        if !path.exists() {
+        if !path.try_exists()? {
             return Ok(None);
         }
         let data = std::fs::read(&path)?;
@@ -186,7 +317,7 @@ impl CortexLogStore {
 
     fn load_committed(dir: &Path) -> io::Result<Option<LogId>> {
         let path = Self::committed_path(dir);
-        if !path.exists() {
+        if !path.try_exists()? {
             return Ok(None);
         }
         let data = std::fs::read(&path)?;
@@ -203,7 +334,7 @@ impl CortexLogStore {
 
     fn load_purged(dir: &Path) -> io::Result<Option<LogId>> {
         let path = Self::purged_path(dir);
-        if !path.exists() {
+        if !path.try_exists()? {
             return Ok(None);
         }
         let data = std::fs::read(&path)?;
@@ -212,61 +343,69 @@ impl CortexLogStore {
         Ok(Some(purged))
     }
 
-    fn persist_truncated_after(dir: &Path, lid: &Option<LogId>) -> io::Result<()> {
-        let data = serde_json::to_vec_pretty(lid)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        Self::atomic_write(&Self::truncated_after_path(dir), &data)
-    }
-
-    fn load_truncated_after(dir: &Path) -> io::Result<Option<LogId>> {
+    fn load_truncation(dir: &Path, wal: &WalWriter) -> io::Result<Option<Truncation>> {
         let path = Self::truncated_after_path(dir);
-        if !path.exists() {
+        if !path.try_exists()? {
             return Ok(None);
         }
-        let data = std::fs::read(&path)?;
-        let lid: Option<LogId> = serde_json::from_slice(&data)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        Ok(lid)
+        let bytes = fs::read(&path)?;
+        if let Ok(t) = serde_json::from_slice::<Truncation>(&bytes) {
+            return Ok(Some(t));
+        }
+        // Older files stored just an optional log ID. Freeze the historical
+        // cutoff once so it cannot hide replacements written after this open.
+        let keep =
+            serde_json::from_slice::<Option<LogId>>(&bytes).map_err(|e| invalid(e.to_string()))?;
+        let t = Truncation {
+            next_seq: wal.stats()?.next_seq,
+            keep,
+        };
+        Self::atomic_write(&path, &serde_json::to_vec(&t)?)?;
+        Ok(Some(t))
     }
 
-    // --- Internal append (for IOFlushed callback pattern) ---
-
-    async fn append_inner<I>(&self, entries: I) -> Result<(), io::Error>
+    async fn append_inner<I>(&self, entries: I) -> io::Result<()>
     where
         I: IntoIterator<Item = Entry> + Send,
         I::IntoIter: Send,
     {
-        // Collect all entries and serialize them first, then write ALL to
-        // WAL before touching the BTreeMap. This prevents a partial batch
-        // leaving the in-memory map inconsistent with WAL on failure (#11).
-        let batch: Vec<(u64, u64, Vec<u8>, Entry)> = entries
+        let batch = entries
             .into_iter()
-            .map(|entry| {
-                let index = entry.log_id.index;
-                let term = entry.log_id.leader_id.term;
-                let data = serde_json::to_vec(&entry)
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                Ok((index, term, data, entry))
-            })
-            .collect::<Result<Vec<_>, io::Error>>()?;
-
-        // Write ALL to WAL first
-        for (index, term, ref data, _) in &batch {
-            self.wal
-                .append(WalEntryKind::RaftEntry {
-                    index: *index,
-                    term: *term,
-                    data: data.clone(),
-                })
-                .map_err(io::Error::other)?;
+            .map(|entry| serde_json::to_vec(&entry).map(|data| (entry, data)))
+            .collect::<Result<Vec<_>, _>>()?;
+        if batch.is_empty() {
+            return Ok(());
         }
-
-        // Only update BTreeMap after all WAL writes succeed
+        // Acquire every lock before I/O, in the same order as truncation.
+        // Cancellation cannot split persistence from in-memory publication.
         let mut log = self.log.write().await;
-        for (index, _, _, entry) in batch {
-            log.insert(index, entry);
+        let mut state = self.state.write().await;
+        let mut next = *state;
+        if self.studio_lock.is_some()
+            && batch
+                .iter()
+                .map(|(e, _)| e.log_id.index)
+                .ne(log.len() as u64..(log.len() + batch.len()) as u64)
+        {
+            return Err(invalid("non-contiguous Studio Raft append"));
         }
-
+        let mut appended = Vec::with_capacity(batch.len());
+        for (entry, data) in batch {
+            let frame = self.wal.append(WalEntryKind::RaftEntry {
+                index: entry.log_id.index,
+                term: entry.log_id.leader_id.term,
+                data,
+            })?;
+            next.frames = frame.seq + 1;
+            next.hash = frame.hash;
+            next.tail = Some(entry.log_id);
+            appended.push((entry.log_id.index, entry));
+        }
+        if self.studio_lock.is_some() {
+            Self::persist_studio(&self.wal_dir, &next)?;
+            *state = next;
+        }
+        log.extend(appended);
         Ok(())
     }
 
@@ -298,8 +437,7 @@ impl RaftLogReader<C> for Arc<CortexLogStore> {
     }
 
     async fn read_vote(&mut self) -> Result<Option<Vote>, io::Error> {
-        let v = self.vote.read().await;
-        Ok(*v)
+        Ok(self.state.read().await.vote)
     }
 }
 
@@ -327,23 +465,50 @@ impl RaftLogStorage<C> for Arc<CortexLogStore> {
         Arc::clone(self)
     }
 
-    async fn save_vote(&mut self, vote: &Vote) -> Result<(), io::Error> {
-        CortexLogStore::persist_vote(&self.wal_dir, vote)?;
-        let mut v = self.vote.write().await;
-        *v = Some(*vote);
+    async fn save_vote(&mut self, vote: &Vote) -> io::Result<()> {
+        let mut state = self.state.write().await;
+        let next = HardState {
+            vote: Some(*vote),
+            ..*state
+        };
+        if self.studio_lock.is_some() {
+            if state
+                .vote
+                .is_some_and(|old| !vote.partial_cmp(&old).is_some_and(|ord| ord.is_ge()))
+            {
+                return Err(invalid("regressing or conflicting Studio vote"));
+            }
+            CortexLogStore::persist_studio(&self.wal_dir, &next)?;
+        } else {
+            CortexLogStore::persist_vote(&self.wal_dir, vote)?;
+        }
+        *state = next;
         Ok(())
     }
 
-    async fn save_committed(&mut self, committed: Option<LogId>) -> Result<(), io::Error> {
-        CortexLogStore::persist_committed(&self.wal_dir, &committed)?;
-        let mut c = self.committed.write().await;
-        *c = committed;
+    async fn save_committed(&mut self, committed: Option<LogId>) -> io::Result<()> {
+        let log = self.log.read().await;
+        let mut state = self.state.write().await;
+        let next = HardState {
+            committed,
+            ..*state
+        };
+        if self.studio_lock.is_some() {
+            if committed.map(|id| id.index) < state.committed.map(|id| id.index)
+                || committed.is_some_and(|id| log.get(&id.index).map(|e| e.log_id) != Some(id))
+            {
+                return Err(invalid("missing or regressing Studio commit"));
+            }
+            CortexLogStore::persist_studio(&self.wal_dir, &next)?;
+        } else {
+            CortexLogStore::persist_committed(&self.wal_dir, &committed)?;
+        }
+        *state = next;
         Ok(())
     }
 
-    async fn read_committed(&mut self) -> Result<Option<LogId>, io::Error> {
-        let c = self.committed.read().await;
-        Ok(*c)
+    async fn read_committed(&mut self) -> io::Result<Option<LogId>> {
+        Ok(self.state.read().await.committed)
     }
 
     async fn append<I>(&mut self, entries: I, callback: IOFlushed<C>) -> Result<(), io::Error>
@@ -362,46 +527,63 @@ impl RaftLogStorage<C> for Arc<CortexLogStore> {
         result
     }
 
-    async fn truncate_after(&mut self, last_log_id: Option<LogId>) -> Result<(), io::Error> {
+    async fn truncate_after(&mut self, last_log_id: Option<LogId>) -> io::Result<()> {
         let mut log = self.log.write().await;
-
+        if self.studio_lock.is_some() {
+            let mut state = self.state.write().await;
+            if last_log_id.map(|id| id.index) < state.committed.map(|id| id.index)
+                || last_log_id.is_some_and(|id| log.get(&id.index).map(|e| e.log_id) != Some(id))
+            {
+                return Err(invalid(
+                    "invalid Studio truncation or loss of committed prefix",
+                ));
+            }
+            let next = HardState {
+                tail: last_log_id,
+                ..*state
+            };
+            CortexLogStore::persist_studio(&self.wal_dir, &next)?;
+            *state = next;
+        } else {
+            let t = Truncation {
+                next_seq: self.wal.stats()?.next_seq,
+                keep: last_log_id,
+            };
+            CortexLogStore::atomic_write(
+                &CortexLogStore::truncated_after_path(&self.wal_dir),
+                &serde_json::to_vec(&t)?,
+            )?;
+        }
         match last_log_id {
-            Some(ref lid) => {
-                let keys_to_remove: Vec<u64> =
-                    log.range((lid.index + 1)..).map(|(k, _)| *k).collect();
-                for k in keys_to_remove {
-                    log.remove(&k);
+            Some(id) => {
+                if let Some(start) = id.index.checked_add(1) {
+                    log.split_off(&start);
                 }
             }
-            None => {
-                log.clear();
-            }
+            None => log.clear(),
         }
-
-        // Persist truncation boundary so recovery filters out stale entries
-        let mut trunc = self.truncated_after.write().await;
-        *trunc = last_log_id;
-        CortexLogStore::persist_truncated_after(&self.wal_dir, &last_log_id)?;
-
         Ok(())
     }
 
-    async fn purge(&mut self, log_id: LogId) -> Result<(), io::Error> {
-        let mut log = self.log.write().await;
-
-        let keys_to_remove: Vec<u64> = log.range(..=log_id.index).map(|(k, _)| *k).collect();
-        for k in keys_to_remove {
-            log.remove(&k);
+    async fn purge(&mut self, log_id: LogId) -> io::Result<()> {
+        if self.studio_lock.is_some() {
+            return Err(invalid("Studio needs its full log for replay"));
         }
-
-        // Persist purge boundary
+        let mut log = self.log.write().await;
         let mut purged = self.purged_log_id.write().await;
-        *purged = Some(log_id);
         CortexLogStore::persist_purged(&self.wal_dir, &log_id)?;
-
-        // Clean up old WAL segments that are entirely below the purge point
-        let _ = self.wal.truncate_before(log_id.index);
-
+        *purged = Some(log_id);
+        log.retain(|index, _| *index > log_id.index);
+        // WAL sequence numbers and Raft indices are not interchangeable.
+        // Stop at the first unpurged entry and never unlink the active segment.
+        let paths = segment::list_segments(&self.wal_dir)?;
+        for path in paths.iter().take(paths.len().saturating_sub(1)) {
+            let entries = segment::read_entries_from_path(path)?;
+            if !entries.iter().all(|e| matches!(e.kind, WalEntryKind::RaftEntry { index, .. } if index <= log_id.index)) {
+                break;
+            }
+            fs::remove_file(path)?;
+        }
         Ok(())
     }
 }
@@ -415,6 +597,228 @@ mod tests {
 
     fn make_entry(index: u64, term: u64) -> Entry {
         Entry::new_blank(openraft::LogId::new(CommittedLeaderId::new(term, 0), index))
+    }
+
+    #[tokio::test]
+    async fn studio_hard_restart_recovers_latest_commit_and_replacement() {
+        const CHILD_DIR: &str = "AINGLE_TEST_STUDIO_HARD_RESTART_DIR";
+        if let Some(path) = std::env::var_os(CHILD_DIR) {
+            let path = PathBuf::from(path);
+            let mut store = Arc::new(CortexLogStore::open_studio(&path).unwrap());
+            store.save_vote(&Vote::new(1, 0)).await.unwrap();
+            store
+                .append((0..5).map(|i| make_entry(i, 1)), IOFlushed::noop())
+                .await
+                .unwrap();
+            store
+                .save_committed(Some(make_entry(0, 1).log_id))
+                .await
+                .unwrap();
+            store.save_vote(&Vote::new(2, 0)).await.unwrap();
+            store
+                .truncate_after(Some(make_entry(0, 1).log_id))
+                .await
+                .unwrap();
+            store
+                .append([make_entry(1, 2), make_entry(2, 2)], IOFlushed::noop())
+                .await
+                .unwrap();
+            store
+                .save_committed(Some(make_entry(1, 2).log_id))
+                .await
+                .unwrap();
+            // A torn final frame and a partial temporary manifest must not
+            // replace the last published batch. Bypass Rust destructors.
+            let segment = segment::list_segments(&path).unwrap().pop().unwrap();
+            File::options()
+                .append(true)
+                .open(segment)
+                .unwrap()
+                .write_all(&[0, 0])
+                .unwrap();
+            fs::write(path.join("raft_studio.tmp"), b"{").unwrap();
+            std::process::exit(77);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "log_store::tests::studio_hard_restart_recovers_latest_commit_and_replacement",
+            ])
+            .env(CHILD_DIR, dir.path())
+            .status()
+            .unwrap();
+        assert_eq!(child.code(), Some(77));
+        let mut store = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        assert_eq!(store.read_vote().await.unwrap(), Some(Vote::new(2, 0)));
+        assert_eq!(
+            store.read_committed().await.unwrap(),
+            Some(make_entry(1, 2).log_id)
+        );
+        assert_eq!(
+            store.try_get_log_entries(..).await.unwrap(),
+            [make_entry(0, 1), make_entry(1, 2), make_entry(2, 2)]
+        );
+        store
+            .append([make_entry(3, 2)], IOFlushed::noop())
+            .await
+            .unwrap();
+        drop(store);
+        let store = CortexLogStore::open_studio(dir.path()).unwrap();
+        assert_eq!(store.last_log_id().await, Some(make_entry(3, 2).log_id));
+    }
+
+    #[tokio::test]
+    async fn studio_recovery_across_segments_drops_only_unpublished_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let mut store = Arc::new(CortexLogStore::open_studio(path).unwrap());
+        store
+            .append((0..3).map(|i| make_entry(i, 1)), IOFlushed::noop())
+            .await
+            .unwrap();
+        store
+            .save_committed(Some(make_entry(2, 1).log_id))
+            .await
+            .unwrap();
+        drop(store);
+        // Re-segment the exact same hash chain and leave a torn rotated file.
+        let first = segment::list_segments(path).unwrap().pop().unwrap();
+        let (_, boundary) = segment::read_prefix(&first, 1).unwrap();
+        let bytes = fs::read(&first).unwrap();
+        fs::write(&first, &bytes[..boundary as usize]).unwrap();
+        fs::write(
+            path.join("wal-0000000000000001.seg"),
+            &bytes[boundary as usize..],
+        )
+        .unwrap();
+        fs::write(path.join("wal-0000000000000003.seg"), [0, 0, 0, 9]).unwrap();
+        let mut store = Arc::new(CortexLogStore::open_studio(path).unwrap());
+        assert_eq!(
+            store.read_committed().await.unwrap(),
+            Some(make_entry(2, 1).log_id)
+        );
+        store
+            .append([make_entry(3, 2)], IOFlushed::noop())
+            .await
+            .unwrap();
+        drop(store);
+        let store = CortexLogStore::open_studio(path).unwrap();
+        assert_eq!(store.log_length().await, 4);
+    }
+
+    #[tokio::test]
+    async fn studio_rejects_lost_or_corrupt_durable_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let mut store = Arc::new(CortexLogStore::open_studio(path).unwrap());
+        assert!(CortexLogStore::open_studio(path).is_err());
+        assert!(CortexLogStore::open(path).is_err());
+        store
+            .append([make_entry(0, 1)], IOFlushed::noop())
+            .await
+            .unwrap();
+        store
+            .save_committed(Some(make_entry(0, 1).log_id))
+            .await
+            .unwrap();
+        drop(store);
+        let segment = segment::list_segments(path).unwrap().pop().unwrap();
+        let mut bytes = fs::read(&segment).unwrap();
+        fs::remove_file(&segment).unwrap();
+        assert!(CortexLogStore::open_studio(path).is_err());
+        assert!(!segment.exists());
+        fs::write(&segment, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(CortexLogStore::open_studio(path).is_err());
+        let needle = br#""index":0"#;
+        let pos = bytes
+            .windows(needle.len())
+            .position(|s| s == needle)
+            .unwrap()
+            + needle.len()
+            - 1;
+        bytes[pos] = b'1';
+        fs::write(&segment, &bytes).unwrap();
+        assert!(CortexLogStore::open_studio(path).is_err());
+        assert_eq!(fs::read(&segment).unwrap(), bytes);
+        let manifest = path.join(STUDIO_MANIFEST);
+        fs::write(&manifest, b"{}").unwrap();
+        assert!(CortexLogStore::open_studio(path).is_err());
+        fs::remove_file(manifest).unwrap();
+        assert!(CortexLogStore::open_studio(path).is_err());
+    }
+
+    #[tokio::test]
+    async fn studio_manifest_write_failure_leaves_previous_state_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        store.save_vote(&Vote::new(1, 0)).await.unwrap();
+        store
+            .append([make_entry(0, 1)], IOFlushed::noop())
+            .await
+            .unwrap();
+        let tmp = dir.path().join("raft_studio.tmp");
+        fs::create_dir(&tmp).unwrap();
+        assert!(store.save_vote(&Vote::new(2, 0)).await.is_err());
+        assert!(store
+            .save_committed(Some(make_entry(0, 1).log_id))
+            .await
+            .is_err());
+        assert!(store.truncate_after(None).await.is_err());
+        assert!(store
+            .append([make_entry(1, 1)], IOFlushed::noop())
+            .await
+            .is_err());
+        assert_eq!(store.read_vote().await.unwrap(), Some(Vote::new(1, 0)));
+        assert_eq!(store.read_committed().await.unwrap(), None);
+        assert_eq!(store.log_length().await, 1);
+        drop(store);
+        fs::remove_dir(tmp).unwrap();
+        let mut store = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        assert_eq!(store.read_vote().await.unwrap(), Some(Vote::new(1, 0)));
+        assert_eq!(store.read_committed().await.unwrap(), None);
+        assert_eq!(store.log_length().await, 1);
+        store.truncate_after(None).await.unwrap();
+        drop(store);
+        assert_eq!(
+            CortexLogStore::open_studio(dir.path())
+                .unwrap()
+                .log_length()
+                .await,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn studio_refuses_gaps_and_commit_regression() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        assert!(store
+            .append([make_entry(1, 1)], IOFlushed::noop())
+            .await
+            .is_err());
+        store
+            .append([make_entry(0, 1), make_entry(1, 1)], IOFlushed::noop())
+            .await
+            .unwrap();
+        assert!(store
+            .save_committed(Some(make_entry(1, 2).log_id))
+            .await
+            .is_err());
+        store
+            .save_committed(Some(make_entry(1, 1).log_id))
+            .await
+            .unwrap();
+        assert!(store
+            .save_committed(Some(make_entry(0, 1).log_id))
+            .await
+            .is_err());
+        assert!(store
+            .truncate_after(Some(make_entry(0, 1).log_id))
+            .await
+            .is_err());
+        assert!(store.purge(make_entry(0, 1).log_id).await.is_err());
+        assert_eq!(store.log_length().await, 2);
     }
 
     #[tokio::test]
@@ -522,6 +926,34 @@ mod tests {
                 "truncated entries must not survive restart"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn replacement_survives_restart_without_old_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Arc::new(CortexLogStore::open(dir.path()).unwrap());
+        store
+            .append((0..4).map(|i| make_entry(i, 1)), IOFlushed::noop())
+            .await
+            .unwrap();
+        store
+            .truncate_after(Some(make_entry(0, 1).log_id))
+            .await
+            .unwrap();
+        store
+            .append([make_entry(1, 2)], IOFlushed::noop())
+            .await
+            .unwrap();
+        drop(store);
+        let mut store = Arc::new(CortexLogStore::open(dir.path()).unwrap());
+        assert_eq!(
+            store.try_get_log_entries(..).await.unwrap(),
+            [make_entry(0, 1), make_entry(1, 2)]
+        );
+        store.truncate_after(None).await.unwrap();
+        drop(store);
+        let store = CortexLogStore::open(dir.path()).unwrap();
+        assert_eq!(store.log_length().await, 0);
     }
 
     #[tokio::test]

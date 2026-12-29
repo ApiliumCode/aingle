@@ -10,6 +10,21 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args_os().collect();
+    if args
+        .iter()
+        .any(|a| a == "--studio-raft" || a == "--studio-raft-init")
+    {
+        #[cfg(feature = "dag")]
+        if args.len() == 3 && (args[1] == "--studio-raft" || args[1] == "--studio-raft-init") {
+            return aingle_cortex::studio_raft::serve(
+                std::path::Path::new(&args[2]),
+                args[1] == "--studio-raft-init",
+            )
+            .await;
+        }
+        return Err("Use a DAG build with --studio-raft[-init] CONFIG and no other options".into());
+    }
     // In MCP mode, stdout is reserved for the JSON-RPC stream, so all logging
     // must be redirected to stderr. Detect the flag before subscriber init.
     let mcp_mode = std::env::args().any(|a| a == "--mcp");

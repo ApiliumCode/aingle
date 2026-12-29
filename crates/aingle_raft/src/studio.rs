@@ -1,0 +1,673 @@
+// Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 OR Commercial
+
+//! One Studio project per Raft group. The complete committed log is the
+//! recovery source. OpenRaft replays it into a fresh state machine on startup.
+//! Run with SnapshotPolicy::Never and retain every log entry.
+
+use crate::{CortexResponse, CortexTypeConfig as C};
+use aingle_graph::{
+    dag::{DagAction, DagPayload, DagStore, DagVerifyingKey, UserProof},
+    NodeId, Predicate, Triple, TripleId,
+};
+use aingle_wal::WalEntryKind;
+use futures_util::StreamExt;
+use openraft::{
+    alias::{LogIdOf, SnapshotMetaOf, SnapshotOf, StoredMembershipOf},
+    storage::{EntryResponder, RaftSnapshotBuilder, RaftStateMachine},
+    EntryPayload, StoredMembership,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{collections::HashMap, io, io::Cursor, sync::Arc};
+use tokio::sync::RwLock;
+
+#[derive(Deserialize)]
+struct Command {
+    project: String,
+    signer: String,
+    binding: String,
+    epoch: u64,
+    tip: String,
+    actions: u64,
+    #[serde(flatten)]
+    operation: Operation,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
+enum Operation {
+    Init {
+        record: Record,
+        final_tip: String,
+        final_actions: u64,
+    },
+    Import {
+        record: Record,
+    },
+    Claim {
+        owner: String,
+    },
+    Reserve {
+        owner: String,
+        reservation: String,
+    },
+    // Recovery requires the same old owner and reservation. The operator
+    // must physically fence the former writer before requesting recovery.
+    #[serde(alias = "recover")]
+    Publish {
+        owner: String,
+        reservation: String,
+        // Missing must never be treated as an explicit cancellation.
+        #[serde(deserialize_with = "Option::deserialize")]
+        record: Option<Record>,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    format: String,
+    signer: String,
+    hash: String,
+    action: DagAction,
+}
+
+/// In-memory projection of a single project's replicated journal.
+pub struct StudioStateMachine {
+    project: String,
+    signer: String,
+    binding: String,
+    journal: RwLock<Journal>,
+}
+
+#[derive(Default)]
+struct Journal {
+    applied: Option<LogIdOf<C>>,
+    membership: StoredMembershipOf<C>,
+    epoch: u64,
+    owner: Option<String>,
+    reservation: Option<String>,
+    import_target: Option<(String, u64)>,
+    records: Vec<Record>,
+    user_required: bool,
+    // Check that every accepted revision can be replayed by commit_revision.
+    live: HashMap<TripleId, String>,
+}
+
+fn digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl StudioStateMachine {
+    pub fn new(project: String, signer: String, binding: String) -> Self {
+        Self {
+            project,
+            signer,
+            binding,
+            journal: RwLock::default(),
+        }
+    }
+
+    /// The caller must pass a Raft read barrier for a linearizable read.
+    pub async fn head(&self) -> Value {
+        let j = self.journal.read().await;
+        json!({
+            "project": self.project, "signer": self.signer, "binding": self.binding,
+            "epoch": j.epoch, "tip": j.tip(), "actions": j.records.len(),
+            "owner": j.owner, "reservation": j.reservation,
+            "final_tip": j.import_target.as_ref().map(|t| &t.0),
+            "final_actions": j.import_target.as_ref().map(|t| t.1),
+        })
+    }
+
+    /// One-based action ordinal, including deterministic genesis.
+    /// Serialize the typed action directly. Passing through a JSON Value
+    /// sorts struct fields and breaks byte-for-byte author proof replay.
+    pub async fn record(&self, ordinal: u64) -> Option<Vec<u8>> {
+        let index = usize::try_from(ordinal.checked_sub(1)?).ok()?;
+        serde_json::to_vec(self.journal.read().await.records.get(index)?).ok()
+    }
+
+    // Invalid commands are deterministic no-ops, including on WAL replay.
+    // Validate the entire transition before mutating any journal field.
+    fn execute(&self, j: &mut Journal, kind: &WalEntryKind) -> Option<()> {
+        let WalEntryKind::StudioCommand { json } = kind else {
+            return None;
+        };
+        let cmd: Command = serde_json::from_str(json).ok()?;
+        if cmd.project != self.project
+            || cmd.signer != self.signer
+            || cmd.binding != self.binding
+            || cmd.epoch != j.epoch
+            || cmd.tip != j.tip()
+            || cmd.actions != j.records.len() as u64
+        {
+            return None;
+        }
+
+        match cmd.operation {
+            Operation::Init {
+                record,
+                final_tip,
+                final_actions,
+            } => {
+                if !j.records.is_empty()
+                    || final_actions == 0
+                    || !digest(&final_tip)
+                    || (final_actions == 1) != (record.hash == final_tip)
+                    || !record.action.is_genesis()
+                    || record.action.signature.is_some()
+                    || record.hash != DagStore::new().init_or_migrate(0).ok()?.to_hex()
+                {
+                    return None;
+                }
+                record.verify_hash(&self.signer)?;
+                j.records.push(record);
+                j.import_target = Some((final_tip, final_actions));
+            }
+            Operation::Import { record } => {
+                let (tip, actions) = j.import_target.as_ref()?;
+                if j.epoch != 0
+                    || cmd.actions >= *actions
+                    || (cmd.actions + 1 == *actions) != (record.hash == *tip)
+                {
+                    return None;
+                }
+                j.append(record, &self.signer)?;
+            }
+            Operation::Claim { owner } => {
+                if j.records.is_empty()
+                    || !digest(&owner)
+                    || j.reservation.is_some()
+                    || j.import_target
+                        .as_ref()
+                        .is_some_and(|(tip, n)| *tip != cmd.tip || *n != cmd.actions)
+                {
+                    return None;
+                }
+                j.epoch = j.epoch.checked_add(1)?;
+                j.owner = Some(owner);
+                j.import_target = None;
+                j.user_required = true;
+            }
+            Operation::Reserve { owner, reservation } => {
+                if j.owner.as_ref() != Some(&owner)
+                    || j.reservation.is_some()
+                    || !digest(&reservation)
+                {
+                    return None;
+                }
+                j.reservation = Some(reservation);
+            }
+            Operation::Publish {
+                owner,
+                reservation,
+                record,
+            } => {
+                if j.owner.as_ref() != Some(&owner) || j.reservation.as_ref() != Some(&reservation)
+                {
+                    return None;
+                }
+                if let Some(record) = record {
+                    j.append(record, &self.signer)?;
+                }
+                j.reservation = None;
+            }
+        }
+        Some(())
+    }
+}
+
+impl Record {
+    fn verify_hash(&self, signer: &str) -> Option<DagVerifyingKey> {
+        let key = DagVerifyingKey::from_hex(signer).ok()?;
+        (self.format == "aingle-studio-action-v1"
+            && self.signer == signer
+            && key.to_hex() == signer
+            && self.hash == self.action.compute_hash().to_hex())
+        .then_some(key)
+    }
+}
+
+impl Journal {
+    fn tip(&self) -> &str {
+        self.records.last().map_or("", |r| r.hash.as_str())
+    }
+
+    fn append(&mut self, record: Record, signer: &str) -> Option<()> {
+        let previous = self.records.last()?;
+        let key = record.verify_hash(signer)?;
+        let action = &record.action;
+        if action.parents.len() != 1
+            || action.parents[0].to_hex() != previous.hash
+            || action.seq <= previous.action.seq
+            || !key.verify(action).ok()?
+        {
+            return None;
+        }
+        let individual = UserProof::verify_action(action, &key).ok()?.is_some();
+        if self.user_required && !individual {
+            return None;
+        }
+        let ops = match &action.payload {
+            DagPayload::Batch { ops } if individual => ops.split_last()?.1,
+            DagPayload::Batch { ops } => ops.as_slice(),
+            op => std::slice::from_ref(op),
+        };
+        let mut changes = HashMap::new();
+        for op in ops {
+            match op {
+                DagPayload::TripleInsert { triples } => {
+                    for row in triples {
+                        let value = match &row.object {
+                            Value::String(s) => aingle_graph::Value::String(s.clone()),
+                            Value::Object(o) if o.len() == 1 => {
+                                aingle_graph::Value::node(NodeId::named(o.get("node")?.as_str()?))
+                            }
+                            _ => return None,
+                        };
+                        let id = Triple::new(
+                            NodeId::named(&row.subject),
+                            Predicate::named(&row.predicate),
+                            value,
+                        )
+                        .id();
+                        if self.live.contains_key(&id)
+                            || changes.insert(id, Some(row.subject.clone())).is_some()
+                        {
+                            return None;
+                        }
+                    }
+                }
+                DagPayload::TripleDelete {
+                    triple_ids,
+                    subjects,
+                } if triple_ids.len() == subjects.len() => {
+                    for (raw, subject) in triple_ids.iter().zip(subjects) {
+                        let id = TripleId::new(*raw);
+                        if self.live.get(&id) != Some(subject) || changes.insert(id, None).is_some()
+                        {
+                            return None;
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+        if changes.is_empty() {
+            return None;
+        }
+        for (id, subject) in changes {
+            if let Some(name) = subject {
+                self.live.insert(id, name);
+            } else {
+                self.live.remove(&id);
+            }
+        }
+        self.user_required |= individual;
+        self.records.push(record);
+        Some(())
+    }
+}
+
+/// Studio retains the entire journal. Never allow a snapshot to replace it.
+pub struct NoSnapshots;
+
+impl RaftSnapshotBuilder<C> for NoSnapshots {
+    type SnapshotData = Cursor<Vec<u8>>;
+
+    async fn build_snapshot(&mut self) -> io::Result<SnapshotOf<C, Self::SnapshotData>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+impl RaftStateMachine<C> for Arc<StudioStateMachine> {
+    type SnapshotData = Cursor<Vec<u8>>;
+    type SnapshotBuilder = NoSnapshots;
+
+    async fn applied_state(&mut self) -> io::Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>)> {
+        let j = self.journal.read().await;
+        Ok((j.applied, j.membership.clone()))
+    }
+
+    async fn apply<Strm>(&mut self, mut entries: Strm) -> io::Result<()>
+    where
+        Strm: futures_util::Stream<Item = io::Result<EntryResponder<C>>> + Unpin + Send,
+    {
+        while let Some(item) = entries.next().await {
+            let (entry, responder) = item?;
+            let mut j = self.journal.write().await;
+            let success = match entry.payload {
+                EntryPayload::Blank => true,
+                EntryPayload::Membership(membership) => {
+                    j.membership = StoredMembership::new(Some(entry.log_id), membership);
+                    true
+                }
+                EntryPayload::Normal(req) => self.execute(&mut j, &req.kind).is_some(),
+            };
+            j.applied = Some(entry.log_id);
+            drop(j);
+            if let Some(tx) = responder {
+                tx.send(CortexResponse {
+                    success,
+                    detail: None,
+                    id: None,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
+        NoSnapshots
+    }
+
+    async fn install_snapshot(
+        &mut self,
+        _: &SnapshotMetaOf<C>,
+        _: Self::SnapshotData,
+    ) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    async fn get_current_snapshot(
+        &mut self,
+    ) -> io::Result<Option<SnapshotOf<C, Self::SnapshotData>>> {
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{log_store::CortexLogStore, CortexRequest};
+    use aingle_graph::dag::{DagActionHash, DagSigningKey, TripleInsertPayload};
+    use openraft::{
+        alias::EntryOf,
+        entry::RaftEntry,
+        storage::{IOFlushed, RaftLogStorage},
+        vote::{leader_id_adv::CommittedLeaderId, RaftLeaderId},
+        StorageHelper,
+    };
+
+    fn node() -> DagSigningKey {
+        DagSigningKey::from_seed(&[1; 32])
+    }
+
+    fn machine() -> Arc<StudioStateMachine> {
+        Arc::new(StudioStateMachine::new(
+            "demo".into(),
+            node().public_key_hex(),
+            "pair".into(),
+        ))
+    }
+
+    fn genesis() -> DagAction {
+        let dag = DagStore::new();
+        dag.get(&dag.init_or_migrate(0).unwrap()).unwrap().unwrap()
+    }
+
+    fn record(action: &DagAction) -> Value {
+        json!({"format":"aingle-studio-action-v1","signer":node().public_key_hex(),
+            "hash":action.compute_hash().to_hex(), "action":action})
+    }
+
+    fn revision(parent: &DagAction, seq: u64, individual: bool) -> DagAction {
+        let change = DagPayload::TripleInsert {
+            triples: vec![TripleInsertPayload {
+                subject: format!("s{seq}"),
+                predicate: "p".into(),
+                object: json!("v"),
+                provenance: None,
+            }],
+        };
+        signed(parent, seq, individual, change)
+    }
+
+    fn signed(parent: &DagAction, seq: u64, individual: bool, change: DagPayload) -> DagAction {
+        let mut action = genesis();
+        let hash = parent.compute_hash();
+        action.parents = vec![hash];
+        action.seq = seq;
+        if individual {
+            let user = DagSigningKey::from_seed(&[2; 32]);
+            let mut proof = UserProof {
+                account: "alice".into(),
+                key: user.public_key_hex(),
+                signature: vec![],
+            };
+            let ops = vec![change];
+            proof.signature = user.sign_hash(
+                &proof
+                    .challenge(&node().verifying_key(), hash, &ops)
+                    .unwrap(),
+            );
+            action.author = proof.author();
+            action.payload = proof.attach(ops).unwrap();
+        } else {
+            action.payload = change;
+        }
+        node().sign(&mut action);
+        action
+    }
+
+    fn init(last: &DagAction, count: u64) -> Value {
+        json!({"op":"init", "record":record(&genesis()), "final_tip":last.compute_hash().to_hex(), "final_actions":count})
+    }
+
+    fn claim() -> Value {
+        json!({"op":"claim","owner":"a".repeat(64)})
+    }
+
+    fn reserved(op: &str) -> Value {
+        json!({"op":op,"owner":"a".repeat(64),"reservation":"b".repeat(64)})
+    }
+
+    async fn command(sm: &StudioStateMachine, mut op: Value) -> WalEntryKind {
+        let head = sm.head().await;
+        for key in ["project", "signer", "binding", "epoch", "tip", "actions"] {
+            if op.get(key).is_none() {
+                op[key] = head[key].clone();
+            }
+        }
+        WalEntryKind::StudioCommand {
+            json: op.to_string(),
+        }
+    }
+
+    async fn send(sm: &StudioStateMachine, op: Value) -> bool {
+        let kind = command(sm, op).await;
+        let mut j = sm.journal.write().await;
+        sm.execute(&mut j, &kind).is_some()
+    }
+
+    #[tokio::test]
+    async fn migration_requires_the_pinned_history_before_first_claim() {
+        let sm = machine();
+        let first = revision(&genesis(), 2, false);
+        let last = revision(&first, 7, true);
+        assert!(!send(&sm, claim()).await);
+        assert!(!send(&sm, init(&last, 1)).await);
+        let mut forged = init(&genesis(), 1);
+        forged["record"]["action"]["seq"] = json!(1);
+        assert!(!send(&sm, forged).await);
+        assert!(send(&sm, init(&last, 3)).await);
+        assert!(!send(&sm, claim()).await);
+        assert!(!send(&sm, json!({"op":"import","record":record(&last)})).await);
+        assert!(send(&sm, json!({"op":"import","record":record(&first)})).await);
+        assert!(
+            !send(
+                &sm,
+                json!({"op":"import","record":record(&revision(&first,6,true))})
+            )
+            .await
+        );
+        assert!(send(&sm, json!({"op":"import","record":record(&last)})).await);
+        assert_eq!(sm.head().await["final_actions"], 3);
+        assert!(send(&sm, claim()).await);
+        assert!(sm.head().await["final_tip"].is_null());
+        assert!(
+            !send(
+                &sm,
+                json!({"op":"import","record":record(&revision(&last,9,true))})
+            )
+            .await
+        );
+        assert!(sm.record(0).await.is_none());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&sm.record(3).await.unwrap()).unwrap(),
+            record(&last)
+        );
+        assert!(sm.record(4).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn migration_cannot_drop_user_proofs_or_import_irreplayable_changes() {
+        let sm = machine();
+        let first = revision(&genesis(), 1, true);
+        let id = Triple::new(
+            NodeId::named("s1"),
+            Predicate::named("p"),
+            aingle_graph::Value::String("v".into()),
+        )
+        .id();
+        let retract = |subject: &str| DagPayload::TripleDelete {
+            triple_ids: vec![*id.as_bytes()],
+            subjects: vec![subject.into()],
+        };
+        let removed = signed(&first, 2, true, retract("s1"));
+        let last = revision(&removed, 3, true);
+        assert!(send(&sm, init(&last, 4)).await);
+        let import = |action: &DagAction| json!({"op":"import","record":record(action)});
+        assert!(send(&sm, import(&first)).await);
+        assert!(!send(&sm, import(&revision(&first, 2, false))).await);
+        assert!(!send(&sm, import(&signed(&first, 2, true, retract("wrong")))).await);
+        let DagPayload::Batch { ops } = &first.payload else {
+            unreachable!()
+        };
+        assert!(!send(&sm, import(&signed(&first, 2, true, ops[0].clone()))).await);
+        assert!(send(&sm, import(&removed)).await);
+        assert!(send(&sm, import(&last)).await);
+        assert!(send(&sm, claim()).await);
+        assert!(!sm.journal.read().await.live.contains_key(&id));
+    }
+
+    #[tokio::test]
+    async fn every_transition_checks_prefix_and_reservations_cannot_be_stolen() {
+        let sm = machine();
+        assert!(send(&sm, init(&genesis(), 1)).await);
+        for (k, v) in [
+            ("project", json!("other")),
+            ("binding", json!("different")),
+            ("signer", json!("bad")),
+            ("tip", json!("")),
+            ("actions", json!(0)),
+            ("epoch", json!(1)),
+            ("extra", json!(true)),
+        ] {
+            let mut op = claim();
+            op[k] = v;
+            assert!(!send(&sm, op).await, "{k}");
+        }
+        assert!(send(&sm, claim()).await);
+        assert!(send(&sm, reserved("reserve")).await);
+        let head = sm.head().await;
+        assert!(!send(&sm, claim()).await);
+        assert!(!send(&sm, reserved("reserve")).await);
+        assert!(!send(&sm, reserved("publish")).await);
+        for field in ["owner", "reservation"] {
+            let mut op = reserved("recover");
+            op["record"] = Value::Null;
+            op[field] = json!("c".repeat(64));
+            assert!(!send(&sm, op).await);
+        }
+        assert_eq!(head, sm.head().await);
+        let mut release = reserved("recover");
+        release["record"] = Value::Null;
+        assert!(send(&sm, release).await);
+        let stale = command(&sm, reserved("reserve")).await;
+        assert!(send(&sm, claim()).await);
+        assert_eq!(sm.head().await["epoch"], 2);
+        let mut j = sm.journal.write().await;
+        assert!(sm.execute(&mut j, &stale).is_none());
+        assert!(sm.execute(&mut j, &WalEntryKind::Noop).is_none());
+    }
+
+    #[tokio::test]
+    async fn invalid_signed_records_do_not_consume_the_reservation() {
+        let sm = machine();
+        assert!(send(&sm, init(&genesis(), 1)).await);
+        assert!(send(&sm, claim()).await);
+        assert!(send(&sm, reserved("reserve")).await);
+        let head = sm.head().await;
+        let good = revision(&genesis(), 1, true);
+        let mut invalid_user = good.clone();
+        invalid_user.author = NodeId::named("user:mallory");
+        node().sign(&mut invalid_user);
+        let mut bad_parent = good.clone();
+        bad_parent.parents = vec![DagActionHash([8; 32])];
+        node().sign(&mut bad_parent);
+        let mut invalid_signature = good.clone();
+        invalid_signature.signature = Some(vec![0; 64]);
+        let mut publish = reserved("publish");
+        for bad in [
+            revision(&genesis(), 1, false),
+            revision(&genesis(), 0, true),
+            invalid_user,
+            bad_parent,
+            invalid_signature,
+        ] {
+            publish["record"] = record(&bad);
+            assert!(!send(&sm, publish.clone()).await);
+            assert_eq!(head, sm.head().await);
+        }
+        publish["record"] = record(&good);
+        assert!(send(&sm, publish.clone()).await);
+        assert!(!send(&sm, publish).await);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&sm.record(2).await.unwrap()).unwrap(),
+            record(&good)
+        );
+        assert!(sm.head().await["reservation"].is_null());
+    }
+
+    #[tokio::test]
+    async fn startup_replays_only_committed_wal_including_pending_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let sm = machine();
+        let id = |i| openraft::LogId::new(CommittedLeaderId::new(1, 1), i);
+        let mut entries = vec![EntryOf::<C>::new_blank(id(0))];
+        let mut release = reserved("publish");
+        release["record"] = Value::Null;
+        for op in [init(&genesis(), 1), claim(), reserved("reserve"), release] {
+            let kind = command(&sm, op.clone()).await;
+            assert!(send(&sm, op).await);
+            entries.push(EntryOf::<C>::new_normal(
+                id(entries.len() as u64),
+                CortexRequest { kind },
+            ));
+        }
+        {
+            let mut log = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+            log.append(entries, IOFlushed::noop()).await.unwrap();
+            log.save_committed(Some(id(3))).await.unwrap();
+        }
+        let mut log = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        let mut restored = machine();
+        StorageHelper::new(&mut log, &mut restored)
+            .with_id(1)
+            .get_initial_state()
+            .await
+            .unwrap();
+        assert_eq!(restored.applied_state().await.unwrap().0, Some(id(3)));
+        assert_eq!(restored.head().await["reservation"], "b".repeat(64));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&restored.record(1).await.unwrap()).unwrap(),
+            record(&genesis())
+        );
+        assert!(restored.get_current_snapshot().await.unwrap().is_none());
+    }
+}
