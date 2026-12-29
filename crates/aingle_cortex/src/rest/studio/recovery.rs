@@ -181,6 +181,10 @@ impl Live {
 pub(super) async fn report(State(state): State<AppState>) -> Result<Json<Report>> {
     let key = state.dag_verifying_key().ok_or_else(invalid)?;
     let graph = state.graph.read().await;
+    verify_graph(&graph, &key).map(Json)
+}
+
+pub(super) fn verify_graph(graph: &GraphDB, key: &DagVerifyingKey) -> Result<Report> {
     let dag = graph.dag_store().ok_or_else(invalid)?;
     let tips = dag.tips()?;
     if tips.len() != 1 {
@@ -193,22 +197,22 @@ pub(super) async fn report(State(state): State<AppState>) -> Result<Json<Report>
     let actions = dag.action_count();
     for index in 0..actions {
         let action = dag.get(&cursor)?.ok_or_else(invalid)?;
-        let individual = verify(&action, cursor, &key)?;
+        let individual = verify(&action, cursor, key)?;
         if action.is_genesis() {
             if index + 1 != actions || live.count != graph.count() {
                 return Err(invalid());
             }
-            return Ok(Json(Report {
+            return Ok(Report {
                 tip: tips[0].to_hex(),
                 signer: key.to_hex(),
                 actions,
                 count: live.count,
-            }));
+            });
         }
         if child_seq.is_some_and(|seq| action.seq >= seq) || (legacy && individual) {
             return Err(invalid());
         }
-        live.visit(&graph, &action.payload)?;
+        live.visit(graph, &action.payload)?;
         cursor = action.parents[0];
         child_seq = Some(action.seq);
         legacy = !individual;

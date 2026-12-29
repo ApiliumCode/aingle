@@ -1,6 +1,6 @@
 [package]
 name = "aingle_cortex"
-version = "0.15.0"
+version = "0.16.0"
 description = "Córtex API - REST/GraphQL/SPARQL interface for AIngle semantic graphs"
 license = "Apache-2.0 OR LicenseRef-Commercial"
 repository = "https://github.com/ApiliumCode/aingle"
@@ -45,7 +45,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Core AIngle crates
-aingle_graph = { version = "0.11.2", path = "../aingle_graph", features = ["sled-backend"] }
+aingle_graph = { version = "0.11.3", path = "../aingle_graph", features = ["sled-backend"] }
 aingle_logic = { version = "0.11.0", path = "../aingle_logic" }
 aingle_zk = { version = "0.11.0", path = "../aingle_zk" }
 ineru = { version = "0.7.8", path = "../ineru" }

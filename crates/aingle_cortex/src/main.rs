@@ -254,6 +254,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cfg
     };
 
+    if std::env::var_os("AINGLE_STUDIO_STANDBY").is_some()
+        && (!cfg!(feature = "dag")
+            || config.host != "127.0.0.1"
+            || config.db_path.as_deref().is_none_or(|p| p == ":memory:")
+            || std::env::var("AINGLE_STUDIO_TOKEN").map_or(true, |s| s.len() < 32)
+            || std::env::var_os("AINGLE_STUDIO_RESTORE_KEY").is_some()
+            || std::env::var_os("AINGLE_WITNESS_DIR").is_some()
+            || args.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "--p2p" | "--cluster" | "--mcp" | "--native-index"
+                )
+            }))
+    {
+        return Err("Studio standby requires a dedicated persistent loopback writer".into());
+    }
+
     if group_path.is_some()
         && (config.host != "127.0.0.1"
             || config.db_path.as_deref().is_none_or(|p| p == ":memory:")

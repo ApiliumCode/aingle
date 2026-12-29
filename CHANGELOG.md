@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0] - Unreleased
+
+Córtex 0.16.0 requires aingle_graph 0.11.3 for durable Studio pairing.
+
+### Added
+
+- Pair the private Studio writer with a second Sled volume. Verify both histories and recover an interrupted commit from the signed suffix before serving requests.
+- Expose authenticated standby health and reject missing, replaced, older or divergent paired histories. The standby never receives the signing seed.
+- Replay a historical impact query on an isolated public-key restore. All other temporal operations remain unavailable there.
+
 ## [0.15.0] - 2026-12-29
 
 Córtex 0.15.0 verifies producer events and cross-source approvals in the

@@ -18,9 +18,9 @@ env:
   # Pinned on purpose: see the note in ci.yml.
   RUST_VERSION: "1.97.0"
   CARGO_TERM_COLOR: always
-  # Graph 0.11.2 is already on crates.io. Publish only the two changed crates.
-  RELEASE_PACKAGES: "-p aingle_minimal -p aingle_cortex"
-  VERIFY_PACKAGES: "-p aingle_graph -p aingle_quic"
+  # Córtex 0.16 needs the new immutable pairing policy in Graph 0.11.3.
+  RELEASE_PACKAGES: "-p aingle_graph -p aingle_cortex"
+  VERIFY_PACKAGES: "-p aingle_minimal -p aingle_quic"
 
 jobs:
   verify:

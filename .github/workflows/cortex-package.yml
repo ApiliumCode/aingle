@@ -63,6 +63,16 @@ jobs:
             tar -xzf "target/package/$package.crate" -C "$RUNNER_TEMP"
           done
           cd "$RUNNER_TEMP/aingle_cortex-$version"
+          # A local path override can hide a stale registry dependency floor.
+          python3 - "$graph" <<'PY'
+          import sys, tomllib
+          with open("Cargo.toml", "rb") as f:
+              dependency = tomllib.load(f)["dependencies"]["aingle_graph"]
+          with open("Cargo.lock", "rb") as f:
+              resolved = [p["version"] for p in tomllib.load(f)["package"] if p["name"] == "aingle_graph"]
+          if dependency["version"] != sys.argv[1] or "path" in dependency or resolved != [sys.argv[1]]:
+              raise SystemExit("Packaged Córtex must require and resolve the paired Graph version")
+          PY
           if grep -Fxq 'name = "paste"' Cargo.lock; then exit 1; fi
           # Until Graph is published, test against the exact packaged source.
           # The package step above built and audited the unmodified archives.
@@ -72,6 +82,7 @@ jobs:
           # The build cache may not yet contain test-only crates on a fresh runner.
           cargo tree -p aingle_graph --depth 0
           cargo test --locked --lib
+          cargo test --locked --test studio_ha
           cargo generate-lockfile
           cargo audit --no-fetch --deny warnings --file Cargo.lock
       - name: Publish the verified Córtex version
