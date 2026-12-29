@@ -5,16 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.15.0] - Unreleased
+## [0.15.0] - 2026-12-29
 
-- Require tiny_http 0.12.2 for the optional minimal-node REST server (RUSTSEC-2026-0729 and RUSTSEC-2026-0730).
+Córtex 0.15.0 verifies producer events and cross-source approvals in the
+signed Studio history. This release also includes aingle_minimal 0.11.1.
+
+### Added
 
 - Validate project signing roles at commit time, including revocation between preview and commit. Existing predicate policies remain in force.
 - Require a separate signed approval before linking entities across producers and preserve that approval as immutable evidence.
-
 - Reserve signed Connect events in the editable Studio projection. Verify the producer against configured keys and the exact RDF mapping before the existing signed commit.
 - Add bounded native memory and dependency lookups at a verified revision. Corrections are separate events.
 - Apply exact object filters before pagination in triple listings and accept returned named subjects and predicates as filters.
+
+### Security
+
+- Limit object filters to 64 KiB and accept only scalar values or a single named node as typed filters.
+- Require tiny_http 0.12.2 for the optional minimal-node REST server (RUSTSEC-2026-0729 and RUSTSEC-2026-0730).
 
 ## [0.14.0] - 2026-12-28
 
