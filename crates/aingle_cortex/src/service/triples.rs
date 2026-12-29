@@ -451,7 +451,69 @@ pub async fn delete_triple(
     }
 }
 
-/// List triples matching optional subject/predicate filters with pagination.
+// TripleDto displays named nodes and predicates as <name>. Accept that same
+// representation on reads without changing stored names or signed payloads.
+fn filter_name(name: &str) -> &str {
+    name.strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(name)
+}
+
+// Decode only the flat wire grammar used by the SDKs. Never build a general
+// JSON tree or deserialize an API DTO from a query parameter.
+fn filter_object(raw: String) -> Result<Value> {
+    use serde::de::{Error as _, MapAccess, Visitor};
+    use serde::Deserializer;
+
+    if raw.len() > 64 * 1024 {
+        return Err(Error::InvalidInput("Object filter exceeds 64 KiB".into()));
+    }
+
+    struct ObjectFilter;
+    impl<'de> Visitor<'de> for ObjectFilter {
+        type Value = Value;
+        fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+            out.write_str("a scalar or a single named node")
+        }
+        fn visit_str<E>(self, text: &str) -> std::result::Result<Value, E> {
+            Ok(Value::String(text.to_owned()))
+        }
+        fn visit_bool<E>(self, value: bool) -> std::result::Result<Value, E> {
+            Ok(Value::Boolean(value))
+        }
+        fn visit_i64<E>(self, value: i64) -> std::result::Result<Value, E> {
+            Ok(Value::Integer(value))
+        }
+        fn visit_u64<E: serde::de::Error>(self, value: u64) -> std::result::Result<Value, E> {
+            i64::try_from(value).map(Value::Integer).map_err(E::custom)
+        }
+        fn visit_f64<E>(self, value: f64) -> std::result::Result<Value, E> {
+            Ok(Value::Float(value))
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Value, A::Error> {
+            if map.next_key::<String>()?.as_deref() != Some("node") {
+                return Err(A::Error::custom("expected node"));
+            }
+            let name = map.next_value::<String>()?;
+            if map.next_key::<String>()?.is_some() {
+                return Err(A::Error::custom("unexpected node attribute"));
+            }
+            Ok(Value::Node(NodeId::named(filter_name(&name))))
+        }
+    }
+
+    // Plain text remains a literal, including whitespace and incomplete JSON.
+    // Quoted JSON strings disambiguate text such as "42" from numbers.
+    let mut input = serde_json::Deserializer::from_str(&raw);
+    if let Ok(value) = input.deserialize_any(ObjectFilter) {
+        if input.end().is_ok() {
+            return Ok(value);
+        }
+    }
+    Ok(Value::String(raw))
+}
+
+/// List triples matching optional subject, predicate and object filters with pagination.
 ///
 /// `namespace` filters subjects when `Some` (REST passes the request namespace;
 /// MCP passes `None`).
@@ -460,18 +522,20 @@ pub async fn list_triples(
     query: ListTriplesQuery,
     namespace: Option<String>,
 ) -> Result<ListTriplesResponse> {
-    let graph = state.graph.read().await;
-
     // Build pattern based on provided filters
     let mut pattern = TriplePattern::any();
 
     if let Some(ref subject) = query.subject {
-        pattern = pattern.with_subject(NodeId::named(subject));
+        pattern = pattern.with_subject(NodeId::named(filter_name(subject)));
     }
     if let Some(ref predicate) = query.predicate {
-        pattern = pattern.with_predicate(Predicate::named(predicate));
+        pattern = pattern.with_predicate(Predicate::named(filter_name(predicate)));
+    }
+    if let Some(object) = query.object {
+        pattern = pattern.with_object(filter_object(object)?);
     }
 
+    let graph = state.graph.read().await;
     let triples = graph.find(pattern)?;
 
     // Filter by namespace if present
@@ -888,6 +952,110 @@ mod tests {
             seqs.sort_unstable();
             assert_eq!(seqs, vec![1, 2, 3], "{author} must own a gapless sequence");
         }
+    }
+
+    #[test]
+    fn exact_object_filters_never_coerce_nested_or_ambiguous_values() {
+        assert!(filter_object("é".repeat(32 * 1024 + 1)).is_err());
+        assert!(filter_object("a".repeat(64 * 1024)).is_ok());
+        for raw in [
+            r#"{"node":"a","node":"b"}"#,
+            r#"{"node":"a","extra":"data"}"#,
+            r#"{"node":{"node":"a"}}"#,
+            r#"["a"]"#,
+            r#"{"node":"a"} trailing"#,
+            "null",
+            "  literal  ",
+        ] {
+            assert_eq!(
+                filter_object(raw.to_owned()).unwrap(),
+                Value::String(raw.to_owned())
+            );
+        }
+        assert_eq!(
+            filter_object(r#""a\u00f1o""#.into()).unwrap(),
+            Value::String("año".into())
+        );
+        assert_eq!(filter_object("-42".into()).unwrap(), Value::Integer(-42));
+        assert_eq!(filter_object("1.25".into()).unwrap(), Value::Float(1.25));
+        assert_eq!(
+            filter_object(r#" { "node": "<lab:b>" } "#.into()).unwrap(),
+            Value::Node(NodeId::named("lab:b"))
+        );
+    }
+
+    #[tokio::test]
+    async fn list_reuses_returned_names_and_filters_objects_before_pagination() {
+        let state = AppState::with_db_path(":memory:", None).unwrap();
+        let first = create_triple(&state, req("lab:a", "ex:p", "ex:b"), None, None)
+            .await
+            .unwrap();
+        for (subject, object) in [
+            ("lab:a", Value::String("alpha".into())),
+            ("lab:b", Value::String("alpha".into())),
+            ("lab:c", Value::String("beta".into())),
+            ("other:d", Value::String("alpha".into())),
+            ("lab:e", Value::String("42".into())),
+            ("lab:f", Value::Integer(42)),
+            ("lab:g", Value::Boolean(true)),
+        ] {
+            state
+                .graph
+                .read()
+                .await
+                .insert(Triple::new(
+                    NodeId::named(subject),
+                    Predicate::named("ex:p"),
+                    object,
+                ))
+                .unwrap();
+        }
+        let filter = |object: &str| ListTriplesQuery {
+            subject: None,
+            predicate: None,
+            object: Some(object.into()),
+            limit: 100,
+            offset: 0,
+        };
+        let query = ListTriplesQuery {
+            subject: Some(first.subject),
+            predicate: Some(first.predicate),
+            ..filter(&serde_json::to_string(&first.object).unwrap())
+        };
+        let result = list_triples(&state, query, None).await.unwrap();
+        assert_eq!(result.total, 1);
+        assert_eq!(result.triples[0].id, first.id);
+
+        for (object, subject) in [
+            (r#"{"node":"ex:b"}"#, "<lab:a>"),
+            (r#""42""#, "<lab:e>"),
+            ("42", "<lab:f>"),
+            ("true", "<lab:g>"),
+        ] {
+            let result = list_triples(&state, filter(object), None).await.unwrap();
+            assert_eq!(result.total, 1, "{object}");
+            assert_eq!(result.triples[0].subject, subject);
+        }
+        let query = ListTriplesQuery {
+            offset: 1,
+            limit: 1,
+            ..filter("alpha")
+        };
+        let page = list_triples(&state, query, None).await.unwrap();
+        assert_eq!(page.total, 3);
+        assert_eq!(page.triples.len(), 1);
+        assert!(matches!(&page.triples[0].object, ValueDto::String(s) if s == "alpha"));
+        let foreign = ListTriplesQuery {
+            subject: Some("<other:d>".into()),
+            ..filter("alpha")
+        };
+        let denied = list_triples(&state, foreign, Some("lab".into()))
+            .await
+            .unwrap();
+        assert_eq!(denied.total, 0);
+        assert!(denied.triples.is_empty());
+        let none = list_triples(&state, filter("absent"), None).await.unwrap();
+        assert_eq!(none.total, 0);
     }
 
     #[tokio::test]

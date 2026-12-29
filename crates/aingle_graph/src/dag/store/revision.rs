@@ -62,31 +62,44 @@ impl GraphDB {
         if tips.len() != 1 {
             return Err(storage("Expected a single history"));
         }
-        let chain = dag.ancestors(&tips[0])?;
+        // The sealed writer is linear. Walk the sole chain backwards and
+        // release each payload before decoding the next large signed batch.
         let root = DagStore::new().init_or_migrate(0)?;
-        if chain.len() != dag.action_count()
-            || chain.first().map(DagAction::compute_hash) != Some(root)
-            || chain[0].signature.is_some()
-        {
-            return Err(storage("Incomplete history"));
-        }
-        let mut previous = root;
-        let mut seq = 0;
-        let mut users = false;
-        for action in chain.iter().skip(1) {
-            if action.parents != [previous] || action.seq <= seq || !key.verify(action)? {
+        let previous = tips[0];
+        let mut cursor = previous;
+        let mut child_seq = None;
+        let mut legacy = false;
+        let mut remaining = dag.action_count();
+        loop {
+            remaining = remaining
+                .checked_sub(1)
+                .ok_or_else(|| storage("Incomplete history"))?;
+            let action = dag
+                .get(&cursor)?
+                .ok_or_else(|| storage("Missing revision"))?;
+            if action.compute_hash() != cursor {
+                return Err(storage("Invalid revision hash"));
+            }
+            if cursor == root {
+                if remaining != 0 || action.signature.is_some() {
+                    return Err(storage("Incomplete history"));
+                }
+                break;
+            }
+            if action.parents.len() != 1
+                || action.seq == 0
+                || child_seq.is_some_and(|seq| action.seq >= seq)
+                || !key.verify(&action)?
+            {
                 return Err(storage("Invalid revision ancestry"));
             }
-            let user = crate::dag::UserProof::verify_action(action, key)?.is_some();
-            if users && !user {
+            let user = crate::dag::UserProof::verify_action(&action, key)?.is_some();
+            if legacy && user {
                 return Err(storage("Missing user signature"));
             }
-            seq = action.seq;
-            users = user;
-            previous = action.compute_hash();
-        }
-        if previous != tips[0] {
-            return Err(storage("Invalid tip"));
+            child_seq = Some(action.seq);
+            legacy = !user;
+            cursor = action.parents[0];
         }
         let (db, _) = self.store.revision_parts()?;
         let log = db.open_tree("dag").map_err(storage)?;
@@ -487,7 +500,11 @@ mod tests {
             2
         );
         drop(graph);
-        let graph = reopen(|| GraphDB::sled_with_dag(path));
+        let mut graph = reopen(|| GraphDB::sled_with_dag(path));
+        assert!(graph
+            .require_user_revisions(&DagSigningKey::generate().verifying_key())
+            .is_err());
+        graph.require_user_revisions(&pk).unwrap();
         assert_eq!(graph.dag_store().unwrap().tips().unwrap(), vec![h2]);
         assert_eq!(graph.dag_store().unwrap().action_count(), 3);
         assert_eq!(

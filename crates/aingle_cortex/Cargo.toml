@@ -1,6 +1,6 @@
 [package]
 name = "aingle_cortex"
-version = "0.13.1"
+version = "0.15.0"
 description = "Córtex API - REST/GraphQL/SPARQL interface for AIngle semantic graphs"
 license = "Apache-2.0 OR LicenseRef-Commercial"
 repository = "https://github.com/ApiliumCode/aingle"
@@ -30,7 +30,7 @@ witness-internet = [
 ]
 p2p-mdns = ["p2p", "dep:mdns-sd", "dep:if-addrs"]
 cluster = ["p2p", "dep:aingle_wal", "dep:aingle_raft", "dep:openraft", "dep:tokio-rustls"]
-dag = ["cluster", "dep:socket2", "aingle_graph/dag", "aingle_graph/dag-sign", "aingle_raft/dag"]
+dag = ["cluster", "dep:base64", "dep:socket2", "aingle_graph/dag", "aingle_graph/dag-sign", "aingle_raft/dag"]
 mcp = ["dep:rmcp", "dep:schemars"]
 mcp-http = ["mcp", "rmcp/transport-streamable-http-server", "rmcp/server-side-http"]
 mcp-oauth = ["mcp-http", "dep:jsonwebtoken"]
@@ -45,7 +45,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Core AIngle crates
-aingle_graph = { version = "0.11.1", path = "../aingle_graph", features = ["sled-backend"] }
+aingle_graph = { version = "0.11.2", path = "../aingle_graph", features = ["sled-backend"] }
 aingle_logic = { version = "0.11.0", path = "../aingle_logic" }
 aingle_zk = { version = "0.11.0", path = "../aingle_zk" }
 ineru = { version = "0.7.8", path = "../ineru" }
@@ -83,6 +83,7 @@ tokio = { version = "1.53.3", features = ["full"] }
 futures = "0.3"
 
 # Serialization
+base64 = { version = "0.22", optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 

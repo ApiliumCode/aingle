@@ -130,11 +130,13 @@ pub struct TripleIdRequest {
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 #[derive(Debug, Deserialize)]
 pub struct ListTriplesQuery {
-    /// Filter by subject
+    /// Named subject, bare or in the returned `<name>` form.
     pub subject: Option<String>,
-    /// Filter by predicate
+    /// Named predicate, bare or in the returned `<name>` form.
     pub predicate: Option<String>,
-    /// Filter by object (exact match)
+    /// Exact object, as plain text, a JSON scalar or `{"node":"name"}`.
+    /// Use at most 64 KiB after URL decoding. A node accepts only the node field.
+    /// Quote JSON-looking text as a JSON string to preserve its literal type.
     pub object: Option<String>,
     /// Limit results
     #[serde(default = "default_limit")]
