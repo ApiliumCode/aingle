@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/aingle.svg" alt="AIngle(TM)" width="280"/>
+  <img src="assets/aingle.svg" alt="AIngle(TM)" width="112" height="112"/>
 </p>
 
 <p align="center">
