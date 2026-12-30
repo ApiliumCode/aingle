@@ -4,29 +4,31 @@
 //! Reproducible, validated CPU benchmark for the immutable graph kernels.
 //! cargo run --release --locked -p aingle_graph --example analytics -- 100000 5
 use aingle_graph::analytics::{Network, Path};
+use clap::Parser;
 use serde_json::json;
 use std::time::Instant;
 
+#[derive(Parser)]
+#[command(name = "analytics", about = "Benchmark immutable graph kernels")]
+struct Options {
+    /// Vertex count, in multiples of 1000.
+    #[arg(default_value_t = 100_000, value_parser = vertices)]
+    n: usize,
+    #[arg(default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=50))]
+    samples: u32,
+}
+
+fn vertices(value: &str) -> Result<usize, &'static str> {
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1000..=1_000_000).contains(n) && n.is_multiple_of(1000))
+        .ok_or("expected a multiple of 1000 between 1000 and 1000000")
+}
+
 fn main() {
-    let mut args = std::env::args_os().skip(1);
-    let n: usize = args.next().map_or(100_000, |x| {
-        x.to_str()
-            .expect("numeric argument")
-            .parse()
-            .expect("vertex count")
-    });
-    let samples: usize = args.next().map_or(5, |x| {
-        x.to_str()
-            .expect("numeric argument")
-            .parse()
-            .expect("repetitions")
-    });
-    assert!(
-        args.next().is_none()
-            && (1000..=1_000_000).contains(&n)
-            && n.is_multiple_of(1000)
-            && (1..=50).contains(&samples)
-    );
+    let Options { n, samples } = Options::parse();
+    let samples = samples as usize;
     let start = Instant::now();
     // Disjoint 1000-vertex rings ensure a known component count. Eight
     // modular jumps and a local hub create unequal inbound degrees.

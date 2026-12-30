@@ -6,12 +6,18 @@ mod partition;
 
 #[cfg(all(feature = "dag", feature = "sparql"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [input, output, width] = args.as_slice() else {
-        return Err("Usage: shard_build INPUT.nt NEW_DIRECTORY WIDTH".into());
-    };
-    let width = width.to_str().ok_or("WIDTH must be a number")?.parse()?;
-    let digests = partition::build(input.as_ref(), output.as_ref(), width)?;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    #[command(name = "shard_build", about = "Partition RDF into a new directory")]
+    struct Options {
+        input: std::path::PathBuf,
+        new_directory: std::path::PathBuf,
+        width: usize,
+    }
+
+    let options = Options::parse();
+    let digests = partition::build(&options.input, &options.new_directory, options.width)?;
     println!("{}", serde_json::to_string(&digests)?);
     Ok(())
 }

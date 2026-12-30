@@ -171,6 +171,7 @@ windows = { version = "0.62", features = ["Win32_NetworkManagement_IpHelper", "W
 async-io = { version = "2", optional = true }
 
 [dev-dependencies]
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 rcgen = "0.13"
 flate2 = { version = "1", features = ["zlib-rs"] }
 tempfile = "3.26"
