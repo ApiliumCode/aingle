@@ -7,11 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.16.0] - Unreleased
 
-Córtex 0.16.0 requires aingle_graph 0.11.3 for durable Studio pairing.
+Córtex 0.16.0 ships with aingle_graph 0.11.3, aingle_wal 0.9.0 and aingle_raft 0.12.0.
 
 ### Added
 
-- Authenticate local Studio checkpoints against the voter identity and durable journal. Replay committed changes after the checkpoint while retaining the complete log and any unresolved signing reservation.
+- Compact Raft segments offline and replace a permanently fenced voter from two agreeing survivors. Revalidate the complete signed history and keep unresolved reservations.
+- Authenticate local Studio checkpoints against the voter identity and durable journal. Replay committed changes after the checkpoint while retaining the complete signed history and any unresolved signing reservation.
 - Serve bounded pages of signed records after a quorum read to limit recovery response sizes.
 - Run one dedicated Córtex voter per host for the Enterprise Studio journal. Three fixed voters replicate signed revisions and refuse promotion with an unresolved signing reservation. Requires aingle_raft 0.12.0 and aingle_wal 0.9.0.
 - Pair the private Studio writer with a second Sled volume. Verify both histories and recover an interrupted commit from the signed suffix before serving requests.
