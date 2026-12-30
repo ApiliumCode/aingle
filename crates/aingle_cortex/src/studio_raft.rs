@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
 //! A dedicated Córtex voter for one signed Studio project. No general graph,
-//! join, snapshot, administrative or signing endpoints are mounted here.
+//! join, remote snapshot install or signing endpoints are mounted here.
 use crate::{
     cluster_init::{peer_addr, ClusterConfig, HttpRaftRpcSender},
     rest::raft_rpc::input,
@@ -123,7 +123,7 @@ impl Settings {
         Ok(peers)
     }
 
-    fn transport(&self, token: &str) -> Result<ClusterConfig, Failure> {
+    fn transport(&self, token: &str) -> Result<(ClusterConfig, [u8; 32]), Failure> {
         let secret = credential(&self.secret_file)?;
         if secret == token {
             return Err("Client and inter-voter credentials must differ".into());
@@ -141,17 +141,26 @@ impl Settings {
         let auth = blake3::keyed_hash(key.as_bytes(), &domain)
             .to_hex()
             .to_string();
-        Ok(ClusterConfig {
-            enabled: true,
-            node_id: self.node_id,
-            peers: self.members.to_vec(),
-            wal_dir: None,
-            secret: Some(auth),
-            tls: self.tls_ca.is_some(),
-            tls_ca: self.tls_ca.clone(),
-            tls_cert: self.tls_cert.clone(),
-            tls_key: self.tls_key.clone(),
-        })
+        // This key is never used as a bearer token. A leaked RPC header
+        // must not be sufficient to authenticate a local checkpoint.
+        let mut checkpoint = blake3::Hasher::new_keyed(key.as_bytes());
+        checkpoint.update(b"studio-checkpoint-v1");
+        checkpoint.update(&self.node_id.to_be_bytes());
+        checkpoint.update(&domain);
+        Ok((
+            ClusterConfig {
+                enabled: true,
+                node_id: self.node_id,
+                peers: self.members.to_vec(),
+                wal_dir: None,
+                secret: Some(auth),
+                tls: self.tls_ca.is_some(),
+                tls_ca: self.tls_ca.clone(),
+                tls_cert: self.tls_cert.clone(),
+                tls_key: self.tls_key.clone(),
+            },
+            *checkpoint.finalize().as_bytes(),
+        ))
     }
 
     fn open(&self, enroll: bool, auth: &str) -> Result<(File, Arc<CortexLogStore>), Failure> {
@@ -230,6 +239,47 @@ async fn record(State(v): State<Voter>, Param(ordinal): Param<u64>) -> Reply<imp
             )
         })
         .ok_or(StatusCode::NOT_FOUND)
+}
+
+// A page shares a single read barrier. Every action is still individually
+// verified by the receiving workspace before that writer becomes ready.
+async fn records(State(v): State<Voter>, Param(first): Param<u64>) -> Reply<impl IntoResponse> {
+    if first == 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    v.confirm().await?;
+    let body = v
+        .journal
+        .records(first, 128, MAX_COMMAND + 2)
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body,
+    ))
+}
+
+// Local maintenance only. Neither this index nor a successful checkpoint
+// grants leadership, acknowledges a client write, or allows remote restore.
+async fn checkpoint(State(v): State<Voter>) -> Reply<Json<Value>> {
+    let index = v
+        .journal
+        .checkpoint()
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .ok_or(UNAVAILABLE)?;
+    Ok(Json(
+        serde_json::json!({"index":index, "restored_index":v.journal.restored_index()}),
+    ))
+}
+
+async fn maintain(journal: Arc<StudioStateMachine>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        if journal.checkpoint_if_due(256).await.is_err() {
+            eprintln!("Studio checkpoint unavailable. Retaining full WAL for recovery.");
+        }
+    }
 }
 
 // Keep the marker secret local. Only its digest crosses the Raft transport or
@@ -337,7 +387,7 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
     let cfg: Settings = serde_json::from_slice(&fs::read(path)?)?;
     let peers = cfg.peers()?;
     let token = credential(&cfg.token_file)?;
-    let transport = cfg.transport(&token)?;
+    let (transport, checkpoint_key) = cfg.transport(&token)?;
     let (sender, tls) = HttpRaftRpcSender::from_config(&transport)?;
     let auth = transport.secret.ok_or("Missing cluster credential")?;
     let listener = TcpListener::bind(peers[cfg.node_id as usize - 1]).await?;
@@ -358,11 +408,16 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
         .collect();
     let membership = Arc::new(Membership::from(members.clone()));
     store.validate_studio_membership(&membership).await?;
-    let journal = Arc::new(StudioStateMachine::new(
-        cfg.project,
-        cfg.signer,
-        cfg.binding,
-    ));
+    let journal = Arc::new(
+        StudioStateMachine::open(
+            cfg.project,
+            cfg.signer,
+            cfg.binding,
+            store.clone(),
+            checkpoint_key,
+        )
+        .await?,
+    );
     let raft = Raft::new(
         cfg.node_id,
         Arc::new(openraft::Config {
@@ -370,7 +425,9 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
             election_timeout_min: 900,
             election_timeout_max: 1600,
             max_payload_entries: 1,
+            // Local checkpoints accelerate replay. Keep the complete signed history.
             snapshot_policy: SnapshotPolicy::Never,
+            max_in_snapshot_log_to_keep: u64::MAX,
             ..Default::default()
         }),
         CortexNetworkFactory::new(Arc::new(sender)),
@@ -383,12 +440,14 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
     }
     let v = Voter {
         raft,
-        journal,
+        journal: journal.clone(),
         membership,
     };
     let api = Router::new()
         .route("/api/v1/studio/raft/head", get(head))
         .route("/api/v1/studio/raft/record/{ordinal}", get(record))
+        .route("/api/v1/studio/raft/records/{first}", get(records))
+        .route("/api/v1/studio/raft/checkpoint", post(checkpoint))
         .route("/api/v1/studio/raft/command", post(command))
         .layer(DefaultBodyLimit::max(MAX_COMMAND))
         .with_state(v.clone());
@@ -418,6 +477,7 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
     };
     let api = protect(api, "x-aingle-studio-token", token, false);
     tokio::select! {
+        () = maintain(journal) => return Err("Checkpoint worker stopped".into()),
         result = rpc_server => result?,
         result = axum::serve(local,api) => result?,
     }

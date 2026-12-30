@@ -11,6 +11,8 @@ Córtex 0.16.0 requires aingle_graph 0.11.3 for durable Studio pairing.
 
 ### Added
 
+- Authenticate local Studio checkpoints against the voter identity and durable journal. Replay committed changes after the checkpoint while retaining the complete log and any unresolved signing reservation.
+- Serve bounded pages of signed records after a quorum read to limit recovery response sizes.
 - Run one dedicated Córtex voter per host for the Enterprise Studio journal. Three fixed voters replicate signed revisions and refuse promotion with an unresolved signing reservation. Requires aingle_raft 0.12.0 and aingle_wal 0.9.0.
 - Pair the private Studio writer with a second Sled volume. Verify both histories and recover an interrupted commit from the signed suffix before serving requests.
 - Expose authenticated standby health and reject missing, replaced, older or divergent paired histories. The standby never receives the signing seed.

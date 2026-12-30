@@ -1,9 +1,11 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
-//! One Studio project per Raft group. The complete committed log is the
-//! recovery source. OpenRaft replays it into a fresh state machine on startup.
-//! Run with SnapshotPolicy::Never and retain every log entry.
+//! One Studio project per Raft group. Restore an authenticated local
+//! checkpoint before OpenRaft replays the remaining committed log entries.
+//! Retain every WAL entry and disable automatic Raft snapshots and purging.
+
+mod checkpoint;
 
 use crate::{CortexResponse, CortexTypeConfig as C};
 use aingle_graph::{
@@ -79,9 +81,11 @@ pub struct StudioStateMachine {
     signer: String,
     binding: String,
     journal: RwLock<Journal>,
+    persistence: Option<checkpoint::Persistence>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Journal {
     applied: Option<LogIdOf<C>>,
     membership: StoredMembershipOf<C>,
@@ -89,9 +93,10 @@ struct Journal {
     owner: Option<String>,
     reservation: Option<String>,
     import_target: Option<(String, u64)>,
-    records: Vec<Record>,
+    records: Vec<Arc<Record>>,
     user_required: bool,
     // Check that every accepted revision can be replayed by commit_revision.
+    #[serde(with = "checkpoint::live_rows")]
     live: HashMap<TripleId, String>,
 }
 
@@ -101,6 +106,20 @@ fn digest(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+struct PageWriter<'a>(&'a mut Vec<u8>, usize);
+
+impl io::Write for PageWriter<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let n = data.len().min(self.1.saturating_sub(self.0.len()));
+        self.0.extend_from_slice(&data[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl StudioStateMachine {
     pub fn new(project: String, signer: String, binding: String) -> Self {
         Self {
@@ -108,6 +127,7 @@ impl StudioStateMachine {
             signer,
             binding,
             journal: RwLock::default(),
+            persistence: None,
         }
     }
 
@@ -129,6 +149,47 @@ impl StudioStateMachine {
     pub async fn record(&self, ordinal: u64) -> Option<Vec<u8>> {
         let index = usize::try_from(ordinal.checked_sub(1)?).ok()?;
         serde_json::to_vec(self.journal.read().await.records.get(index)?).ok()
+    }
+
+    /// One-based, byte- and count-bounded page for a caller that has passed
+    /// a read barrier. Keep the typed field order used by individual proofs.
+    pub async fn records(&self, first: u64, limit: usize, max_bytes: usize) -> io::Result<Vec<u8>> {
+        if first == 0 || limit == 0 || max_bytes < 2 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let start = usize::try_from(first - 1).unwrap_or(usize::MAX);
+        let rows: Vec<_> = self
+            .journal
+            .read()
+            .await
+            .records
+            .iter()
+            .skip(start)
+            .take(limit)
+            .cloned()
+            .collect();
+        let mut page = vec![b'['];
+        for row in rows {
+            let len = page.len();
+            if len > 1 {
+                page.push(b',');
+            }
+            // Write directly to the response and reserve one byte for ']'.
+            // The first row must fit, otherwise [] would suggest end of log.
+            let mut writer = PageWriter(&mut page, max_bytes - 1);
+            if let Err(e) = serde_json::to_writer(&mut writer, &row) {
+                if e.io_error_kind() != Some(io::ErrorKind::WriteZero) {
+                    return Err(e.into());
+                }
+                if len == 1 {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                page.truncate(len);
+                break;
+            }
+        }
+        page.push(b']');
+        Ok(page)
     }
 
     // Invalid commands are deterministic no-ops, including on WAL replay.
@@ -165,7 +226,7 @@ impl StudioStateMachine {
                     return None;
                 }
                 record.verify_hash(&self.signer)?;
-                j.records.push(record);
+                j.records.push(Arc::new(record));
                 j.import_target = Some((final_tip, final_actions));
             }
             Operation::Import { record } => {
@@ -308,25 +369,14 @@ impl Journal {
             }
         }
         self.user_required |= individual;
-        self.records.push(record);
+        self.records.push(Arc::new(record));
         Some(())
-    }
-}
-
-/// Studio retains the entire journal. Never allow a snapshot to replace it.
-pub struct NoSnapshots;
-
-impl RaftSnapshotBuilder<C> for NoSnapshots {
-    type SnapshotData = Cursor<Vec<u8>>;
-
-    async fn build_snapshot(&mut self) -> io::Result<SnapshotOf<C, Self::SnapshotData>> {
-        Err(io::ErrorKind::Unsupported.into())
     }
 }
 
 impl RaftStateMachine<C> for Arc<StudioStateMachine> {
     type SnapshotData = Cursor<Vec<u8>>;
-    type SnapshotBuilder = NoSnapshots;
+    type SnapshotBuilder = Self;
 
     async fn applied_state(&mut self) -> io::Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>)> {
         let j = self.journal.read().await;
@@ -339,7 +389,16 @@ impl RaftStateMachine<C> for Arc<StudioStateMachine> {
     {
         while let Some(item) = entries.next().await {
             let (entry, responder) = item?;
+            if let Some(p) = &self.persistence {
+                p.log.check_studio_entry(&entry).await?;
+            }
             let mut j = self.journal.write().await;
+            if entry.log_id.index != j.applied.map_or(0, |id| id.index.saturating_add(1)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "non-contiguous Studio apply",
+                ));
+            }
             let success = match entry.payload {
                 EntryPayload::Blank => true,
                 EntryPayload::Membership(membership) => {
@@ -362,7 +421,7 @@ impl RaftStateMachine<C> for Arc<StudioStateMachine> {
     }
 
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
-        NoSnapshots
+        self.clone()
     }
 
     async fn install_snapshot(
@@ -376,7 +435,10 @@ impl RaftStateMachine<C> for Arc<StudioStateMachine> {
     async fn get_current_snapshot(
         &mut self,
     ) -> io::Result<Option<SnapshotOf<C, Self::SnapshotData>>> {
-        Ok(None)
+        match &self.persistence {
+            Some(p) => p.current().await,
+            None => Ok(None),
+        }
     }
 }
 
@@ -669,5 +731,232 @@ mod tests {
             record(&genesis())
         );
         assert!(restored.get_current_snapshot().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn bounded_pages_preserve_exact_signed_record_bytes() {
+        let sm = machine();
+        let last = revision(&genesis(), 1, true);
+        assert!(send(&sm, init(&last, 2)).await);
+        assert!(send(&sm, json!({"op":"import","record":record(&last)})).await);
+        let first = sm.record(1).await.unwrap();
+        let second = sm.record(2).await.unwrap();
+        let page = [b"[".as_slice(), &first, b",", &second, b"]"].concat();
+        assert_eq!(sm.records(1, 2, page.len()).await.unwrap(), page);
+        assert_eq!(
+            sm.records(1, 2, page.len() - 1).await.unwrap(),
+            sm.records(1, 1, page.len()).await.unwrap()
+        );
+        assert_eq!(
+            sm.records(2, 1, page.len()).await.unwrap(),
+            [b"[".as_slice(), &second, b"]"].concat()
+        );
+        assert_eq!(sm.records(3, 10, 2).await.unwrap(), b"[]");
+        assert!(sm.records(1, 1, first.len() + 1).await.is_err());
+        assert!(sm.records(0, 1, 2048).await.is_err());
+        assert!(sm.records(1, 0, 2048).await.is_err());
+    }
+
+    async fn durable(log: &Arc<CortexLogStore>) -> io::Result<Arc<StudioStateMachine>> {
+        StudioStateMachine::open(
+            "demo".into(),
+            node().public_key_hex(),
+            "pair".into(),
+            log.clone(),
+            [7; 32],
+        )
+        .await
+        .map(Arc::new)
+    }
+
+    async fn commit(
+        log: &mut Arc<CortexLogStore>,
+        sm: &mut Arc<StudioStateMachine>,
+        op: Option<Value>,
+    ) {
+        let id = openraft::LogId::new(CommittedLeaderId::new(1, 1), log.log_length().await);
+        let entry = if let Some(op) = op {
+            EntryOf::<C>::new_normal(
+                id,
+                CortexRequest {
+                    kind: command(sm, op).await,
+                },
+            )
+        } else {
+            EntryOf::<C>::new_membership(
+                id,
+                openraft::Membership::from(std::collections::BTreeMap::from([(
+                    1,
+                    crate::CortexNode::default(),
+                )])),
+            )
+        };
+        log.append([entry.clone()], IOFlushed::noop())
+            .await
+            .unwrap();
+        log.save_committed(Some(id)).await.unwrap();
+        sm.apply(futures_util::stream::iter([Ok((entry, None))]))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn checkpoint_restores_import_then_replays_only_committed_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let last = revision(&genesis(), 1, true);
+        let mut log = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        let mut sm = durable(&log).await.unwrap();
+        assert_eq!(sm.checkpoint().await.unwrap(), None);
+        commit(&mut log, &mut sm, None).await;
+        commit(&mut log, &mut sm, Some(init(&last, 2))).await;
+        assert_eq!(sm.checkpoint_if_due(3).await.unwrap(), None);
+        assert_eq!(sm.checkpoint_if_due(2).await.unwrap(), Some(1));
+        assert_eq!(sm.checkpoint_if_due(1).await.unwrap(), None);
+        let importing = sm.head().await;
+        let membership = sm.applied_state().await.unwrap().1;
+        for op in [
+            json!({"op":"import","record":record(&last)}),
+            claim(),
+            reserved("reserve"),
+        ] {
+            commit(&mut log, &mut sm, Some(op)).await;
+        }
+        let head = sm.head().await;
+        let mut release = reserved("recover");
+        release["record"] = Value::Null;
+        let uncommitted = EntryOf::<C>::new_normal(
+            openraft::LogId::new(CommittedLeaderId::new(1, 1), 5),
+            CortexRequest {
+                kind: command(&sm, release).await,
+            },
+        );
+        log.append([uncommitted.clone()], IOFlushed::noop())
+            .await
+            .unwrap();
+        drop((sm, log));
+        let mut log = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        let mut sm = durable(&log).await.unwrap();
+        assert_eq!(sm.restored_index(), Some(1));
+        assert_eq!(sm.head().await, importing);
+        assert_eq!(sm.applied_state().await.unwrap().1, membership);
+        StorageHelper::new(&mut log, &mut sm)
+            .with_id(1)
+            .get_initial_state()
+            .await
+            .unwrap();
+        assert_eq!(sm.head().await, head);
+        assert!(!sm.journal.read().await.live.is_empty());
+        assert!(sm
+            .apply(futures_util::stream::iter([Ok((uncommitted, None))]))
+            .await
+            .is_err());
+        let snap = sm
+            .get_snapshot_builder()
+            .await
+            .build_snapshot()
+            .await
+            .unwrap();
+        assert_eq!(snap.meta.last_log_id.unwrap().index, 4);
+        assert_eq!(
+            sm.get_current_snapshot().await.unwrap().unwrap().snapshot,
+            snap.snapshot
+        );
+        assert!(sm
+            .install_snapshot(&snap.meta, snap.snapshot)
+            .await
+            .is_err());
+        drop((sm, log));
+        let mut log = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        let sm = durable(&log).await.unwrap();
+        assert_eq!(sm.restored_index(), Some(4));
+        assert_eq!(sm.head().await, head);
+        assert_eq!(sm.journal.read().await.live.len(), 1);
+        assert!(log.purge(snap.meta.last_log_id.unwrap()).await.is_err());
+        assert_eq!(log.log_length().await, 6);
+    }
+
+    #[tokio::test]
+    async fn checkpoints_reject_identity_changes_wrong_keys_stale_data_and_forgery() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        let mut sm = durable(&log).await.unwrap();
+        commit(&mut log, &mut sm, None).await;
+        commit(&mut log, &mut sm, Some(init(&genesis(), 1))).await;
+        sm.checkpoint().await.unwrap();
+        commit(&mut log, &mut sm, Some(claim())).await;
+        commit(&mut log, &mut sm, Some(reserved("reserve"))).await;
+        sm.checkpoint().await.unwrap();
+        drop(sm);
+        let signer = node().public_key_hex();
+        for (project, key, binding, secret) in [
+            ("other", signer.as_str(), "pair", [7; 32]),
+            ("demo", "other", "pair", [7; 32]),
+            ("demo", signer.as_str(), "other", [7; 32]),
+            ("demo", signer.as_str(), "pair", [8; 32]),
+        ] {
+            assert!(StudioStateMachine::open(
+                project.into(),
+                key.into(),
+                binding.into(),
+                log.clone(),
+                secret
+            )
+            .await
+            .is_err());
+        }
+        let path = dir.path().join("raft_studio_snapshot_0.json");
+        let original = fs::read(&path).unwrap();
+        let mut forged: Value = serde_json::from_slice(&original).unwrap();
+        forged["journal"]["reservation"] = Value::Null;
+        let forged = serde_json::to_vec(&forged).unwrap();
+        for bytes in [
+            fs::read(dir.path().join("raft_studio_snapshot_1.json")).unwrap(),
+            original[..original.len() - 1].to_vec(),
+            forged,
+        ] {
+            fs::write(&path, bytes).unwrap();
+            assert!(durable(&log).await.is_err());
+        }
+        fs::remove_file(&path).unwrap();
+        assert!(durable(&log).await.is_err());
+        fs::write(&path, original).unwrap();
+        assert_eq!(
+            durable(&log).await.unwrap().head().await["reservation"],
+            "b".repeat(64)
+        );
+    }
+
+    #[tokio::test]
+    async fn unpublished_checkpoint_is_ignored_and_replaced_after_replay() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        let mut sm = durable(&log).await.unwrap();
+        commit(&mut log, &mut sm, None).await;
+        commit(&mut log, &mut sm, Some(init(&genesis(), 1))).await;
+        assert_eq!(sm.checkpoint().await.unwrap(), Some(1));
+        commit(&mut log, &mut sm, Some(claim())).await;
+        let tmp = dir.path().join("raft_studio.tmp");
+        fs::create_dir(&tmp).unwrap();
+        assert!(sm.checkpoint().await.is_err());
+        assert_eq!(log.checkpoint_index().await, Some(1));
+        drop((sm, log));
+        fs::remove_dir(tmp).unwrap();
+        let mut log = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        let mut sm = durable(&log).await.unwrap();
+        assert_eq!(sm.restored_index(), Some(1));
+        assert_eq!(sm.head().await["epoch"], 0);
+        StorageHelper::new(&mut log, &mut sm)
+            .with_id(1)
+            .get_initial_state()
+            .await
+            .unwrap();
+        assert_eq!(sm.head().await["epoch"], 1);
+        let (a, b) = tokio::join!(sm.checkpoint_if_due(1), sm.checkpoint_if_due(1));
+        let mut written = [a.unwrap(), b.unwrap()];
+        written.sort();
+        assert_eq!(written, [None, Some(2)]);
+        assert_eq!(durable(&log).await.unwrap().restored_index(), Some(2));
     }
 }

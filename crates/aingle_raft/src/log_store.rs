@@ -30,6 +30,21 @@ type Log = BTreeMap<u64, Entry>;
 
 const STUDIO_MANIFEST: &str = "raft_studio.json";
 
+#[cfg(feature = "dag")]
+mod checkpoint;
+
+// Keep this format readable even without the dag feature. Omitting None
+// preserves the checksum of pre-checkpoint Studio manifests byte for byte.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Checkpoint {
+    applied: LogId,
+    frames: u64,
+    hash: [u8; 32],
+    slot: bool,
+    tag: [u8; 32],
+}
+
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HardState {
@@ -39,6 +54,8 @@ struct HardState {
     frames: u64,
     hash: [u8; 32],
     tail: Option<LogId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<Checkpoint>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -70,6 +87,8 @@ pub struct CortexLogStore {
     wal_dir: PathBuf,
     // Held for the lifetime of a Studio store, including recovery.
     studio_lock: Option<File>,
+    #[cfg(feature = "dag")]
+    checkpoint_lock: std::sync::Mutex<()>,
 }
 
 impl CortexLogStore {
@@ -107,6 +126,8 @@ impl CortexLogStore {
             wal,
             wal_dir: wal_dir.to_path_buf(),
             studio_lock: None,
+            #[cfg(feature = "dag")]
+            checkpoint_lock: Default::default(),
         })
     }
 
@@ -157,6 +178,8 @@ impl CortexLogStore {
             wal,
             wal_dir: wal_dir.to_path_buf(),
             studio_lock: Some(lock),
+            #[cfg(feature = "dag")]
+            checkpoint_lock: Default::default(),
         })
     }
 
@@ -187,6 +210,14 @@ impl CortexLogStore {
     }
 
     fn recover_studio(segments: &[PathBuf], state: HardState) -> io::Result<Log> {
+        if let Some(cp) = state.checkpoint {
+            if cp.frames == 0
+                || cp.frames > state.frames
+                || Some(cp.applied.index) > state.committed.map(|id| id.index)
+            {
+                return Err(invalid("Studio checkpoint outside durable committed WAL"));
+            }
+        }
         let mut log = Log::new();
         let mut seq = 0;
         let mut hash = [0; 32];
@@ -208,6 +239,15 @@ impl CortexLogStore {
                     return Err(invalid(format!("non-Raft WAL frame at {seq}")));
                 };
                 let entry = decode_entry(index, term, &data)?;
+                if let Some(cp) = state.checkpoint {
+                    // Physical frames include discarded uncommitted tails.
+                    // Nothing appended later may replace a checkpointed entry.
+                    if (seq + 1 == cp.frames && frame.hash != cp.hash)
+                        || (seq >= cp.frames && index <= cp.applied.index)
+                    {
+                        return Err(invalid("Studio checkpoint WAL prefix mismatch"));
+                    }
+                }
                 // Appends are contiguous, so each surviving index is the
                 // most recent occurrence at or below the published tail.
                 if state.tail.is_some_and(|id| index <= id.index) {
@@ -226,6 +266,9 @@ impl CortexLogStore {
         }
         if log.values().next_back().map(|e| e.log_id) != state.tail
             || log.keys().copied().ne(0..log.len() as u64)
+            || state
+                .checkpoint
+                .is_some_and(|cp| log.get(&cp.applied.index).map(|e| e.log_id) != Some(cp.applied))
             || state
                 .committed
                 .is_some_and(|id| log.get(&id.index).map(|e| e.log_id) != Some(id))
