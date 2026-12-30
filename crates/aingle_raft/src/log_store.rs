@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Raft log storage backed by WAL segments.
 //!
@@ -32,6 +32,13 @@ const STUDIO_MANIFEST: &str = "raft_studio.json";
 
 #[cfg(feature = "dag")]
 mod checkpoint;
+
+#[cfg(feature = "dag")]
+pub(crate) enum InstallMode {
+    Replace,
+    Compact,
+    CatchUp,
+}
 
 // Keep this format readable even without the dag feature. Omitting None
 // preserves the checksum of pre-checkpoint Studio manifests byte for byte.

@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! A closed libp2p overlay for checkpoint exchange. A route is never an
 //! authorization. The swarm authenticates the transport, then the same

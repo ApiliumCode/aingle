@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: Apache-2.0
 
 //! Offline conversion from a stopped, encrypted Lair 0.0.11 store.
 //! Publish the destination config only after reopening and checking all keys.

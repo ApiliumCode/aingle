@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Sled storage backend
 //!
@@ -61,6 +61,14 @@ impl SledBackend {
     /// shares the same instance). Used to open the DAG tree on the same Db.
     pub fn db(&self) -> &sled::Db {
         &self.db
+    }
+
+    pub(crate) fn scan(&self, mut visit: impl FnMut(&[u8], &[u8]) -> Result<()>) -> Result<()> {
+        for entry in self.triples.iter() {
+            let (key, bytes) = entry.map_err(|e| Error::Storage(e.to_string()))?;
+            visit(&key, &bytes)?;
+        }
+        Ok(())
     }
 
     /// Open a temporary database (for testing)

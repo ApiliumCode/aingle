@@ -1,0 +1,72 @@
+AIngle Community
+Copyright 2019-2026 Apilium Technologies OÜ
+https://apilium.com/
+
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+Scope and source
+
+The MPL applies to Community code in this distribution, including the
+product crates in the Cargo workspace. Commercial production, embedding
+and hosting are permitted, regardless of revenue. If distributing
+executables, tell recipients how to obtain the corresponding covered
+source, including your changes, under the MPL. Preserve applicable notices.
+
+For official binaries, obtain the source from the matching release tag
+or the commit identified in the archive at
+https://github.com/ApiliumCode/aingle/releases
+For a crate, the .crate archive contains its source and Cargo metadata.
+Earlier releases retain their original terms. Use the notices shipped
+with the specific version of each dependency.
+
+Independent Enterprise modules and contracted services have separate
+terms. No Enterprise agreement is required to exercise MPL rights.
+The repository's standalone examples, excluded legacy crates and Lair
+migration tool retain their Apache-2.0 option. Third-party files retain
+their own terms, including vendored sources and the MIT and Apache-2.0
+transport implementations described in Córtex src/transport/UPSTREAM.md.
+
+The MPL grants no rights to the AIngle, AIngle Cortex, Ineru or Kaneru
+marks or logos beyond the notices required by the license. These marks
+belong to Apilium Technologies OÜ.
+
+Licensing inquiries    partners@apilium.com
+Legal inquiries        legal@apilium.com
+Security reports       security@apilium.com
+
+Córtex dependency distributed under MPL 2.0
+
+Unmodified option-ext 0.2.0 source and notices are available at
+https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate
+See Cargo.lock for the package checksum.
+
+Transport notices for Córtex builds with internet witnesses
+
+The adapted if-watch sources are offered under Apache-2.0. See
+LICENSE-APACHE and src/transport/UPSTREAM.md in the Córtex crate.
+The libp2p TCP and QUIC sources retain these MIT notices.
+
+Copyright 2017 Parity Technologies (UK) Ltd.
+Copyright 2017-2020 Parity Technologies (UK) Ltd.
+Copyright 2020 Parity Technologies (UK) Ltd.
+Copyright 2022 Protocol Labs.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

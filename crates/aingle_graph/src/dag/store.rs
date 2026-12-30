@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Persistent storage for DAG actions with indexes.
 //!
@@ -67,6 +67,8 @@ fn deserialize_tips(bytes: &[u8]) -> Vec<[u8; 32]> {
 pub struct DagStore {
     /// Pluggable storage backend (MemoryDagBackend or SledDagBackend).
     backend: Box<dyn DagBackend>,
+    /// Linear Studio histories use their temporal postings instead.
+    compact: bool,
     /// Author chain: (author_string, seq) → action hash.
     author_index: RwLock<HashMap<(String, u64), [u8; 32]>>,
     /// Affected triple index: triple_id → list of action hashes.
@@ -91,8 +93,13 @@ impl DagStore {
     /// On construction, all existing data is loaded from the backend and
     /// in-memory indexes are rebuilt.
     pub fn with_backend(backend: Box<dyn DagBackend>) -> crate::Result<Self> {
+        Self::open(backend, false)
+    }
+
+    pub(crate) fn open(backend: Box<dyn DagBackend>, compact: bool) -> crate::Result<Self> {
         let store = Self {
             backend,
+            compact,
             author_index: RwLock::new(HashMap::new()),
             affected_index: RwLock::new(HashMap::new()),
             subject_index: RwLock::new(HashMap::new()),
@@ -129,17 +136,6 @@ impl DagStore {
             }
         }
 
-        let entries = self.backend.scan_prefix(ACTION_PREFIX)?;
-
-        if entries.is_empty() {
-            // Empty backend — nothing to rebuild.
-            // Ensure schema version is written.
-            if self.backend.get(VERSION_KEY)?.is_none() {
-                self.backend.put(VERSION_KEY, &[SCHEMA_VERSION])?;
-            }
-            return Ok(());
-        }
-
         let mut author_idx = self
             .author_index
             .write()
@@ -162,34 +158,38 @@ impl DagStore {
         subject_idx.clear();
 
         let mut action_count = 0usize;
-        for (key, value) in &entries {
-            if key.len() != 34 || !key.starts_with(ACTION_PREFIX) {
-                continue;
-            }
-            let mut hash_bytes = [0u8; 32];
-            hash_bytes.copy_from_slice(&key[2..]);
+        self.backend
+            .visit_prefix(ACTION_PREFIX, &mut |key, value| {
+                if key.len() != 34 || !key.starts_with(ACTION_PREFIX) {
+                    return Ok(());
+                }
+                let mut hash_bytes = [0u8; 32];
+                hash_bytes.copy_from_slice(&key[2..]);
 
-            if let Some(action) = DagAction::from_bytes(value) {
-                if action.compute_hash().0 != hash_bytes {
-                    return Err(crate::Error::Storage("Stored action hash mismatch".into()));
-                }
-                let author_key = format!("{}", action.author);
-                author_idx.insert((author_key, action.seq), hash_bytes);
+                if let Some(action) = DagAction::from_bytes(value) {
+                    if action.compute_hash().0 != hash_bytes {
+                        return Err(crate::Error::Storage("Stored action hash mismatch".into()));
+                    }
+                    let author_key = format!("{}", action.author);
+                    author_idx.insert((author_key, action.seq), hash_bytes);
 
-                for triple_id in extract_affected_triple_ids(&action.payload) {
-                    affected_idx.entry(triple_id).or_default().push(hash_bytes);
+                    if !self.compact {
+                        for triple_id in extract_affected_triple_ids(&action.payload) {
+                            affected_idx.entry(triple_id).or_default().push(hash_bytes);
+                        }
+                        for subject_hash in extract_subject_hashes(&action.payload) {
+                            subject_idx
+                                .entry(subject_hash)
+                                .or_default()
+                                .push(hash_bytes);
+                        }
+                    }
+                    action_count += 1;
+                } else {
+                    return Err(crate::Error::Storage("Unreadable DAG action".into()));
                 }
-                for subject_hash in extract_subject_hashes(&action.payload) {
-                    subject_idx
-                        .entry(subject_hash)
-                        .or_default()
-                        .push(hash_bytes);
-                }
-                action_count += 1;
-            } else {
-                return Err(crate::Error::Storage("Unreadable DAG action".into()));
-            }
-        }
+                Ok(())
+            })?;
 
         *count = action_count;
         drop(author_idx);
@@ -198,7 +198,7 @@ impl DagStore {
         drop(count);
 
         // Restore tips from backend
-        if let Some(tips_bytes) = self.backend.get(TIPS_KEY)? {
+        if let Some(tips_bytes) = self.backend.get(TIPS_KEY)?.filter(|_| action_count != 0) {
             let raw = deserialize_tips(&tips_bytes);
             let mut tips = self
                 .tips
@@ -411,8 +411,39 @@ impl DagStore {
         Ok(result)
     }
 
+    // Generic history calls on the compact linear writer are infrequent.
+    // Scan backwards instead of duplicating every temporal posting in RAM.
+    fn linear_history(
+        &self,
+        limit: usize,
+        matches: impl Fn(&DagPayload) -> bool,
+    ) -> crate::Result<Vec<DagAction>> {
+        let mut out = Vec::new();
+        let mut cursor = self.tips()?.first().copied();
+        for _ in 0..self.action_count() {
+            if out.len() == limit {
+                break;
+            }
+            let Some(id) = cursor else { break };
+            let action = self
+                .get(&id)?
+                .ok_or_else(|| crate::Error::Storage("Missing history".into()))?;
+            cursor = action.parents.first().copied();
+            if matches(&action.payload) {
+                out.push(action);
+            }
+        }
+        out.sort_by_key(|a| Reverse(a.timestamp));
+        Ok(out)
+    }
+
     /// Get the history of mutations affecting a specific triple.
     pub fn history(&self, triple_id: &[u8; 32], limit: usize) -> crate::Result<Vec<DagAction>> {
+        if self.compact {
+            return self.linear_history(limit, |p| {
+                extract_affected_triple_ids(p).contains(triple_id)
+            });
+        }
         let idx = self
             .affected_index
             .read()
@@ -447,6 +478,10 @@ impl DagStore {
     pub fn history_by_subject(&self, subject: &str, limit: usize) -> crate::Result<Vec<DagAction>> {
         let subject_hash = *blake3::hash(subject.as_bytes()).as_bytes();
 
+        if self.compact {
+            return self
+                .linear_history(limit, |p| extract_subject_hashes(p).contains(&subject_hash));
+        }
         let idx = self
             .subject_index
             .read()
@@ -657,6 +692,9 @@ impl DagStore {
     /// Missing parents (e.g. from pruning) are silently skipped.
     pub fn ancestors(&self, target: &DagActionHash) -> crate::Result<Vec<DagAction>> {
         // Phase 1: BFS backwards from target
+        // Legacy full snapshots and archives are deliberately small. The
+        // linear writer serves larger histories one signed action at a time.
+        let mut budget = 32 * 1024 * 1024usize;
         let mut visited: HashSet<[u8; 32]> = HashSet::new();
         let mut queue: VecDeque<[u8; 32]> = VecDeque::new();
         let mut collected: HashMap<[u8; 32], DagAction> = HashMap::new();
@@ -666,6 +704,13 @@ impl DagStore {
 
         while let Some(hash) = queue.pop_front() {
             if let Some(bytes) = self.backend.get(&action_key(&hash))? {
+                if self.compact {
+                    budget = budget.checked_sub(bytes.len()).ok_or_else(|| {
+                        crate::Error::Storage(
+                            "Use paged history or an action-by-action archive".into(),
+                        )
+                    })?;
+                }
                 if let Some(action) = DagAction::from_bytes(&bytes) {
                     for parent in &action.parents {
                         if visited.insert(parent.0) {

@@ -1,10 +1,10 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 use super::*;
 
 fn primary(root: &Path, key: &DagVerifyingKey) -> GraphDB {
-    let mut graph = GraphDB::sled_with_dag(root.join("primary").to_str().unwrap()).unwrap();
+    let mut graph = GraphDB::studio_writer(root.join("primary").to_str().unwrap()).unwrap();
     graph.dag_store().unwrap().init_or_migrate(0).unwrap();
     graph.require_user_revisions(key).unwrap();
     graph

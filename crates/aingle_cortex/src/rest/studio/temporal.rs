@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Read-only time travel for the private single-writer transport. The cache
 //! belongs to one router and never stores or publishes a second DAG head.
@@ -11,7 +11,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+mod analytics;
 mod memory;
+mod reasoning;
+mod reserved;
 
 pub(crate) type Cache = Arc<Mutex<Index>>;
 
@@ -59,50 +62,148 @@ impl Summary {
     }
 }
 
+// Group postings are in signed order. Comparisons scan one group at a
+// time and can count large deltas without sorting a second copy in RAM.
+type Groups = BTreeMap<(Arc<str>, Arc<str>), Vec<(usize, usize)>>;
+
 #[derive(Default)]
 pub(crate) struct Index {
     hashes: Vec<String>,
     revisions: HashMap<String, usize>,
     seq: u64,
     individual: bool,
-    rows: Vec<Fact>,
+    rows: Rows,
+    terms: HashSet<Arc<str>>,
     all: Ranks,
     subjects: HashMap<String, Ranks>,
     events: memory::Postings,
     actors: Vec<Option<memory::Actor>>,
-    changes: Vec<Vec<TripleId>>,
-    history: HashMap<TripleId, Vec<(usize, Option<usize>)>>,
+    groups: Groups,
+    pending: Vec<usize>,
+    // The usual case is one insertion. Only retracted facts need an event log.
+    first: HashMap<TripleId, usize>,
+    history: HashMap<usize, Vec<(usize, Option<usize>)>>,
     summaries: Vec<Summary>,
     labels: HashMap<String, usize>,
 }
 
+// Grow in fixed chunks so crossing a power of two does not copy gigabytes.
+#[derive(Default)]
+struct Rows {
+    blocks: Vec<Vec<Fact>>,
+    len: usize,
+}
+
+impl Rows {
+    const BLOCK: usize = 8192;
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn push(&mut self, fact: Fact) {
+        if self.len.is_multiple_of(Self::BLOCK) {
+            self.blocks.push(Vec::with_capacity(Self::BLOCK));
+        }
+        self.blocks.last_mut().expect("allocated block").push(fact);
+        self.len += 1;
+    }
+}
+
+impl std::ops::Index<usize> for Rows {
+    type Output = Fact;
+    fn index(&self, pos: usize) -> &Fact {
+        &self.blocks[pos / Self::BLOCK][pos % Self::BLOCK]
+    }
+}
+
+// Store one copy of repeated RDF terms and no JSON map for a node object.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Object {
+    Literal(Box<str>),
+    Node { node: Box<str> },
+}
+
+struct Wire {
+    subject: Arc<str>,
+    predicate: Arc<str>,
+    object: Object,
+    provenance: Option<Box<aingle_graph::dag::Provenance>>,
+}
+
+impl Wire {
+    fn new(row: &TripleInsertPayload, terms: &mut HashSet<Arc<str>>) -> Result<Self> {
+        let mut intern = |s: &str| {
+            if let Some(term) = terms.get(s) {
+                return Arc::clone(term);
+            }
+            let term: Arc<str> = s.into();
+            terms.insert(Arc::clone(&term));
+            term
+        };
+        Ok(Self {
+            subject: intern(&row.subject),
+            predicate: intern(&row.predicate),
+            object: match row.object.as_str() {
+                Some(s) => Object::Literal(s.into()),
+                None => Object::Node {
+                    node: row.object["node"].as_str().ok_or_else(invalid)?.into(),
+                },
+            },
+            provenance: row.provenance.clone().map(Box::new),
+        })
+    }
+
+    fn payload(&self) -> TripleInsertPayload {
+        TripleInsertPayload {
+            subject: self.subject.to_string(),
+            predicate: self.predicate.to_string(),
+            object: json!(self.object),
+            provenance: self.provenance.as_deref().cloned(),
+        }
+    }
+}
+
 struct Fact {
-    wire: TripleInsertPayload,
+    wire: Wire,
     id: TripleId,
     born: usize,
     local: usize,
 }
 
-// An append-only Fenwick tree. Each counter retains its values at the
-// revisions where it changed. Retiring a fact never shifts an older page.
+// A full Fenwick bucket has its implicit width. Record only revision
+// boundaries and exceptions caused by retractions, including retractions
+// inherited when a new bucket spans older slots.
 #[derive(Default)]
 struct Ranks {
     slots: Vec<usize>,
-    counts: Vec<Vec<(usize, usize)>>,
+    ends: Vec<(usize, usize)>,
+    counts: HashMap<usize, Vec<(usize, usize)>>,
 }
 impl Ranks {
-    fn count(&self, n: usize, rev: usize) -> usize {
-        let changes = &self.counts[n - 1];
-        let end = changes.partition_point(|(at, _)| *at <= rev);
+    fn limit(&self, rev: usize) -> usize {
+        let end = self.ends.partition_point(|(at, _)| *at <= rev);
         if end == 0 {
             0
         } else {
-            changes[end - 1].1
+            self.ends[end - 1].1
         }
     }
+    fn count(&self, n: usize, rev: usize) -> usize {
+        if let Some(changes) = self.counts.get(&n) {
+            let end = changes.partition_point(|(at, _)| *at <= rev);
+            if end != 0 {
+                return changes[end - 1].1;
+            }
+        }
+        n & n.wrapping_neg()
+    }
     fn prefix(&self, mut n: usize, rev: usize) -> usize {
-        // A later power-of-two bucket did not yet cover its older children.
-        n = n.min(self.counts.partition_point(|log| log[0].0 <= rev));
+        n = n.min(self.limit(rev));
+        if self.counts.is_empty() {
+            return n;
+        }
         let mut total = 0;
         while n > 0 {
             total += self.count(n, rev);
@@ -112,15 +213,32 @@ impl Ranks {
     }
     fn push(&mut self, slot: usize, rev: usize) {
         let n = self.slots.len() + 1;
-        let size = self.prefix(n - 1, rev) - self.prefix(n & (n - 1), rev) + 1;
+        if !self.counts.is_empty() && n.is_multiple_of(2) {
+            let start = n & (n - 1);
+            let mut cursor = n - 1;
+            let mut count = 1;
+            while cursor > start {
+                count += self.count(cursor, rev);
+                cursor &= cursor - 1;
+            }
+            if count != n - start {
+                self.counts.insert(n, vec![(rev, count)]);
+            }
+        }
         self.slots.push(slot);
-        self.counts.push(vec![(rev, size)]);
+        if let Some((at, end)) = self.ends.last_mut() {
+            if *at == rev {
+                *end = n;
+                return;
+            }
+        }
+        self.ends.push((rev, n));
     }
     fn retire(&mut self, slot: usize, rev: usize) {
         let mut i = slot + 1;
         while i <= self.slots.len() {
             let count = self.count(i, rev);
-            let log = &mut self.counts[i - 1];
+            let log = self.counts.entry(i).or_default();
             if log.last().is_some_and(|(r, _)| *r == rev) {
                 log.pop();
             }
@@ -129,8 +247,11 @@ impl Ranks {
         }
     }
     fn select(&self, mut rank: usize, rev: usize) -> usize {
+        if self.counts.is_empty() {
+            return self.slots[rank];
+        }
         let mut pos = 0;
-        let limit = self.counts.partition_point(|log| log[0].0 <= rev);
+        let limit = self.limit(rev);
         let mut step = limit.next_power_of_two();
         while step > 0 {
             let next = pos + step;
@@ -165,10 +286,22 @@ pub(super) fn identity(t: &TripleInsertPayload) -> Result<TripleId> {
 
 impl Index {
     fn at(&self, id: &TripleId, rev: usize) -> Option<usize> {
-        let log = self.history.get(id)?;
+        let first = *self.first.get(id)?;
+        let Some(log) = self.history.get(&first) else {
+            return (self.rows[first].born <= rev).then_some(first);
+        };
         let end = log.partition_point(|(r, _)| *r <= rev);
         log.get(end.checked_sub(1)?)?.1
     }
+    fn record(&mut self, rev: usize, pos: usize) {
+        let wire = &self.rows[pos].wire;
+        self.groups
+            .entry((wire.subject.clone(), wire.predicate.clone()))
+            .or_default()
+            .push((rev, pos));
+        self.pending.push(pos);
+    }
+
     fn change(&mut self, rev: usize, payload: &DagPayload) -> Result<()> {
         match payload {
             DagPayload::Batch { ops } => {
@@ -186,7 +319,7 @@ impl Index {
                     let pos = self.rows.len();
                     let subject = self.subjects.entry(row.subject.clone()).or_default();
                     self.rows.push(Fact {
-                        wire: row.clone(),
+                        wire: Wire::new(row, &mut self.terms)?,
                         id: id.clone(),
                         born: rev,
                         local: subject.slots.len(),
@@ -194,11 +327,14 @@ impl Index {
                     subject.push(pos, rev);
                     self.all.push(pos, rev);
                     self.events.update(row, pos, rev, true)?;
-                    self.history
-                        .entry(id.clone())
-                        .or_default()
-                        .push((rev, Some(pos)));
-                    self.changes[rev].push(id);
+                    let first = *self.first.entry(id).or_insert(pos);
+                    if first != pos {
+                        self.history
+                            .get_mut(&first)
+                            .ok_or_else(invalid)?
+                            .push((rev, Some(pos)));
+                    }
+                    self.record(rev, pos);
                 }
             }
             DagPayload::TripleDelete { triple_ids, .. } => {
@@ -208,18 +344,20 @@ impl Index {
                         continue;
                     };
                     let fact = &self.rows[pos];
-                    self.summaries[rev].update(&fact.wire, &mut self.labels, false)?;
+                    let row = fact.wire.payload();
+                    self.summaries[rev].update(&row, &mut self.labels, false)?;
                     self.all.retire(pos, rev);
-                    self.events.update(&fact.wire, pos, rev, false)?;
+                    self.events.update(&row, pos, rev, false)?;
                     self.subjects
-                        .get_mut(&fact.wire.subject)
+                        .get_mut(&row.subject)
                         .ok_or_else(invalid)?
                         .retire(fact.local, rev);
+                    let first = self.first[&id];
                     self.history
-                        .entry(id.clone())
-                        .or_default()
+                        .entry(first)
+                        .or_insert_with(|| vec![(fact.born, Some(pos))])
                         .push((rev, None));
-                    self.changes[rev].push(id);
+                    self.record(rev, pos);
                 }
             }
             DagPayload::Genesis {
@@ -284,7 +422,9 @@ impl Index {
             };
             self.actors.push(actor);
             self.seq = a.seq;
-            self.changes.push(Vec::new());
+            if start == 0 {
+                self.pending.clear();
+            }
             self.summaries
                 .push(self.summaries.last().copied().unwrap_or_default());
             self.change(rev, &a.payload)?;
@@ -298,12 +438,14 @@ impl Index {
                 return Err(invalid());
             }
         } else {
-            for id in self.changes[start..].iter().flatten() {
+            for pos in &self.pending {
+                let id = &self.rows[*pos].id;
                 if self.at(id, self.hashes.len()).is_some() != graph.get(id)?.is_some() {
                     return Err(invalid());
                 }
             }
         }
+        self.pending.clear();
         Ok(())
     }
 
@@ -331,7 +473,7 @@ impl Index {
         let rows = (offset..end)
             .map(|rank| {
                 let f = &self.rows[ranks.select(rank, rev)];
-                json!({"subject":f.wire.subject,"predicate":f.wire.predicate,"object":f.wire.object,
+                json!({"subject":f.wire.subject.as_ref(),"predicate":f.wire.predicate.as_ref(),"object":f.wire.object,
                   "id":f.id.to_hex(),"origin":self.hashes[f.born]})
             })
             .collect::<Vec<_>>();
@@ -339,7 +481,7 @@ impl Index {
         Ok(json!({
             "target":self.hashes[rev],"ordinal":rev,"total":total,"offset":offset,
             "next":(end<total).then_some(end),"rows":rows,"paged":true,
-            "maxEditableFacts":1_000_000, "archiveByAction":true,
+            "maxEditableFacts":MAX_EDITABLE_FACTS, "archiveByAction":true,
             "estimatedBytes":summary.bytes, "hasShapes":summary.shapes > 0
         }))
     }
@@ -393,8 +535,8 @@ impl Index {
             if add.len() + removed.len() >= MAX_CHANGE {
                 return Err(invalid());
             }
-            let row = &self.rows[pos].wire;
-            account(row, false)?;
+            let row = self.rows[pos].wire.payload();
+            account(&row, false)?;
             removed.push(json!({"id":raw,"subject":row.subject,"predicate":row.predicate,"object":row.object}));
         }
         Ok(json!({
@@ -407,7 +549,12 @@ impl Index {
     }
 
     fn lineage(&self, rev: usize, id: &TripleId) -> Result<Value> {
-        let log = self.history.get(id).ok_or_else(invalid)?;
+        let first = *self.first.get(id).ok_or_else(invalid)?;
+        let initial = [(self.rows[first].born, Some(first))];
+        let log = self
+            .history
+            .get(&first)
+            .map_or(initial.as_slice(), Vec::as_slice);
         let end = log.partition_point(|(r, _)| *r <= rev);
         if end == 0 {
             return Err(invalid());
@@ -428,67 +575,127 @@ impl Index {
         )
     }
 
-    fn compare(&self, from: usize, to: usize, offset: usize, export: bool) -> Value {
-        // Only IDs touched between the endpoints can differ. Reassertions
-        // change provenance but not the RDF set when present at both ends.
-        let mut seen = HashSet::new();
-        let mut groups = BTreeMap::new();
-        for id in self.changes[from.min(to) + 1..to.max(from) + 1]
-            .iter()
-            .flatten()
-        {
-            if !seen.insert(id) {
-                continue;
-            }
-            let (idx, side) = match (self.at(id, from), self.at(id, to)) {
-                (Some(i), None) => (i, 0),
-                (None, Some(i)) => (i, 1),
-                _ => continue,
-            };
-            let t = &self.rows[idx].wire;
-            groups
-                .entry((&t.subject, &t.predicate))
-                .or_insert_with(|| [Vec::new(), Vec::new()])[side]
-                .push(&t.object);
-        }
+    fn compare(&self, from: usize, to: usize, offset: usize, export: bool) -> Result<Value> {
+        let (low, high) = (from.min(to), from.max(to));
         let (mut added, mut removed, mut changed) = (0, 0, 0);
         let mut items = Vec::new();
         let mut cursor = 0;
-        for ((s, p), [left, right]) in groups {
-            let mut emit = |kind: &str, before: Option<&Value>, after: Option<&Value>| {
-                if export || (cursor >= offset && items.len() < 50) {
-                    let mut row = json!({"kind":kind,"subject":s,"predicate":p});
-                    if let Some(v) = before {
-                        row["before"] = v.clone();
+        let mut remaining = 32 * 1024 * 1024usize;
+        for ((subject, predicate), log) in &self.groups {
+            let start = log.partition_point(|(rev, _)| *rev <= low);
+            let end = log.partition_point(|(rev, _)| *rev <= high);
+            if start == end {
+                continue;
+            }
+            let delta = log[start..end].iter().filter_map(|&(rev, pos)| {
+                let id = &self.rows[pos].id;
+                let first = self.first[id];
+                if let Some(history) = self.history.get(&first) {
+                    // A signed revision can change an ID only once. Count it
+                    // at its first change in the interval, ignoring replays.
+                    let at = history.partition_point(|(r, _)| *r <= low);
+                    if history.get(at)?.0 != rev {
+                        return None;
                     }
-                    if let Some(v) = after {
-                        row["after"] = v.clone();
+                    match (self.at(id, from), self.at(id, to)) {
+                        (Some(i), None) => Some((i, false)),
+                        (None, Some(i)) => Some((i, true)),
+                        _ => None,
                     }
-                    items.push(row);
+                } else {
+                    Some((pos, from < to))
                 }
-                cursor += 1;
-            };
-            if left.len() == 1 && right.len() == 1 {
+            });
+            let (left, right) =
+                delta.clone().fold(
+                    (0usize, 0usize),
+                    |(l, r), (_, add)| {
+                        if add {
+                            (l, r + 1)
+                        } else {
+                            (l + 1, r)
+                        }
+                    },
+                );
+            let pair = left == 1 && right == 1;
+            let size = if pair { 1 } else { left + right };
+            if export && cursor + size > MAX_CHANGE {
+                return Err(invalid());
+            }
+            if pair {
                 changed += 1;
-                emit("changed", Some(left[0]), Some(right[0]));
             } else {
-                removed += left.len();
-                added += right.len();
-                for obj in left {
-                    emit("removed", Some(obj), None);
+                removed += left;
+                added += right;
+            }
+            if !export && (cursor + size <= offset || items.len() == 50) {
+                cursor += size;
+                continue;
+            }
+            let (s, p) = (subject.as_ref(), predicate.as_ref());
+            let mut emit =
+                |kind: &str, before: Option<usize>, after: Option<usize>| -> Result<()> {
+                    if export || (cursor >= offset && items.len() < 50) {
+                        if items.len() >= MAX_CHANGE {
+                            return Err(invalid());
+                        }
+                        let mut row = json!({"kind":kind,"subject":s,"predicate":p});
+                        if let Some(i) = before {
+                            row["before"] = json!(self.rows[i].wire.object);
+                        }
+                        if let Some(i) = after {
+                            row["after"] = json!(self.rows[i].wire.object);
+                        }
+                        remaining = remaining
+                            .checked_sub(serde_json::to_vec(&row).map_err(|_| invalid())?.len())
+                            .ok_or_else(invalid)?;
+                        items.push(row);
+                    }
+                    cursor += 1;
+                    Ok(())
+                };
+            if pair {
+                let mut before = None;
+                let mut after = None;
+                for (i, add) in delta {
+                    if add {
+                        after = Some(i);
+                    } else {
+                        before = Some(i);
+                    }
                 }
-                for obj in right {
-                    emit("added", None, Some(obj));
+                emit("changed", before, after)?;
+            } else {
+                for (i, _) in delta.clone().filter(|(_, add)| !add) {
+                    emit("removed", Some(i), None)?;
+                }
+                for (i, _) in delta.filter(|(_, add)| *add) {
+                    emit("added", None, Some(i))?;
                 }
             }
         }
-        json!({"from":self.hashes[from],"to":self.hashes[to],"counts":{"added":added,"removed":removed,"changed":changed},"items":items,"offset":offset})
+        Ok(
+            json!({"from":self.hashes[from],"to":self.hashes[to],"counts":{"added":added,"removed":removed,"changed":changed},"items":items,"offset":offset}),
+        )
     }
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Query {
+    Reason {
+        base: String,
+        target: String,
+        subject: String,
+        depth: Option<usize>,
+        limit: Option<usize>,
+    },
+    Analytics {
+        base: String,
+        target: String,
+        predicates: Vec<String>,
+        analysis: analytics::Analysis,
+    },
     Memory {
         base: String,
         target: String,
@@ -551,8 +758,18 @@ pub(crate) async fn query(
             "Only impact replay is available during restore".into(),
         ));
     }
+    if let Query::Analytics {
+        analysis,
+        predicates,
+        ..
+    } = &input
+    {
+        analysis.validate(predicates)?;
+    }
     let base = match &input {
-        Query::Resolve { base, .. }
+        Query::Reason { base, .. }
+        | Query::Analytics { base, .. }
+        | Query::Resolve { base, .. }
         | Query::Memory { base, .. }
         | Query::Impact { base, .. }
         | Query::Slice { base, .. }
@@ -562,7 +779,7 @@ pub(crate) async fn query(
         | Query::Lineage { base, .. } => base.clone(),
     };
     let key = state.dag_verifying_key().ok_or_else(invalid)?;
-    let mut index = cache.lock().await;
+    let mut index = cache.lock_owned().await;
     let graph = state.graph.read().await;
     let tips = graph.dag_store().ok_or_else(invalid)?.tips()?;
     if tips.len() != 1 || tips[0].to_hex() != base {
@@ -573,6 +790,41 @@ pub(crate) async fn query(
         return Err(err);
     }
     let mut reply = match input {
+        job @ (Query::Reason { .. } | Query::Analytics { .. }) => {
+            // One projection per writer, including abandoned requests. Do
+            // not hold the graph read lock over a long computation.
+            drop(graph);
+            let result = tokio::task::spawn_blocking(move || match job {
+                Query::Reason {
+                    target,
+                    subject,
+                    depth,
+                    limit,
+                    ..
+                } => index.reason(index.revision(&target)?, &subject, depth, limit),
+                Query::Analytics {
+                    target,
+                    predicates,
+                    analysis,
+                    ..
+                } => index.analyze(index.revision(&target)?, &predicates, analysis),
+                _ => unreachable!("only read-only projections enter this worker"),
+            })
+            .await
+            .map_err(|_| Error::Internal("Studio projection worker failed".into()))??;
+            if state
+                .graph
+                .read()
+                .await
+                .dag_store()
+                .ok_or_else(invalid)?
+                .tips()?
+                != tips
+            {
+                return Err(invalid());
+            }
+            result
+        }
         Query::Memory {
             target,
             subject,
@@ -634,16 +886,15 @@ pub(crate) async fn query(
             if export && offset > 0 {
                 return Err(invalid());
             }
-            index.compare(index.revision(&from)?, index.revision(&to)?, offset, export)
+            index.compare(index.revision(&from)?, index.revision(&to)?, offset, export)?
         }
         Query::Resolve { target, fact, .. } => {
             let rev = index.revision(&target)?;
             let id = identity(&fact)?;
             if index
-                .history
+                .first
                 .get(&id)
-                .and_then(|v| v.first())
-                .is_some_and(|(r, _)| *r <= rev)
+                .is_some_and(|i| index.rows[*i].born <= rev)
             {
                 index.lineage(rev, &id)?
             } else {
@@ -669,6 +920,74 @@ pub(crate) async fn query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_pages_and_reassertions_share_one_sparse_history() {
+        let mut index = Index::default();
+        let append = |index: &mut Index, payload| {
+            let rev = index.hashes.len();
+            index.hashes.push(rev.to_string());
+            index
+                .summaries
+                .push(index.summaries.last().copied().unwrap_or_default());
+            index.change(rev, &payload).unwrap();
+        };
+        let row = |i| TripleInsertPayload {
+            subject: "urn:subject".into(),
+            predicate: "urn:p".into(),
+            object: json!({"node":format!("urn:{i}")}),
+            provenance: None,
+        };
+        append(&mut index, DagPayload::Noop);
+        let n = MAX_CHANGE + 97;
+        append(
+            &mut index,
+            DagPayload::TripleInsert {
+                triples: (0..n).map(row).collect(),
+            },
+        );
+        assert!(index.compare(0, 1, 0, true).is_err());
+        let tail = index.compare(1, 0, n - 2, false).unwrap();
+        assert_eq!(tail["counts"]["removed"], n);
+        assert_eq!(tail["items"].as_array().unwrap().len(), 2);
+        assert_eq!(tail["items"][0]["before"], row(n - 2).object);
+        assert!(index.history.is_empty());
+        assert!(index.all.counts.is_empty());
+        assert_eq!(index.all.ends, vec![(1, n)]);
+        assert_eq!(index.terms.len(), 2);
+        let id = identity(&row(n - 1)).unwrap();
+        let replace = |old: &TripleId, new| DagPayload::Batch {
+            ops: vec![
+                DagPayload::TripleDelete {
+                    triple_ids: vec![old.0],
+                    subjects: vec!["urn:subject".into()],
+                },
+                DagPayload::TripleInsert { triples: vec![new] },
+            ],
+        };
+        append(&mut index, replace(&id, row(n)));
+        let replacement = identity(&row(n)).unwrap();
+        append(&mut index, replace(&replacement, row(n - 1)));
+        for (rev, origin, last) in [(1, "1", &id), (2, "2", &replacement), (3, "3", &id)] {
+            let page = index
+                .frame(rev, Some("urn:subject"), n - 1, Some(512))
+                .unwrap();
+            assert_eq!(page["total"], n);
+            assert_eq!(page["rows"][0]["id"], last.to_hex());
+            assert_eq!(page["rows"][0]["origin"], origin);
+        }
+        assert_eq!(index.lineage(3, &id).unwrap()["total"], 3);
+        assert_eq!(index.lineage(1, &id).unwrap()["total"], 1);
+        assert_eq!(index.compare(1, 3, 0, true).unwrap()["items"], json!([]));
+        let diff = index.compare(1, 2, 0, false).unwrap();
+        assert_eq!(diff["counts"]["changed"], 1);
+        assert_eq!(diff["items"][0]["before"], row(n - 1).object);
+        assert_eq!(diff["items"][0]["after"], row(n).object);
+        assert_eq!(
+            index.compare(0, 3, n - 1, false).unwrap()["items"][0]["after"],
+            row(n - 1).object
+        );
+    }
+
     #[test]
     fn retired_slots_keep_their_historical_ranks() {
         let mut tree = Ranks::default();

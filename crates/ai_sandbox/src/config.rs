@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: Apache-2.0
 
 //! Helpers for creating, reading and writing [`ConductorConfig`]s.
 use std::path::PathBuf;

@@ -2,7 +2,7 @@
 name = "ineru"
 version = "0.7.8"
 description = "Ineru: Neural-inspired memory system for AIngle AI agents"
-license = "Apache-2.0 OR LicenseRef-Commercial"
+license = "MPL-2.0"
 repository = "https://github.com/ApiliumCode/aingle"
 homepage = "https://apilium.com"
 documentation = "https://docs.rs/ineru"

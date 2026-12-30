@@ -2,7 +2,7 @@
 name = "kaneru"
 version = "0.7.3"
 description = "Kaneru: Unified Multi-Agent Execution System for AIngle AI agents"
-license = "Apache-2.0 OR LicenseRef-Commercial"
+license = "MPL-2.0"
 repository = "https://github.com/ApiliumCode/aingle"
 homepage = "https://apilium.com"
 documentation = "https://docs.rs/kaneru"

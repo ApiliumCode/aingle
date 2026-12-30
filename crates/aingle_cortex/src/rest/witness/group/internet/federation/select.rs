@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! SPARQL is evaluated against the selected slices only. No SERVICE,
 // unbounded expressions, paths, dataset clauses or implicit network I/O.

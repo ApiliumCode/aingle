@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Private single-writer transport. This replaces the regular router only on
 //! the dedicated loopback child. There are no prune, arbitrary action or
@@ -38,13 +38,14 @@ mod registry;
 pub(crate) mod temporal;
 
 const MAX_CHANGE: usize = 50_000;
+const MAX_EDITABLE_FACTS: usize = GraphDB::MAX_STUDIO_FACTS;
 
 fn invalid() -> Error {
     Error::InvalidInput("Invalid Studio revision or archive".into())
 }
 
 pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
-    let cache = temporal::Cache::default();
+    let cache = state.studio_temporal.clone();
     let mut routes = Router::new()
         .route("/api/v1/studio/recovery", get(recovery::report))
         .route("/api/v1/triples", get(triples::list_triples))
@@ -134,6 +135,13 @@ async fn commit_with_files(
     registry: &Path,
     policy: Option<&Path>,
 ) -> Result<Json<String>> {
+    // Take locks in the same order as temporal::query. Ordinary imports
+    // have no reserved subjects and need no temporal lookup here.
+    let mut reserved = if change.insert.iter().any(events::reserved_subject) {
+        Some(state.studio_temporal.lock().await)
+    } else {
+        None
+    };
     let mut graph = state.graph.write().await;
     if state
         .witness_group
@@ -150,6 +158,11 @@ async fn commit_with_files(
     if tips.len() != 1
         || tips[0].to_hex() != change.base
         || change.insert.len() + change.remove.len() > MAX_CHANGE
+        || graph
+            .count()
+            .saturating_sub(change.remove.len())
+            .saturating_add(change.insert.len())
+            > MAX_EDITABLE_FACTS
     {
         return Err(invalid());
     }
@@ -157,7 +170,15 @@ async fn commit_with_files(
         .map(|path| policy::Permissions::load(path, &change.actor))
         .transpose()?;
     if !change.insert.is_empty() {
-        events::check_insert(&graph, &change, &key.public_key_hex(), &accounts)?;
+        if let Some(index) = &mut reserved {
+            index.sync_reserved(&graph, &key.verifying_key(), tips[0])?;
+        }
+        events::check_insert(
+            reserved.as_deref(),
+            &change,
+            &key.public_key_hex(),
+            &accounts,
+        )?;
     }
     let mut ops = Vec::new();
     if !change.remove.is_empty() {
@@ -172,7 +193,12 @@ async fn commit_with_files(
             let subject = triple.subject.as_name().ok_or_else(invalid)?;
             events::check_remove(&change.actor.account, subject)?;
             if let Some(permissions) = &permissions {
-                permissions.check(policy::Action::Remove, subject, triple.predicate.as_str())?;
+                permissions.check(
+                    policy::Action::Remove,
+                    subject,
+                    triple.predicate.as_str(),
+                    triple.object.as_node().and_then(|node| node.as_name()),
+                )?;
             }
             subjects.push(subject.to_owned());
             triple_ids.push(*id.as_bytes());
@@ -186,7 +212,12 @@ async fn commit_with_files(
         for t in &change.insert {
             validate_insert(t)?;
             if let Some(permissions) = &permissions {
-                permissions.check(policy::Action::Insert, &t.subject, &t.predicate)?;
+                permissions.check(
+                    policy::Action::Insert,
+                    &t.subject,
+                    &t.predicate,
+                    t.object.get("node").and_then(serde_json::Value::as_str),
+                )?;
             }
         }
         ops.push(DagPayload::TripleInsert {

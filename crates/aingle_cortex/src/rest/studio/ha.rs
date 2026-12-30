@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! A synchronous second Sled volume for the private Studio writer. The standby
 //! commits first. Only the already signed suffix can be replayed after a crash.
@@ -106,7 +106,7 @@ impl Standby {
         if fs::read_to_string(&marker)? != binding || store.is_symlink() {
             return Err(unavailable());
         }
-        let mut graph = GraphDB::sled_with_dag(store.to_str().ok_or_else(invalid)?)?;
+        let mut graph = GraphDB::studio_writer(store.to_str().ok_or_else(invalid)?)?;
         let peer = graph.studio_pair()?;
         if peer.is_some_and(|p| p != (true, id)) || (pin.is_some() && peer.is_none()) {
             return Err(unavailable());

@@ -221,7 +221,7 @@ espup install
 
 ## License
 
-Apache-2.0 - See [LICENSE](../../LICENSE)
+Apache-2.0 - See [LICENSE-APACHE](../../LICENSE-APACHE)
 
 ## Links
 

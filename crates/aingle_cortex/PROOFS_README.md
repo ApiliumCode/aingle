@@ -465,4 +465,4 @@ El sistema está listo para integrarse con el sistema de autenticación de aingl
 
 ## Licencia
 
-Apache-2.0 (igual que aingle_cortex)
+MPL-2.0 (igual que aingle_cortex)

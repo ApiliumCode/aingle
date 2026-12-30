@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! AIngle Minimal Node CLI
 //!
@@ -36,7 +36,7 @@ use std::time::Duration;
 #[command(version, long_version = concat!(
     env!("CARGO_PKG_VERSION"), "\n",
     "Copyright 2019-2026 Apilium Technologies OÜ\n",
-    "License: Apache-2.0 OR Commercial\n",
+    "License: MPL-2.0\n",
     "https://github.com/ApiliumCode/aingle"
 ))]
 #[command(about = "Ultra-light AIngle node for IoT devices (<1MB RAM)", long_about = None)]
@@ -519,7 +519,7 @@ fn print_config(config: &Config) {
 fn show_version() -> Result<()> {
     println!("AIngle Minimal v{}", aingle_minimal::VERSION);
     println!("Copyright 2019-2026 Apilium Technologies OÜ");
-    println!("License: Apache-2.0 OR Commercial");
+    println!("License: MPL-2.0");
     println!("https://github.com/ApiliumCode/aingle");
     println!();
     println!("Build info:");

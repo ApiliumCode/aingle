@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Aggregate pushdown for immutable RDF indexes. Only recognized algebra
 //! shapes can use these operators. Others are sent to the SPARQL evaluator.
@@ -49,6 +49,47 @@ fn distinct_values(db: &Snapshot, ts: &[T], v: &Variable) -> Option<u64> {
         groups.insert(k, ());
     })?;
     Some(groups.len() as u64)
+}
+
+// The join emits keys in PSO/POS order. Within a dictionary shard their
+// ranks are sorted by N-Triples spelling. Only the two endpoints of a
+// group's run in each shard can improve its lexical bounds.
+struct Bounds {
+    low: u32,
+    high: u32,
+    last: u32,
+}
+
+impl Bounds {
+    fn new(id: u32) -> Self {
+        Self {
+            low: id,
+            high: id,
+            last: id,
+        }
+    }
+
+    fn push<'a>(&mut self, id: u32, text: impl Fn(u32) -> &'a str) {
+        debug_assert!(id >= self.last);
+        if id >> 24 != self.last >> 24 {
+            if text(self.last) > text(self.high) {
+                self.high = self.last;
+            }
+            if text(id) < text(self.low) {
+                self.low = id;
+            }
+        }
+        self.last = id;
+    }
+
+    fn finish<'a>(self, text: impl Fn(u32) -> &'a str) -> (u32, u32) {
+        let max = if text(self.last) > text(self.high) {
+            self.last
+        } else {
+            self.high
+        };
+        (self.low, max)
+    }
 }
 
 fn grouped_join(
@@ -160,8 +201,21 @@ fn top(db: &Snapshot, pattern: &G, limit: usize) -> Option<String> {
             if x != s && x != o {
                 return None;
             }
-            for (k, n) in runs(oriented(db, one, v)?) {
-                add(k, n, 0, 0);
+            // The object histogram has the same order and multiplicity as POS.
+            // Retain the scan for subjects and high-cardinality objects.
+            if let Some(histogram) = db
+                .columns
+                .get(&pred(db, one)?)
+                .filter(|_| v == o)
+                .and_then(|col| col.histogram.as_ref())
+            {
+                for &(k, n) in histogram {
+                    add(k, n, 0, 0);
+                }
+            } else {
+                for (k, n) in runs(oriented(db, one, v)?) {
+                    add(k, n, 0, 0);
+                }
             }
         }
         [_, _] if aggregates.len() == 1 || aggregates.len() == 4 => {
@@ -181,21 +235,27 @@ fn top(db: &Snapshot, pattern: &G, limit: usize) -> Option<String> {
                     return None;
                 }
             }
-            let mut groups = FxHashMap::default();
-            grouped_join(db, ts, v, |k, id, n| {
-                let g = groups.entry(k).or_insert((0u64, id, id));
-                g.0 += n;
-                if aggregates.len() > 1 {
-                    if db.text(id) < db.text(g.1) {
-                        g.1 = id;
-                    }
-                    if db.text(id) > db.text(g.2) {
-                        g.2 = id;
-                    }
+            if aggregates.len() == 1 {
+                let mut groups = FxHashMap::default();
+                grouped_join(db, ts, v, |k, _, n| {
+                    *groups.entry(k).or_insert(0u64) += n;
+                })?;
+                for (k, n) in groups {
+                    add(k, n, 0, 0);
                 }
-            })?;
-            for (k, (n, min, max)) in groups {
-                add(k, n, min, max);
+            } else {
+                let mut groups = FxHashMap::default();
+                let text = |id| db.text(id);
+                grouped_join(db, ts, v, |k, id, n| {
+                    let (count, bounds) =
+                        groups.entry(k).or_insert_with(|| (0u64, Bounds::new(id)));
+                    *count += n;
+                    bounds.push(id, text);
+                })?;
+                for (k, (n, bounds)) in groups {
+                    let (min, max) = bounds.finish(text);
+                    add(k, n, min, max);
+                }
             }
         }
         _ => return None,
@@ -305,4 +365,28 @@ pub fn evaluate(db: &Snapshot, query: &Query) -> Option<String> {
     }
     let value = super::literals::evaluate(db, inner, a)?;
     Some(format!("{output}\n{value}\n"))
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::Bounds;
+
+    #[test]
+    fn shard_endpoints_match_full_scan_even_when_ranks_restart() {
+        let dict = [["m", "x", "z"], ["a", "b", "d"], ["c", "t", "y"]];
+        let text = |id: u32| dict[(id >> 24) as usize][(id & 0xffffff) as usize];
+        let ids = [0, 1, 1, 2, 1 << 24, (1 << 24) + 2, 2 << 24, (2 << 24) + 2];
+        for i in 0..ids.len() {
+            let mut bounds = Bounds::new(ids[i]);
+            for &id in &ids[i..] {
+                bounds.push(id, text);
+            }
+            let (low, high) = bounds.finish(text);
+            assert_eq!(text(low), ids[i..].iter().copied().map(text).min().unwrap());
+            assert_eq!(
+                text(high),
+                ids[i..].iter().copied().map(text).max().unwrap()
+            );
+        }
+    }
 }

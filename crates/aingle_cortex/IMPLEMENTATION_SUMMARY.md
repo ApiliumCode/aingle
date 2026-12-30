@@ -344,7 +344,7 @@ cargo doc --open
 
 ## Licencia
 
-Apache-2.0 (igual que aingle_cortex)
+MPL-2.0 (igual que aingle_cortex)
 
 ---
 

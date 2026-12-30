@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 use super::*;
 use aingle_graph::dag::{DagSigningKey, Provenance};
@@ -237,7 +237,6 @@ fn fixture(triples: Vec<TripleInsertPayload>) -> Index {
     index.hashes.push("test".into());
     index.actors.push(None);
     index.summaries.push(Summary::default());
-    index.changes.push(vec![]);
     index
         .change(0, &DagPayload::TripleInsert { triples })
         .unwrap();

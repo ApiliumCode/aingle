@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Build a predicate-partitioned PSO/POS snapshot using bounded external sorting.
 //! Input is the pinned DBLP N-Triples serialization (one space between terms).

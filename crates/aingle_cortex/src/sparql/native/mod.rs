@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Predicate-partitioned RDF projections and exact aggregate operators.
 pub mod aggregate;
@@ -16,11 +16,15 @@ mod path_select;
 #[cfg(feature = "dag")]
 mod route;
 #[cfg(feature = "dag")]
+mod scan_select;
+#[cfg(feature = "dag")]
 mod signature;
 #[cfg(feature = "dag")]
 pub use http::mount;
 #[cfg(feature = "dag")]
-pub(crate) use http::{explore, project, provenance, select, Mount};
+pub(crate) use http::{explore, project, provenance, select, shard_counts, Mount};
+#[cfg(feature = "dag")]
+pub mod federation;
 #[cfg(feature = "dag")]
 mod provenance;
 #[cfg(feature = "dag")]

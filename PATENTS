@@ -1,13 +1,14 @@
-# AIngle — Protected Technologies & Patent Notice
+AIngle Community · Patent notice
 
-Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
+Copyright 2019-2026 Apilium Technologies OÜ.
 
-This file describes the proprietary technologies, algorithms, and
-architectural innovations embodied in AIngle that are protected under
-applicable intellectual property laws. This notice supplements (but
-does not replace) the Apache License 2.0 patent grant in Section 3.
+The patent grants and limitations for covered Community code are set out
+in sections 2.1 and 2.3 of the Mozilla Public License 2.0. See LICENSE.
+The Apache License 2.0 governs its own patent grants for files supplied
+under that license. This notice does not modify any grant or assert that
+a patent has been filed or issued.
 
-## Protected Innovations
+## Technical overview
 
 ### 1. Semantic DAG Architecture
 
@@ -68,14 +69,6 @@ devices, implementing a subset of the AIngle protocol with:
 - Minimal memory footprint graph operations
 - Device capability sharing via semantic descriptors
 - Peer-to-peer sync with gossip protocol
-
-## Patent Status
-
-Apilium Technologies OÜ reserves all rights to seek patent protection
-for the innovations described above in any jurisdiction. The Apache
-License 2.0 patent grant (Section 3) applies only to contributions
-as defined in that license and does not constitute a waiver of patent
-rights for the system-level architectural innovations described herein.
 
 For patent licensing inquiries: legal@apilium.com
 For partnership opportunities: partners@apilium.com

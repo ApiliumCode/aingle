@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! A user's countersignature travels inside the node-signed action. The existing
 //! v1 canonical format and hashes of previously stored actions remain unchanged.
