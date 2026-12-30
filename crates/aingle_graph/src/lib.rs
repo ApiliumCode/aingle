@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! AIngle Graph - Native Semantic GraphDB
 //!
@@ -69,6 +69,7 @@
 //! [org:hospital_xyz] --[located_in]--> "Mexico City"
 //! ```
 
+pub mod analytics;
 pub mod backends;
 #[cfg(feature = "crdt")]
 pub mod crdt;
@@ -346,6 +347,19 @@ impl GraphDB {
         Ok(Self {
             store,
             dag_store: Some(dag::DagStore::with_backend(Box::new(dag_backend))?),
+        })
+    }
+
+    /// Open a linear signed workspace without a second copy of the Studio
+    /// temporal postings. Only signed revision transactions can change rows.
+    /// Generic pattern queries scan Sled. Use temporal pages for browsing.
+    #[cfg(all(feature = "dag-sign", feature = "sled-backend"))]
+    pub fn studio_writer(path: &str) -> Result<Self> {
+        let backend = SledBackend::open(path)?;
+        let log = dag::SledDagBackend::from_db(backend.db())?;
+        Ok(Self {
+            store: GraphStore::studio(backend)?,
+            dag_store: Some(dag::DagStore::open(Box::new(log), true)?),
         })
     }
 

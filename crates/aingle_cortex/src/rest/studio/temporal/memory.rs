@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Public evidence projections over the private, verified temporal index.
 //! Every posting points into the same signed row store as frame and lineage.
@@ -126,11 +126,9 @@ impl<'a> Evidence<'a> {
             // Bound copied data even for a legacy subject containing large literals.
             bytes += wire.subject.len()
                 + wire.predicate.len()
-                + wire
-                    .object
-                    .as_str()
-                    .or_else(|| wire.object["node"].as_str())?
-                    .len()
+                + match &wire.object {
+                    Object::Literal(value) | Object::Node { node: value } => value.len(),
+                }
                 + wire
                     .provenance
                     .as_ref()
@@ -140,7 +138,10 @@ impl<'a> Evidence<'a> {
                 return None;
             }
             if wire.predicate.strip_prefix(PREFIX) == Some("kind") {
-                let value = wire.object.as_str()?;
+                let Object::Literal(value) = &wire.object else {
+                    return None;
+                };
+                let value = value.as_ref();
                 let known = matches!(
                     value,
                     "memory" | "decision" | "action" | "outcome" | "correction" | "fact"
@@ -152,7 +153,7 @@ impl<'a> Evidence<'a> {
                 });
             }
             rows.push(json!({
-                "subject":subject, "predicate":wire.predicate, "object":wire.object,
+                "subject":subject, "predicate":wire.predicate.as_ref(), "object":wire.object,
                 "id":fact.id.to_hex(), "origin":index.hashes[fact.born],
                 "actor":index.actors[fact.born], "source":wire.provenance, "depth":depth
             }));
@@ -194,7 +195,7 @@ impl Index {
         // not cause a second copy of the direct record.
         let related = by_agent
             .rev()
-            .map(|pos| self.rows[pos].wire.subject.as_str())
+            .map(|pos| self.rows[pos].wire.subject.as_ref())
             .filter(|s| *s != subject);
         for node in direct.then_some(subject).into_iter().chain(related) {
             if records.len() == limit {
@@ -243,7 +244,7 @@ impl Index {
                     break 'walk;
                 }
                 let fact = &self.rows[pos];
-                let child = fact.wire.subject.as_str();
+                let child = fact.wire.subject.as_ref();
                 if seen.contains(child) {
                     continue;
                 }

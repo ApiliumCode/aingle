@@ -2,7 +2,7 @@
 name = "aingle_quic"
 version = "0.10.1"
 description = "TLS identities for AIngle QUIC and Raft HTTP transports"
-license = "Apache-2.0 OR LicenseRef-Commercial"
+license = "MPL-2.0"
 repository = "https://github.com/ApiliumCode/aingle"
 authors = ["Apilium Technologies <hello@apilium.com>"]
 edition = "2021"

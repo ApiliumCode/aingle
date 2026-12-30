@@ -36,8 +36,8 @@ info:
     email: hello@apilium.com
     url: https://apilium.com
   license:
-    name: Apache 2.0
-    url: https://www.apache.org/licenses/LICENSE-2.0.html
+    name: MPL-2.0
+    url: https://www.mozilla.org/MPL/2.0/
 
 servers:
   - url: http://localhost:19090

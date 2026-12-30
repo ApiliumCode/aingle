@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Raw storage records captured with bincode 2.0.1 before the codec migration.
 use aingle_graph::{NodeId, Predicate, Triple, Value};

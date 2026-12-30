@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! A dedicated Córtex voter for one signed Studio project. No general graph,
 //! join, remote snapshot install or signing endpoints are mounted here.
@@ -11,7 +11,9 @@ use crate::{
 use aingle_raft::{
     log_store::CortexLogStore,
     network::{AppendReply, CortexNetworkFactory},
-    studio::{StudioCommand, StudioStateMachine},
+    studio::{
+        StateTransfer, StudioCommand, StudioStateMachine, TransferRequest, MAX_TRANSFER_BYTES,
+    },
     CortexNode, CortexRequest, CortexTypeConfig,
 };
 use aingle_wal::WalEntryKind;
@@ -59,6 +61,8 @@ struct Settings {
     token_file: PathBuf,
     secret_file: PathBuf,
     wal_dir: PathBuf,
+    #[serde(default)]
+    online_catch_up: bool,
     tls_ca: Option<String>,
     tls_cert: Option<String>,
     tls_key: Option<String>,
@@ -123,7 +127,7 @@ impl Settings {
         Ok(peers)
     }
 
-    fn transport(&self, token: &str) -> Result<(ClusterConfig, [u8; 32]), Failure> {
+    fn transport(&self, token: &str) -> Result<(ClusterConfig, [u8; 32], StateTransfer), Failure> {
         let secret = credential(&self.secret_file)?;
         if secret == token {
             return Err("Client and inter-voter credentials must differ".into());
@@ -147,6 +151,9 @@ impl Settings {
         checkpoint.update(b"studio-checkpoint-v1");
         checkpoint.update(&self.node_id.to_be_bytes());
         checkpoint.update(&domain);
+        let mut transfer = blake3::Hasher::new_keyed(key.as_bytes());
+        transfer.update(b"studio-state-transfer-v1");
+        transfer.update(&domain);
         Ok((
             ClusterConfig {
                 enabled: true,
@@ -160,6 +167,7 @@ impl Settings {
                 tls_key: self.tls_key.clone(),
             },
             *checkpoint.finalize().as_bytes(),
+            StateTransfer::new(self.node_id, *transfer.finalize().as_bytes())?,
         ))
     }
 
@@ -223,6 +231,8 @@ struct Voter {
     raft: Raft<CortexTypeConfig, Arc<StudioStateMachine>>,
     journal: Arc<StudioStateMachine>,
     membership: Arc<Membership<u64, CortexNode>>,
+    transfer: StateTransfer,
+    exporting: Arc<tokio::sync::Semaphore>,
 }
 
 impl Voter {
@@ -371,6 +381,103 @@ async fn vote(State(v): State<Voter>, body: Bytes) -> Reply<Vec<u8>> {
     serde_json::to_vec(&result).map_err(|_| UNAVAILABLE)
 }
 
+const PULL: &str = "/internal/raft/studio-image";
+
+// Only an authenticated request for this voter's own applied state is
+// accepted. The remote peer cannot submit any journal or membership bytes.
+async fn export_image(State(v): State<Voter>, body: Bytes) -> Reply<Vec<u8>> {
+    let request = input::object(&body, 2048).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let _permit = v.exporting.try_acquire().map_err(|_| UNAVAILABLE)?;
+    v.transfer
+        .export(&v.journal, request, || async {
+            v.confirm()
+                .await
+                .map_err(|_| std::io::ErrorKind::NotConnected.into())
+        })
+        .await
+        .map_err(|_| UNAVAILABLE)
+}
+
+async fn fetch_image(
+    sender: &HttpRaftRpcSender,
+    url: &str,
+    request: TransferRequest,
+    limit: usize,
+) -> Option<Vec<u8>> {
+    let mut response = sender
+        .post(url)
+        .json(&request)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .ok()?;
+    if response.status() != reqwest::StatusCode::OK
+        || response
+            .content_length()
+            .is_some_and(|len| len > limit as u64)
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > limit - bytes.len() {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Some(bytes)
+}
+
+async fn catch_up(
+    cfg: &Settings,
+    sender: &HttpRaftRpcSender,
+    transfer: &StateTransfer,
+    mut store: Arc<CortexLogStore>,
+    mut journal: Arc<StudioStateMachine>,
+) -> Result<u64, Failure> {
+    // Replay the original committed suffix before comparing signed prefixes.
+    // Keep the outer voter directory lock until the new generation is open.
+    openraft::StorageHelper::new(&mut store, &mut journal)
+        .with_id(cfg.node_id)
+        .get_initial_state()
+        .await?;
+    drop(store);
+    let local = Arc::try_unwrap(journal).map_err(|_| "Studio target is still in use")?;
+    let scheme = if cfg.tls_ca.is_some() {
+        "https"
+    } else {
+        "http"
+    };
+    let urls: Vec<_> = cfg
+        .peers()?
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| *i as u64 + 1 != cfg.node_id)
+        .map(|(_, addr)| format!("{scheme}://{addr}{PULL}"))
+        .collect();
+    // Concurrent writes may move one source ahead. Never combine attestations
+    // across attempts, even if an earlier response verified individually.
+    for attempt in 0..4 {
+        if attempt != 0 {
+            // Avoid repeatedly sampling at the same phase of a periodic
+            // writer or the 250 ms heartbeat.
+            tokio::time::sleep(Duration::from_millis(rand::random_range(260..=540))).await;
+        }
+        let nonce = rand::random();
+        let [a, b] = transfer.requests(nonce);
+        let (Some(image), Some(witness)) = tokio::join!(
+            fetch_image(sender, &urls[0], a, MAX_TRANSFER_BYTES),
+            fetch_image(sender, &urls[1], b, 32)
+        ) else {
+            continue;
+        };
+        if let Ok(verified) = transfer.verify(nonce, image, &witness) {
+            return Ok(verified.install(local).await?);
+        }
+    }
+    Err("Studio catch-up requires matching authenticated responses from both live voters".into())
+}
+
 fn protect(router: Router, header: &'static str, key: String, tls: bool) -> Router {
     router.layer(from_fn(move |req: Request, next: Next| {
         let authenticated = req
@@ -419,7 +526,7 @@ impl OfflineConfig {
         private(path)?;
         let cfg: Settings = serde_json::from_slice(&fs::read(path)?)?;
         cfg.peers()?;
-        let (transport, key) = cfg.transport(&credential(&cfg.token_file)?)?;
+        let (transport, key, _) = cfg.transport(&credential(&cfg.token_file)?)?;
         transport.validate()?;
         let auth = transport.secret.ok_or("Missing cluster credential")?;
         Ok(Self { cfg, key, auth })
@@ -486,25 +593,41 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
     let cfg: Settings = serde_json::from_slice(&fs::read(path)?)?;
     let peers = cfg.peers()?;
     let token = credential(&cfg.token_file)?;
-    let (transport, checkpoint_key) = cfg.transport(&token)?;
+    if cfg.online_catch_up && enroll {
+        return Err("Online catch-up requires an existing Studio voter".into());
+    }
+    let (transport, checkpoint_key, transfer) = cfg.transport(&token)?;
     let (sender, tls) = HttpRaftRpcSender::from_config(&transport)?;
     let auth = transport.secret.ok_or("Missing cluster credential")?;
     let listener = TcpListener::bind(peers[cfg.node_id as usize - 1]).await?;
     let local = TcpListener::bind(("127.0.0.1", cfg.api_port)).await?;
-    let (_lock, store) = cfg.open(enroll, &auth, false)?;
+    let (_lock, mut store) = cfg.open(enroll, &auth, false)?;
     let members = member_map(peers);
     let membership = Arc::new(Membership::from(members.clone()));
     store.validate_studio_membership(&membership).await?;
-    let journal = Arc::new(
+    let open_journal = |store: &Arc<CortexLogStore>| {
         StudioStateMachine::open(
-            cfg.project,
-            cfg.signer,
-            cfg.binding,
+            cfg.project.clone(),
+            cfg.signer.clone(),
+            cfg.binding.clone(),
             store.clone(),
             checkpoint_key,
         )
-        .await?,
-    );
+    };
+    let mut journal = Arc::new(open_journal(&store).await?);
+    if cfg.online_catch_up {
+        let index = catch_up(&cfg, &sender, &transfer, store, journal).await?;
+        store = Arc::new(CortexLogStore::open_studio(&cfg.wal_dir.join("log"))?);
+        store.validate_studio_membership(&membership).await?;
+        journal = Arc::new(open_journal(&store).await?);
+        if journal.restored_index() != Some(index) {
+            return Err("Studio catch-up checkpoint did not reopen at the verified index".into());
+        }
+        eprintln!(
+            "Studio voter {} recovered at committed index {index}",
+            cfg.node_id
+        );
+    }
     let raft = Raft::new(
         cfg.node_id,
         Arc::new(openraft::Config {
@@ -529,6 +652,8 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
         raft,
         journal: journal.clone(),
         membership,
+        transfer,
+        exporting: Arc::new(tokio::sync::Semaphore::new(1)),
     };
     let api = Router::new()
         .route("/api/v1/studio/raft/head", get(head))
@@ -544,6 +669,7 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
             post(vote).layer(DefaultBodyLimit::max(8192)),
         )
         .route("/internal/raft/append-entries", post(append))
+        .route(PULL, post(export_image).layer(DefaultBodyLimit::max(2048)))
         .layer(DefaultBodyLimit::max(MAX_APPEND))
         .with_state(v);
     let rpc = protect(rpc, "x-cluster-secret", auth, tls.is_some());

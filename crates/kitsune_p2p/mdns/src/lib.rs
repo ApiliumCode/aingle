@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: Apache-2.0
 
 //! Crate for discovering AIngle peers over MDNS
 //! Works by broadcasting a service named `AI_SERVICE_NAME`

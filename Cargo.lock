@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "aingle_cortex"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "aingle_graph",
  "aingle_ingest",
@@ -141,6 +141,7 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "bytemuck",
+ "clap",
  "core-foundation 0.9.4",
  "curve25519-dalek",
  "dashmap 6.1.0",
@@ -213,10 +214,11 @@ dependencies = [
 
 [[package]]
 name = "aingle_graph"
-version = "0.11.3"
+version = "0.11.4"
 dependencies = [
  "aingle_time",
  "blake3",
+ "clap",
  "criterion",
  "ed25519-dalek",
  "grovedb-bincode",
@@ -249,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "aingle_logic"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "aingle_graph",
  "aingle_time",
@@ -316,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "aingle_raft"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "aingle_graph",
  "aingle_wal",
@@ -325,6 +327,7 @@ dependencies = [
  "futures-util",
  "ineru",
  "openraft",
+ "rand 0.9.5",
  "serde",
  "serde_json",
  "tempfile",

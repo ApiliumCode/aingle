@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Triple write/read business logic shared by REST and MCP.
 
@@ -536,6 +536,19 @@ pub async fn list_triples(
     }
 
     let graph = state.graph.read().await;
+    // The dedicated Studio writer has no namespaces or generic RDF indexes.
+    // Avoid materializing the entire workspace to serve legacy list requests.
+    #[cfg(feature = "dag")]
+    if namespace.is_none() {
+        if let Some((page, total)) = graph.studio_page(&pattern, query.offset, query.limit)? {
+            return Ok(ListTriplesResponse {
+                triples: page.into_iter().map(Into::into).collect(),
+                total,
+                limit: query.limit,
+                offset: query.offset,
+            });
+        }
+    }
     let triples = graph.find(pattern)?;
 
     // Filter by namespace if present

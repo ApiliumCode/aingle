@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/ApiliumCode/aingle/actions/workflows/ci.yml"><img src="https://github.com/ApiliumCode/aingle/actions/workflows/ci.yml/badge.svg" alt="Build Status"></a>
-  <a href="../LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MPL--2.0-blue.svg" alt="MPL-2.0"></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.70%2B-orange.svg" alt="Rust"></a>
 </p>
 
@@ -186,7 +186,7 @@ espflash flash target/xtensa-esp32-espidf/release/esp32-ble-node
 
 ## License
 
-Apache 2.0 - See [LICENSE](../LICENSE)
+[Mozilla Public License 2.0](LICENSE).
 
 ## Links
 

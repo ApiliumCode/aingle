@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: Apache-2.0
 
 /// A shrinkwrapped type with a Drop impl provided as a simple closure
 #[derive(shrinkwraprs::Shrinkwrap)]

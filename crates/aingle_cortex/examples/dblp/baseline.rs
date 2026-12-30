@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Profile the shipping GraphDB on the same prefix as the snapshot.
 use aingle_cortex::sparql::{execute_query, parse_sparql};

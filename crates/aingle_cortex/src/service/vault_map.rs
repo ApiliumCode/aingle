@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Vault Map: a deterministic, offline map + navigation manual derived from the
 //! semantic graph (links/tags/types) and neural embeddings (semantic topics).

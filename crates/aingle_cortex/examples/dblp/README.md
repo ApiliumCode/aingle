@@ -98,6 +98,8 @@ export RAYON_NUM_THREADS=6
 python "$RUNNER" "$SERVER" full "$DIGEST" results --node bench-node --connection persistent
 python "$RUNNER" "$SERVER" full "$DIGEST" control --node bench-node --connection close \
   --reference results/checksums.json --trusted-key "$PUBLIC_KEY"
+python "$RUNNER" "$SERVER" full "$DIGEST" grouped --node bench-node --connection grouped \
+  --reference results/checksums.json --trusted-key "$PUBLIC_KEY"
 ```
 
 The expected cardinality is 561,477,456 distinct triples and 90 predicates.
@@ -121,7 +123,7 @@ local node's trusted provisioning record. Without `--trusted-key` the runner
 uses the signing key printed in the local child process log. This bootstrap
 is intended only for a new local benchmark node.
 
-Each pass starts one curl process. An authenticated GET of the signed
+In persistent and close modes each pass starts one curl process. An authenticated GET of the signed
 registration primes its connection. The driver requires zero new connections
 on every persistent SELECT and one on every control SELECT. The same 105
 queries run in the same order in both modes. The driver checks the action
@@ -129,6 +131,12 @@ hash, index digest, byte count and response SHA-256 on every pass and runs
 the offline verifier outside the timing window. The optional reference
 maps query names to SHA-256 digests of the exact TSV bytes. Ordering changes
 can change the checksum even when answers are semantically equivalent.
+
+In grouped mode each query is warmed once and repeated immediately with
+a fresh curl process for every request. The runner verifies the registration
+before and after the entire run and checks each response against the
+same action and digest. Only the last TSV body is retained. Compare results
+using the same client, mode, hardware, corpus and cache policy.
 
 `transport.tsv` records connection counts and time to first byte.
 `proof.json` holds the signed receipt. Each request includes parsing, execution,

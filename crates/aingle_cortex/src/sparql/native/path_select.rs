@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Follow two forward PSO ranges from a fixed resource without building a
 //! hash join over all second-hop edges. Leave other algebra to the evaluator.

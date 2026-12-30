@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -305,6 +305,20 @@ async fn shared_links_require_one_immutable_operator_approval() {
         .object = json!("0".repeat(128));
     denied(w.submit("connect", &connector, &forged, &[]).await);
     w.submit("connect", &connector, &bank, &[]).await.unwrap();
+    // A forged proposal never reserves the subject. A successful write
+    // must reserve it even for a different, valid producer-signed body.
+    let changed = event(
+        "bank",
+        "transfers",
+        1,
+        "paidBy",
+        &target.replace(&"b".repeat(64), &"d".repeat(64)),
+    );
+    denied(w.submit("connect", &connector, &changed, &[]).await);
+    // Cold start with no materialized postings. Rebuild both the write-once
+    // check and the grant from the verified tip, then authorize the other side.
+    *w.state.studio_temporal.lock().await = temporal::Index::default();
+    denied(w.submit("connect", &connector, &changed, &[]).await);
     w.submit(
         "connect",
         &connector,

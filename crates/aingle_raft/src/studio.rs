@@ -1,11 +1,13 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! One Studio project per Raft group. Restore an authenticated local
 //! checkpoint before OpenRaft replays the remaining committed log entries.
-//! Only a stopped, agreeing group may compact the WAL. Keep all signed records.
+//! A returning voter may also pull a verified image from both live peers.
+//! Keep all signed records and never accept a generic snapshot push.
 
 mod checkpoint;
+pub use checkpoint::transfer::{StateTransfer, TransferRequest, MAX_TRANSFER_BYTES};
 
 use crate::{CortexResponse, CortexTypeConfig as C};
 use aingle_graph::{
@@ -1052,7 +1054,7 @@ mod tests {
         }
     }
 
-    async fn stopped(path: &std::path::Path, pending: bool) -> StudioStateMachine {
+    async fn enrolled(path: &std::path::Path) -> (Arc<CortexLogStore>, Arc<StudioStateMachine>) {
         let mut log = Arc::new(CortexLogStore::open_studio(path).unwrap());
         let mut sm = durable(&log).await.unwrap();
         let vote = openraft::alias::VoteOf::<C>::new_committed(1, 1);
@@ -1071,6 +1073,11 @@ mod tests {
         sm.apply(futures_util::stream::iter([Ok((entry, None))]))
             .await
             .unwrap();
+        (log, sm)
+    }
+
+    async fn stopped(path: &std::path::Path, pending: bool) -> StudioStateMachine {
+        let (mut log, mut sm) = enrolled(path).await;
         let signed = revision(&genesis(), 1, true);
         for op in [
             init(&signed, 2),
@@ -1085,6 +1092,296 @@ mod tests {
             commit(&mut log, &mut sm, Some(op)).await;
         }
         Arc::try_unwrap(sm).ok().unwrap()
+    }
+
+    #[tokio::test]
+    async fn online_transfer_requires_distinct_fresh_agreeing_sources_and_a_quorum_read() {
+        let dirs = [(); 3].map(|_| tempfile::tempdir().unwrap());
+        let [a, b, c] = dirs.each_ref().map(|dir| dir.path());
+        let leader = stopped(a, true).await;
+        let follower = stopped(b, true).await;
+        let divergent = stopped(c, false).await;
+        let key = rand::random();
+        let peer = |id| StateTransfer::new(id, key).unwrap();
+        let target = peer(3);
+        let nonce = rand::random();
+        let [a, b] = target.requests(nonce);
+        assert!(peer(1)
+            .export(&leader, a, || async {
+                Err(io::ErrorKind::NotConnected.into())
+            })
+            .await
+            .is_err());
+        assert!(peer(1)
+            .export(&leader, b, || async { Ok(()) })
+            .await
+            .is_err());
+        let [a, _] = target.requests(nonce);
+        assert!(StateTransfer::new(1, rand::random())
+            .unwrap()
+            .export(&leader, a, || async { Ok(()) })
+            .await
+            .is_err());
+        let [a, b] = target.requests(nonce);
+        let image = peer(1)
+            .export(&leader, a, || async { Ok(()) })
+            .await
+            .unwrap();
+        let witness = peer(2)
+            .export(&follower, b, || async { Ok(()) })
+            .await
+            .unwrap();
+        let [_, b] = target.requests(nonce);
+        let other = peer(2)
+            .export(&divergent, b, || async { Ok(()) })
+            .await
+            .unwrap();
+        for invalid in [&[][..], &other, &image[image.len() - 32..], &witness[1..]] {
+            assert!(target.verify(nonce, image.clone(), invalid).is_err());
+        }
+        assert!(target
+            .verify(rand::random(), image.clone(), &witness)
+            .is_err());
+        assert!(peer(2).verify(nonce, image.clone(), &witness).is_err());
+        let mut modified = image.clone();
+        modified[0] ^= 1;
+        assert!(target.verify(nonce, modified, &witness).is_err());
+        // Even genuine, identical images cannot replace the same log index.
+        let stale = target.verify(nonce, image.clone(), &witness).unwrap();
+        assert!(stale.install(divergent).await.is_err());
+        assert!(!c.join("raft-generation-1").exists());
+        assert!(target
+            .verify(nonce, image, &witness)
+            .unwrap()
+            .install(follower)
+            .await
+            .is_err());
+        assert!(!dirs[1].path().join("raft-generation-1").exists());
+    }
+
+    #[tokio::test]
+    async fn online_transfer_retries_a_write_between_reads_without_mixing_attempts() {
+        let dirs = [(); 3].map(|_| tempfile::tempdir().unwrap());
+        let [a, b, c] = dirs.each_ref().map(|dir| dir.path());
+        let mut first = Arc::new(stopped(a, false).await);
+        let mut second = Arc::new(stopped(b, false).await);
+        let local = stopped(c, false).await;
+        let key = rand::random();
+        let peer = |id| StateTransfer::new(id, key).unwrap();
+        let nonce = rand::random();
+        let [a, b] = peer(3).requests(nonce);
+        let before = peer(1)
+            .export(&first, a, || async { Ok(()) })
+            .await
+            .unwrap();
+        // Both stores now commit the same command, after just one read.
+        for sm in [&mut first, &mut second] {
+            let mut store = sm.persistence.as_ref().unwrap().log.clone();
+            commit(&mut store, sm, Some(reserved("reserve"))).await;
+        }
+        let after = peer(2)
+            .export(&second, b, || async { Ok(()) })
+            .await
+            .unwrap();
+        assert!(peer(3).verify(nonce, before, &after).is_err());
+        assert!(!c.join("raft-generation-1").exists());
+
+        let nonce = rand::random();
+        let [a, b] = peer(3).requests(nonce);
+        let image = peer(1)
+            .export(&first, a, || async {
+                // A later commit during the barrier must not invalidate an
+                // already committed image both peers captured before that write.
+                let mut sm = first.clone();
+                let mut store = sm.persistence.as_ref().unwrap().log.clone();
+                let mut release = reserved("recover");
+                release["record"] = Value::Null;
+                commit(&mut store, &mut sm, Some(release)).await;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let witness = peer(2)
+            .export(&second, b, || async { Ok(()) })
+            .await
+            .unwrap();
+        assert!(peer(3).verify(nonce, image.clone(), &after).is_err());
+        let verified = peer(3).verify(nonce, image, &witness).unwrap();
+        assert_eq!(verified.install(local).await.unwrap(), 5);
+        let store = Arc::new(CortexLogStore::open_studio(c).unwrap());
+        let restored = durable(&store).await.unwrap();
+        assert_eq!(restored.head().await["reservation"], "b".repeat(64));
+        assert!(first.head().await["reservation"].is_null());
+    }
+
+    #[tokio::test]
+    async fn online_transfer_rejects_bad_signatures_newer_local_votes_and_failed_publication() {
+        let dirs = [(); 3].map(|_| tempfile::tempdir().unwrap());
+        let [a, b, c] = dirs.each_ref().map(|dir| dir.path());
+        let mut first = Arc::new(stopped(a, false).await);
+        let mut second = Arc::new(stopped(b, false).await);
+        let local = stopped(c, false).await;
+        for sm in [&mut first, &mut second] {
+            let mut store = sm.persistence.as_ref().unwrap().log.clone();
+            commit(&mut store, sm, Some(reserved("reserve"))).await;
+        }
+        let transfer = async || {
+            let key = rand::random();
+            let voter = |n| StateTransfer::new(n, key).unwrap();
+            let nonce = rand::random();
+            let [a, b] = voter(3).requests(nonce);
+            let image = voter(1)
+                .export(&first, a, || async { Ok(()) })
+                .await
+                .unwrap();
+            let witness = voter(2)
+                .export(&second, b, || async { Ok(()) })
+                .await
+                .unwrap();
+            voter(3).verify(nonce, image, &witness).unwrap()
+        };
+        let reopen = || async {
+            let mut store = Arc::new(CortexLogStore::open_studio(c).unwrap());
+            let mut sm = durable(&store).await.unwrap();
+            StorageHelper::new(&mut store, &mut sm)
+                .with_id(3)
+                .get_initial_state()
+                .await
+                .unwrap();
+            Arc::try_unwrap(sm).ok().unwrap()
+        };
+        let manifest = c.join("raft_studio.json");
+        let original = std::fs::read(&manifest).unwrap();
+        let block = c.join("raft_studio.tmp");
+        std::fs::create_dir(&block).unwrap();
+        assert!(transfer().await.install(local).await.is_err());
+        assert_eq!(std::fs::read(&manifest).unwrap(), original);
+        std::fs::remove_dir(&block).unwrap();
+        let local = reopen().await;
+        assert!(local.head().await["reservation"].is_null());
+        let mut store = local.persistence.as_ref().unwrap().log.clone();
+        store
+            .save_vote(&openraft::alias::VoteOf::<C>::new(2, 3))
+            .await
+            .unwrap();
+        drop(store);
+        assert!(transfer().await.install(local).await.is_err());
+        // Simulate two authenticated but corrupted in-memory projections.
+        for sm in [&first, &second] {
+            let mut j = sm.journal.write().await;
+            let mut record: Record =
+                serde_json::from_slice(&serde_json::to_vec(&j.records[1]).unwrap()).unwrap();
+            record.action.signature = None;
+            j.records[1] = Arc::new(record);
+        }
+        let err = transfer().await.install(reopen().await).await.unwrap_err();
+        assert!(err.to_string().contains("signature"));
+        assert!(reopen().await.head().await["reservation"].is_null());
+    }
+
+    #[tokio::test]
+    async fn online_transfer_cannot_reclassify_post_claim_actions_as_legacy_imports() {
+        let dirs = [(); 3].map(|_| tempfile::tempdir().unwrap());
+        let [a, b, c] = dirs.each_ref().map(|dir| dir.path());
+        let mut sources = Vec::new();
+        let legacy = revision(&genesis(), 1, false);
+        for path in [a, b] {
+            // Both peers represent a valid, but different, initial import.
+            let (mut log, mut sm) = enrolled(path).await;
+            for op in [
+                init(&legacy, 2),
+                json!({"op":"import","record":record(&legacy)}),
+                claim(),
+                reserved("reserve"),
+            ] {
+                commit(&mut log, &mut sm, Some(op)).await;
+            }
+            sources.push(sm);
+        }
+        let (mut log, mut local) = enrolled(c).await;
+        commit(&mut log, &mut local, Some(init(&genesis(), 1))).await;
+        commit(&mut log, &mut local, Some(claim())).await;
+        drop(log);
+        let local = Arc::try_unwrap(local).ok().unwrap();
+        let key = rand::random();
+        let peer = |id| StateTransfer::new(id, key).unwrap();
+        let nonce = rand::random();
+        let [a, b] = peer(3).requests(nonce);
+        let image = peer(1)
+            .export(&sources[0], a, || async { Ok(()) })
+            .await
+            .unwrap();
+        let witness = peer(2)
+            .export(&sources[1], b, || async { Ok(()) })
+            .await
+            .unwrap();
+        let transfer = peer(3).verify(nonce, image, &witness).unwrap();
+        assert!(transfer.install(local).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn online_transfer_advances_an_enrolled_voter_and_keeps_pending_reservation() {
+        let dirs = [(); 3].map(|_| tempfile::tempdir().unwrap());
+        let [a, b, c] = dirs.each_ref().map(|dir| dir.path());
+        let mut first = Arc::new(stopped(a, false).await);
+        let mut second = Arc::new(stopped(b, false).await);
+        let local = stopped(c, false).await;
+        for sm in [&mut first, &mut second] {
+            let mut store = sm.persistence.as_ref().unwrap().log.clone();
+            commit(&mut store, sm, Some(reserved("reserve"))).await;
+        }
+        let original = first.record(2).await.unwrap();
+        let key = rand::random();
+        let target = StateTransfer::new(3, key).unwrap();
+        let nonce = rand::random();
+        let [a, b] = target.requests(nonce);
+        let image = StateTransfer::new(1, key)
+            .unwrap()
+            .export(&first, a, || async { Ok(()) })
+            .await
+            .unwrap();
+        let witness = StateTransfer::new(2, key)
+            .unwrap()
+            .export(&second, b, || async { panic!("follower barrier") })
+            .await
+            .unwrap();
+        assert_eq!(witness.len(), 32);
+        let transfer = target.verify(nonce, image, &witness).unwrap();
+        let index = transfer.install(local).await.unwrap();
+        assert_eq!(index, 5);
+        let mut store = Arc::new(CortexLogStore::open_studio(c).unwrap());
+        let mut sm = durable(&store).await.unwrap();
+        assert_eq!(sm.restored_index(), Some(5));
+        assert_eq!(sm.record(2).await.unwrap(), original);
+        assert_eq!(sm.head().await["reservation"], "b".repeat(64));
+        assert!(!send(&sm, claim()).await);
+        let mut release = reserved("recover");
+        release["record"] = Value::Null;
+        let entry = EntryOf::<C>::new_normal(
+            openraft::LogId::new(CommittedLeaderId::new(1, 1), 6),
+            CortexRequest {
+                kind: command(&sm, release).await,
+            },
+        );
+        store
+            .append([entry.clone()], IOFlushed::noop())
+            .await
+            .unwrap();
+        store.save_committed(Some(entry.log_id)).await.unwrap();
+        sm.apply(futures_util::stream::iter([Ok((entry, None))]))
+            .await
+            .unwrap();
+        assert!(sm.head().await["reservation"].is_null());
+        drop((store, sm));
+        let mut store = Arc::new(CortexLogStore::open_studio(c).unwrap());
+        let mut sm = durable(&store).await.unwrap();
+        StorageHelper::new(&mut store, &mut sm)
+            .with_id(3)
+            .get_initial_state()
+            .await
+            .unwrap();
+        assert!(sm.head().await["reservation"].is_null());
+        assert_eq!(sm.record(2).await.unwrap(), original);
     }
 
     #[tokio::test]

@@ -51,6 +51,9 @@ RUN mkdir -p /app/data /app/config && chown -R aingle:aingle /app
 
 WORKDIR /app
 
+# This historical image builds the excluded Apache-2.0 CLI tools.
+COPY LICENSE-APACHE NOTICE /usr/share/doc/aingle/
+
 # Copy binaries from builder
 COPY --from=builder /app/target/release/aingle /usr/local/bin/
 COPY --from=builder /app/target/release/ai /usr/local/bin/
