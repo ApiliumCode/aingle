@@ -38,7 +38,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsodium-dev libssl-dev pkg-config protobuf-compiler
       - name: Verify Community licenses
-        run: python3 scripts/check_community_licenses.py
+        run: |
+          python3 scripts/check_community_licenses.py
+          python3 scripts/package_notices.py --check
       - name: Check release version
         env:
           REQUESTED: ${{ inputs.version || github.ref_name }}
@@ -143,7 +145,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp LICENSE NOTICE LICENSE-APACHE PATENTS dist/
+          cp LICENSE NOTICE LICENSE-APACHE PATENTS THIRD-PARTY-NOTICES.txt dist/
           printf '%s\n' "https://github.com/ApiliumCode/aingle/archive/${GITHUB_SHA}.tar.gz" > dist/SOURCE.txt
 
       - name: Create archives (Unix)
@@ -152,8 +154,8 @@ jobs:
           cp target/${{ matrix.target }}/release/aingle-minimal dist/${{ matrix.name }}
           cp target/${{ matrix.target }}/release/aingle-cortex dist/${{ matrix.cortex_name }}
           cd dist
-          tar -czvf ${{ matrix.name }}.tar.gz ${{ matrix.name }} LICENSE NOTICE LICENSE-APACHE PATENTS SOURCE.txt
-          tar -czvf ${{ matrix.cortex_name }}.tar.gz ${{ matrix.cortex_name }} LICENSE NOTICE LICENSE-APACHE PATENTS SOURCE.txt
+          tar -czvf ${{ matrix.name }}.tar.gz ${{ matrix.name }} LICENSE NOTICE LICENSE-APACHE PATENTS THIRD-PARTY-NOTICES.txt SOURCE.txt
+          tar -czvf ${{ matrix.cortex_name }}.tar.gz ${{ matrix.cortex_name }} LICENSE NOTICE LICENSE-APACHE PATENTS THIRD-PARTY-NOTICES.txt SOURCE.txt
 
       - name: Create archives (Windows)
         if: runner.os == 'Windows'
@@ -161,8 +163,8 @@ jobs:
           copy target\${{ matrix.target }}\release\aingle-minimal.exe dist\${{ matrix.name }}
           copy target\${{ matrix.target }}\release\aingle-cortex.exe dist\${{ matrix.cortex_name }}
           cd dist
-          7z a -tzip ${{ matrix.name }}.zip ${{ matrix.name }} LICENSE NOTICE LICENSE-APACHE PATENTS SOURCE.txt
-          7z a -tzip ${{ matrix.cortex_name }}.zip ${{ matrix.cortex_name }} LICENSE NOTICE LICENSE-APACHE PATENTS SOURCE.txt
+          7z a -tzip ${{ matrix.name }}.zip ${{ matrix.name }} LICENSE NOTICE LICENSE-APACHE PATENTS THIRD-PARTY-NOTICES.txt SOURCE.txt
+          7z a -tzip ${{ matrix.cortex_name }}.zip ${{ matrix.cortex_name }} LICENSE NOTICE LICENSE-APACHE PATENTS THIRD-PARTY-NOTICES.txt SOURCE.txt
 
       - name: Upload aingle-minimal artifact
         uses: actions/upload-artifact@v7

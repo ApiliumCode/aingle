@@ -40,7 +40,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
       - run: python3 scripts/check_community_licenses.py
+      - run: python3 scripts/package_notices.py --check
 
   # MSRV (Minimum Supported Rust Version) check
   msrv:
@@ -523,7 +527,7 @@ jobs:
   ci-success:
     name: CI Success
     runs-on: ubuntu-latest
-    needs: [msrv, fmt, clippy, build, test, test-features, docs, feature-check, security-audit, legacy-runtime]
+    needs: [community-license, msrv, fmt, clippy, build, test, test-features, docs, feature-check, security-audit, legacy-runtime]
     if: always()
     steps:
       - name: Check all jobs passed
@@ -546,6 +550,11 @@ jobs:
 
           if [ "${{ needs.legacy-runtime.result }}" != "success" ]; then
             echo "::error::Standalone runtime checks failed"
+            exit 1
+          fi
+
+          if [ "${{ needs.community-license.result }}" != "success" ]; then
+            echo "::error::Community license or third-party notice check failed"
             exit 1
           fi
 

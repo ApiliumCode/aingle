@@ -1,2 +1,4 @@
 /LICENSE text eol=lf whitespace=-blank-at-eol
 /crates/*/LICENSE text eol=lf whitespace=-blank-at-eol
+/THIRD-PARTY-NOTICES.txt text eol=lf
+/scripts/upstream-notices/*.txt text eol=lf

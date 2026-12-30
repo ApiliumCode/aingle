@@ -627,6 +627,8 @@ Community code, including its Raft implementation, remains under the MPL.
 The standalone examples, excluded legacy crates and Lair migration tool retain the [Apache 2.0](LICENSE-APACHE) option.
 The standalone SDKs use Apache 2.0. Third-party code and earlier releases retain their own licenses.
 See [NOTICE](NOTICE) for scope, trademarks and source access.
+Official binary archives also include [Rust dependency notices](THIRD-PARTY-NOTICES.txt).
+After changing a release dependency, run `python3 scripts/package_notices.py` and review any new terms before distributing binaries.
 
 ---
 

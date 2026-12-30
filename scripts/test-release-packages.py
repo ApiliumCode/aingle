@@ -23,7 +23,7 @@ class ReleasePackages(unittest.TestCase):
                     if line.strip().startswith(("tar -czvf", "7z a -tzip"))]
         self.assertEqual(len(commands), 4)
         for command in commands:
-            for name in ("LICENSE", "NOTICE", "LICENSE-APACHE", "PATENTS", "SOURCE.txt"):
+            for name in ("LICENSE", "NOTICE", "LICENSE-APACHE", "PATENTS", "THIRD-PARTY-NOTICES.txt", "SOURCE.txt"):
                 self.assertIn(name, command.split())
 
     def test_distribution_requires_intact_community_notices(self):
