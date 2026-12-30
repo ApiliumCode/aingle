@@ -23,7 +23,7 @@ fn invalid() -> Error {
     Error::BadRequest("Invalid Raft message".into())
 }
 
-fn object<T: DeserializeOwned>(body: &[u8], limit: usize) -> Result<T, Error> {
+pub(crate) fn object<T: DeserializeOwned>(body: &[u8], limit: usize) -> Result<T, Error> {
     if body.len() > limit || body.trim_ascii_start().first() != Some(&b'{') {
         return Err(invalid());
     }
@@ -34,7 +34,7 @@ fn object<T: DeserializeOwned>(body: &[u8], limit: usize) -> Result<T, Error> {
         .map_err(|_| invalid())
 }
 
-pub(super) fn vote(body: &[u8]) -> Result<VoteRequest<C>, Error> {
+pub(crate) fn vote(body: &[u8]) -> Result<VoteRequest<C>, Error> {
     let Ballot {
         vote,
         last_log_id,
@@ -63,12 +63,16 @@ struct Append {
 }
 
 pub(super) fn append(body: &[u8]) -> Result<AppendEntriesRequest<C>, Error> {
+    bounded_append(body, MIB)
+}
+
+pub(crate) fn bounded_append(body: &[u8], limit: usize) -> Result<AppendEntriesRequest<C>, Error> {
     let Append {
         vote,
         prev_log_id,
         entries,
         leader_commit,
-    } = object(body, MIB)?;
+    } = object(body, limit)?;
     let term = vote.leader_id.term;
     if [prev_log_id, leader_commit]
         .into_iter()

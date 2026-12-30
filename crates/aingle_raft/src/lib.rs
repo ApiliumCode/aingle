@@ -11,6 +11,8 @@ pub mod log_store;
 pub mod network;
 pub mod snapshot_builder;
 pub mod state_machine;
+#[cfg(feature = "dag")]
+pub mod studio;
 pub mod types;
 
 pub use consistency::ConsistencyLevel;

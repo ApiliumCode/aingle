@@ -10,6 +10,39 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args_os().collect();
+    if args
+        .iter()
+        .any(|a| a.to_string_lossy().starts_with("--studio-raft-") && a != "--studio-raft-init")
+    {
+        #[cfg(feature = "dag")]
+        if args.len() == 5
+            && (args[1] == "--studio-raft-compact" || args[1] == "--studio-raft-replace-fenced")
+        {
+            return aingle_cortex::studio_raft::offline(
+                [&args[2], &args[3], &args[4]].map(std::path::Path::new),
+                args[1] == "--studio-raft-replace-fenced",
+            )
+            .await;
+        }
+        return Err(
+            "Use --studio-raft-compact or --studio-raft-replace-fenced TARGET PEER_A PEER_B".into(),
+        );
+    }
+    if args
+        .iter()
+        .any(|a| a == "--studio-raft" || a == "--studio-raft-init")
+    {
+        #[cfg(feature = "dag")]
+        if args.len() == 3 && (args[1] == "--studio-raft" || args[1] == "--studio-raft-init") {
+            return aingle_cortex::studio_raft::serve(
+                std::path::Path::new(&args[2]),
+                args[1] == "--studio-raft-init",
+            )
+            .await;
+        }
+        return Err("Use a DAG build with --studio-raft[-init] CONFIG and no other options".into());
+    }
     // In MCP mode, stdout is reserved for the JSON-RPC stream, so all logging
     // must be redirected to stderr. Detect the flag before subscriber init.
     let mcp_mode = std::env::args().any(|a| a == "--mcp");
@@ -253,6 +286,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         cfg
     };
+
+    if std::env::var_os("AINGLE_STUDIO_STANDBY").is_some()
+        && (!cfg!(feature = "dag")
+            || config.host != "127.0.0.1"
+            || config.db_path.as_deref().is_none_or(|p| p == ":memory:")
+            || std::env::var("AINGLE_STUDIO_TOKEN").map_or(true, |s| s.len() < 32)
+            || std::env::var_os("AINGLE_STUDIO_RESTORE_KEY").is_some()
+            || std::env::var_os("AINGLE_WITNESS_DIR").is_some()
+            || args.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "--p2p" | "--cluster" | "--mcp" | "--native-index"
+                )
+            }))
+    {
+        return Err("Studio standby requires a dedicated persistent loopback writer".into());
+    }
 
     if group_path.is_some()
         && (config.host != "127.0.0.1"

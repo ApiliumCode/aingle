@@ -34,6 +34,10 @@ impl WalSegment {
             .write(true)
             .truncate(true)
             .open(&path)?;
+        // A later checkpoint may reference this segment immediately. The
+        // directory entry must be durable before that checkpoint is published.
+        #[cfg(unix)]
+        File::open(dir)?.sync_all()?;
         Ok(Self {
             path,
             file: BufWriter::new(file),
@@ -85,7 +89,9 @@ impl WalSegment {
     pub fn append(&mut self, entry: &WalEntry) -> io::Result<()> {
         let payload =
             serde_json::to_vec(entry).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let len = payload.len() as u32;
+        let len = u32::try_from(payload.len()).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "WAL entry exceeds frame size")
+        })?;
         self.file.write_all(&len.to_be_bytes())?;
         self.file.write_all(&payload)?;
         self.size_bytes += 4 + payload.len() as u64;
@@ -127,29 +133,29 @@ impl WalSegment {
 
 /// Read all entries from a segment file.
 pub fn read_entries_from_path(path: &Path) -> io::Result<Vec<WalEntry>> {
+    read_prefix(path, u64::MAX).map(|(entries, _)| entries)
+}
+
+/// Read at most `limit` complete frames and return the byte offset after them.
+/// A durable external checkpoint can exclude a partially written final batch.
+pub fn read_prefix(path: &Path, limit: u64) -> io::Result<(Vec<WalEntry>, u64)> {
     let file = File::open(path)?;
     let file_len = file.metadata()?.len();
-    if file_len == 0 {
-        return Ok(Vec::new());
-    }
     let mut reader = BufReader::new(file);
     let mut entries = Vec::new();
     let mut pos = 0u64;
 
-    loop {
-        if pos >= file_len {
-            break;
-        }
-
+    while pos < file_len && (entries.len() as u64) < limit {
         let mut len_buf = [0u8; 4];
-        match reader.read_exact(&mut len_buf) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(e),
-        }
+        reader.read_exact(&mut len_buf)?;
         let len = u32::from_be_bytes(len_buf) as usize;
         pos += 4;
-
+        if pos > file_len || len as u64 > file_len - pos {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "incomplete WAL frame",
+            ));
+        }
         let mut payload = vec![0u8; len];
         reader.read_exact(&mut payload)?;
         pos += len as u64;
@@ -159,14 +165,15 @@ pub fn read_entries_from_path(path: &Path) -> io::Result<Vec<WalEntry>> {
         entries.push(entry);
     }
 
-    Ok(entries)
+    Ok((entries, pos))
 }
 
 /// List all segment files in a directory, sorted by first_seq.
 pub fn list_segments(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut segments: Vec<PathBuf> = std::fs::read_dir(dir)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
+        .map(|e| e.map(|e| e.path()))
+        .collect::<io::Result<Vec<_>>>()?
+        .into_iter()
         .filter(|p| {
             p.extension().map(|e| e == "seg").unwrap_or(false)
                 && p.file_name()
@@ -211,6 +218,14 @@ mod tests {
             prev_hash,
             hash,
         }
+    }
+
+    #[test]
+    fn incomplete_length_header_is_not_a_valid_end_of_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wal-0000000000000000.seg");
+        std::fs::write(&path, [0, 0]).unwrap();
+        assert!(read_entries_from_path(&path).is_err());
     }
 
     #[test]

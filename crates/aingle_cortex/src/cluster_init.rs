@@ -443,6 +443,23 @@ pub async fn ensure_dag_ready(state: &mut crate::state::AppState, db_path: Optio
         }
     }
 
+    let standby = std::env::var_os("AINGLE_STUDIO_STANDBY").map(std::path::PathBuf::from);
+    let pairing = state
+        .graph
+        .read()
+        .await
+        .studio_pair()
+        .expect("Invalid Studio pairing");
+    if let Some((replica, _)) = pairing {
+        assert!(
+            !replica
+                && standby.is_some()
+                && std::env::var_os("AINGLE_STUDIO_TOKEN").is_some()
+                && std::env::var_os("AINGLE_STUDIO_RESTORE_KEY").is_none(),
+            "An enrolled Studio graph requires its original writer and standby"
+        );
+    }
+
     // Set DAG author from cluster node ID (no-op when not in cluster mode).
     if let Some(node_id) = state.cluster_node_id {
         state.dag_author = Some(aingle_graph::NodeId::named(format!("node:{}", node_id)));
@@ -474,6 +491,10 @@ pub async fn ensure_dag_ready(state: &mut crate::state::AppState, db_path: Optio
                 .parent()
                 .unwrap_or(std::path::Path::new("."))
                 .join("node.key");
+            assert!(
+                pairing.is_none() || key_path.is_file(),
+                "The enrolled Studio writer needs its original signing key"
+            );
             if key_path.exists() {
                 match std::fs::read(&key_path) {
                     Ok(seed) if seed.len() == 32 => {
@@ -561,12 +582,20 @@ pub async fn ensure_dag_ready(state: &mut crate::state::AppState, db_path: Optio
             .dag_signing_key
             .as_ref()
             .expect("Studio requires a persistent signing key");
-        state
-            .graph
-            .write()
-            .await
+        let mut graph = state.graph.write().await;
+        graph
             .require_user_revisions(&signer.verifying_key())
             .expect("Studio could not seal and verify the revision store");
+        if let Some(path) = standby {
+            let replica = crate::rest::studio::ha::Standby::open(
+                &mut graph,
+                &signer.verifying_key(),
+                std::path::Path::new(db_path.expect("Studio requires --db")),
+                &path,
+            )
+            .expect("Studio standby verification or recovery failed");
+            state.studio_standby = Some(std::sync::Arc::new(std::sync::Mutex::new(replica)));
+        }
     }
 
     tracing::info!("Semantic DAG enabled");
