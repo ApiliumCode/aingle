@@ -327,6 +327,7 @@ dependencies = [
  "futures-util",
  "ineru",
  "openraft",
+ "rand 0.9.5",
  "serde",
  "serde_json",
  "tempfile",

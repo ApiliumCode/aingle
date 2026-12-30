@@ -1101,9 +1101,10 @@ mod tests {
         let leader = stopped(a, true).await;
         let follower = stopped(b, true).await;
         let divergent = stopped(c, false).await;
-        let peer = |id| StateTransfer::new(id, [8; 32]).unwrap();
+        let key = rand::random();
+        let peer = |id| StateTransfer::new(id, key).unwrap();
         let target = peer(3);
-        let nonce = [11; 32];
+        let nonce = rand::random();
         let [a, b] = target.requests(nonce);
         assert!(peer(1)
             .export(&leader, a, || async {
@@ -1116,7 +1117,7 @@ mod tests {
             .await
             .is_err());
         let [a, _] = target.requests(nonce);
-        assert!(StateTransfer::new(1, [9; 32])
+        assert!(StateTransfer::new(1, rand::random())
             .unwrap()
             .export(&leader, a, || async { Ok(()) })
             .await
@@ -1138,7 +1139,9 @@ mod tests {
         for invalid in [&[][..], &other, &image[image.len() - 32..], &witness[1..]] {
             assert!(target.verify(nonce, image.clone(), invalid).is_err());
         }
-        assert!(target.verify([12; 32], image.clone(), &witness).is_err());
+        assert!(target
+            .verify(rand::random(), image.clone(), &witness)
+            .is_err());
         assert!(peer(2).verify(nonce, image.clone(), &witness).is_err());
         let mut modified = image.clone();
         modified[0] ^= 1;
@@ -1163,8 +1166,10 @@ mod tests {
         let mut first = Arc::new(stopped(a, false).await);
         let mut second = Arc::new(stopped(b, false).await);
         let local = stopped(c, false).await;
-        let peer = |id| StateTransfer::new(id, [8; 32]).unwrap();
-        let [a, b] = peer(3).requests([1; 32]);
+        let key = rand::random();
+        let peer = |id| StateTransfer::new(id, key).unwrap();
+        let nonce = rand::random();
+        let [a, b] = peer(3).requests(nonce);
         let before = peer(1)
             .export(&first, a, || async { Ok(()) })
             .await
@@ -1178,10 +1183,11 @@ mod tests {
             .export(&second, b, || async { Ok(()) })
             .await
             .unwrap();
-        assert!(peer(3).verify([1; 32], before, &after).is_err());
+        assert!(peer(3).verify(nonce, before, &after).is_err());
         assert!(!c.join("raft-generation-1").exists());
 
-        let [a, b] = peer(3).requests([2; 32]);
+        let nonce = rand::random();
+        let [a, b] = peer(3).requests(nonce);
         let image = peer(1)
             .export(&first, a, || async {
                 // A later commit during the barrier must not invalidate an
@@ -1199,8 +1205,8 @@ mod tests {
             .export(&second, b, || async { Ok(()) })
             .await
             .unwrap();
-        assert!(peer(3).verify([2; 32], image.clone(), &after).is_err());
-        let verified = peer(3).verify([2; 32], image, &witness).unwrap();
+        assert!(peer(3).verify(nonce, image.clone(), &after).is_err());
+        let verified = peer(3).verify(nonce, image, &witness).unwrap();
         assert_eq!(verified.install(local).await.unwrap(), 5);
         let store = Arc::new(CortexLogStore::open_studio(c).unwrap());
         let restored = durable(&store).await.unwrap();
@@ -1220,8 +1226,10 @@ mod tests {
             commit(&mut store, sm, Some(reserved("reserve"))).await;
         }
         let transfer = async || {
-            let voter = |n| StateTransfer::new(n, [8; 32]).unwrap();
-            let [a, b] = voter(3).requests([3; 32]);
+            let key = rand::random();
+            let voter = |n| StateTransfer::new(n, key).unwrap();
+            let nonce = rand::random();
+            let [a, b] = voter(3).requests(nonce);
             let image = voter(1)
                 .export(&first, a, || async { Ok(()) })
                 .await
@@ -1230,7 +1238,7 @@ mod tests {
                 .export(&second, b, || async { Ok(()) })
                 .await
                 .unwrap();
-            voter(3).verify([3; 32], image, &witness).unwrap()
+            voter(3).verify(nonce, image, &witness).unwrap()
         };
         let reopen = || async {
             let mut store = Arc::new(CortexLogStore::open_studio(c).unwrap());
@@ -1295,8 +1303,10 @@ mod tests {
         commit(&mut log, &mut local, Some(claim())).await;
         drop(log);
         let local = Arc::try_unwrap(local).ok().unwrap();
-        let peer = |id| StateTransfer::new(id, [8; 32]).unwrap();
-        let [a, b] = peer(3).requests([4; 32]);
+        let key = rand::random();
+        let peer = |id| StateTransfer::new(id, key).unwrap();
+        let nonce = rand::random();
+        let [a, b] = peer(3).requests(nonce);
         let image = peer(1)
             .export(&sources[0], a, || async { Ok(()) })
             .await
@@ -1305,7 +1315,7 @@ mod tests {
             .export(&sources[1], b, || async { Ok(()) })
             .await
             .unwrap();
-        let transfer = peer(3).verify([4; 32], image, &witness).unwrap();
+        let transfer = peer(3).verify(nonce, image, &witness).unwrap();
         assert!(transfer.install(local).await.is_err());
     }
 
@@ -1321,20 +1331,22 @@ mod tests {
             commit(&mut store, sm, Some(reserved("reserve"))).await;
         }
         let original = first.record(2).await.unwrap();
-        let target = StateTransfer::new(3, [8; 32]).unwrap();
-        let [a, b] = target.requests([42; 32]);
-        let image = StateTransfer::new(1, [8; 32])
+        let key = rand::random();
+        let target = StateTransfer::new(3, key).unwrap();
+        let nonce = rand::random();
+        let [a, b] = target.requests(nonce);
+        let image = StateTransfer::new(1, key)
             .unwrap()
             .export(&first, a, || async { Ok(()) })
             .await
             .unwrap();
-        let witness = StateTransfer::new(2, [8; 32])
+        let witness = StateTransfer::new(2, key)
             .unwrap()
             .export(&second, b, || async { panic!("follower barrier") })
             .await
             .unwrap();
         assert_eq!(witness.len(), 32);
-        let transfer = target.verify([42; 32], image, &witness).unwrap();
+        let transfer = target.verify(nonce, image, &witness).unwrap();
         let index = transfer.install(local).await.unwrap();
         assert_eq!(index, 5);
         let mut store = Arc::new(CortexLogStore::open_studio(c).unwrap());

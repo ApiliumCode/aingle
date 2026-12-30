@@ -131,6 +131,18 @@ struct Query {
     predicates: Vec<String>,
 }
 
+const MAX_QUERY_BYTES: usize = 16 * 1024;
+
+impl Query {
+    fn parse(headers: &HeaderMap, body: &[u8]) -> Result<Self, StatusCode> {
+        let query: Self = super::super::http::json_object(headers, body, MAX_QUERY_BYTES)?;
+        if !valid_predicates(&query.predicates) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Ok(query)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Part {
@@ -247,18 +259,7 @@ async fn aggregate(
     if revision != state.revision || headers.contains_key("x-aingle-revision") {
         return Err(StatusCode::CONFLICT);
     }
-    if headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(';').next())
-        != Some("application/json")
-    {
-        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    }
-    let query: Query = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
-    if body.trim_ascii_start().first() != Some(&b'{') || !valid_predicates(&query.predicates) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
+    let query = Query::parse(&headers, &body)?;
     let _permit = state
         .slots
         .try_acquire()
@@ -302,7 +303,7 @@ async fn serve(group: Group, revision: String) -> Result<(), Failure> {
     });
     let router = Router::new()
         .route("/api/v1/shards/{revision}/aggregate", post(aggregate))
-        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(DefaultBodyLimit::max(MAX_QUERY_BYTES))
         .with_state(state);
     axum::serve(listener, router).await?;
     Ok(())
@@ -338,4 +339,44 @@ pub async fn command(args: &[OsString]) -> Result<(), Failure> {
         _ => return Err("invalid shard command or pinned revision mismatch".into()),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aggregate_requires_one_bounded_json_object_with_valid_predicates() {
+        let mut headers = HeaderMap::new();
+        let body = br#"{"predicates":["urn:p"]}"#;
+        assert_eq!(
+            Query::parse(&headers, body).err(),
+            Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
+        headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        for invalid in [
+            &br#"[["urn:p"]]"#[..],
+            br#"{"predicates":["urn:p"],"extra":1}"#,
+            br#"{"predicates":["urn:p"],"predicates":["urn:q"]}"#,
+            br#"{"predicates":["urn:p","urn:p"]}"#,
+            br#"{"predicates":[]}"#,
+            br#"{"predicates":["not an IRI"]}"#,
+            br#"{"predicates":["urn:p"]} {}"#,
+        ] {
+            assert_eq!(
+                Query::parse(&headers, invalid).err(),
+                Some(StatusCode::BAD_REQUEST)
+            );
+        }
+        assert_eq!(
+            Query::parse(&headers, &[b' '; 16385]).err(),
+            Some(StatusCode::PAYLOAD_TOO_LARGE)
+        );
+        assert_eq!(Query::parse(&headers, body).unwrap().predicates, ["urn:p"]);
+        headers.append(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        assert_eq!(
+            Query::parse(&headers, body).err(),
+            Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
+    }
 }

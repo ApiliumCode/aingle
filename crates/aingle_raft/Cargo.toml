@@ -29,5 +29,6 @@ aingle_graph = { version = "0.11.4", path = "../aingle_graph", features = ["sled
 ineru = { version = "0.7.8", path = "../ineru" }
 
 [dev-dependencies]
+rand = "0.9"
 tempfile = "3.26"
 tokio-test = "0.4"

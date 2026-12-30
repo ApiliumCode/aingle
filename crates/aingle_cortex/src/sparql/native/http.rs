@@ -225,7 +225,7 @@ impl Mount {
 // Check the envelope before parsing. Both wire types reject unknown fields.
 // Keep authenticated archive parsing on the blocking pool and return no input
 // or parser diagnostics to the caller.
-fn json_object<T: serde::de::DeserializeOwned>(
+pub(super) fn json_object<T: serde::de::DeserializeOwned>(
     headers: &HeaderMap,
     body: &[u8],
     limit: usize,
