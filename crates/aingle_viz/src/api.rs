@@ -27,6 +27,7 @@
 //!
 //! - `GET /` - Main HTML interface
 //! - `GET /assets/logo.svg` - Logo image
+//! - `GET /assets/aingle-tab.svg` - SVG favicon
 //! - `GET /favicon.ico` - Favicon
 //!
 //! # Architecture
@@ -353,6 +354,7 @@ pub struct RecentQuery {
 /// ## Static Files
 /// - `GET /` - Main HTML interface
 /// - `GET /assets/logo.svg` - Logo
+/// - `GET /assets/aingle-tab.svg` - SVG favicon
 /// - `GET /favicon.ico` - Favicon
 ///
 /// # Examples
@@ -381,6 +383,7 @@ pub fn create_router(state: ApiState) -> Router {
         .route("/ws/updates", get(ws_handler))
         // Static assets
         .route("/assets/logo.svg", get(serve_logo))
+        .route("/assets/aingle-tab.svg", get(serve_tab_icon))
         .route("/assets/favicon.ico", get(serve_favicon))
         .route("/favicon.ico", get(serve_favicon))
         // Serve static files (index.html at root)
@@ -642,6 +645,14 @@ async fn serve_logo() -> impl IntoResponse {
     (
         [(axum::http::header::CONTENT_TYPE, "image/svg+xml")],
         include_str!("../web/assets/logo.svg"),
+    )
+}
+
+/// Serves the small-format SVG tab icon.
+async fn serve_tab_icon() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "image/svg+xml")],
+        include_str!("../web/assets/aingle-tab.svg"),
     )
 }
 
