@@ -226,11 +226,9 @@ impl GraphStore {
                 .ok_or_else(|| Error::Storage("Unreadable triple".into()))?;
             if pattern.matches(&row) {
                 if total >= offset && rows.len() < limit {
-                    if limit != usize::MAX {
-                        budget = budget
-                            .checked_sub(bytes.len())
-                            .ok_or_else(|| Error::Config("Use smaller Studio pages".into()))?;
-                    }
+                    budget = budget
+                        .checked_sub(bytes.len())
+                        .ok_or_else(|| Error::Config("Use smaller Studio pages".into()))?;
                     rows.push(row);
                 }
                 total += 1;

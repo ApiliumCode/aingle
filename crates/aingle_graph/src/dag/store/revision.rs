@@ -13,6 +13,50 @@ fn storage(e: impl std::fmt::Display) -> Error {
 const WITNESS_GROUP: &[u8] = b"_witness_group_v1";
 const STUDIO_PAIR: &[u8] = b"_studio_pair_v1";
 
+// Walk newest first. Only the last signed operation on each ID
+// determines membership. Keep no action payloads across iterations.
+#[derive(Default)]
+struct Live {
+    seen: HashMap<TripleId, bool>,
+    count: usize,
+}
+
+impl Live {
+    fn visit(&mut self, payload: &DagPayload) -> Result<()> {
+        match payload {
+            DagPayload::Batch { ops } => {
+                for op in ops.iter().rev() {
+                    self.visit(op)?;
+                }
+            }
+            DagPayload::TripleInsert { triples } => {
+                for row in triples {
+                    if !row.object.is_string()
+                        && !row.object.as_object().is_some_and(|o| {
+                            o.len() == 1 && o.get("node").is_some_and(serde_json::Value::is_string)
+                        })
+                    {
+                        return Err(storage("Unsupported Studio object"));
+                    }
+                    let id = TripleId::new(compute_triple_id_from_payload(row));
+                    if let std::collections::hash_map::Entry::Vacant(slot) = self.seen.entry(id) {
+                        slot.insert(true);
+                        self.count += 1;
+                    }
+                }
+            }
+            DagPayload::TripleDelete { triple_ids, .. } => {
+                for raw in triple_ids {
+                    self.seen.entry(TripleId::new(*raw)).or_insert(false);
+                }
+            }
+            DagPayload::Custom { .. } | DagPayload::Noop => {}
+            _ => return Err(storage("Unsupported Studio revision")),
+        }
+        Ok(())
+    }
+}
+
 impl GraphDB {
     /// Maximum live rows in a Studio workspace. History is never pruned to fit.
     pub const MAX_STUDIO_FACTS: usize = 10_000_000;
@@ -36,7 +80,7 @@ impl GraphDB {
 
     /// Check every persisted key against its decoded triple and a verified
     /// live set. Ordered iteration avoids millions of random disk reads.
-    pub fn verify_live_ids(
+    fn verify_live_ids(
         &self,
         expected: usize,
         mut contains: impl FnMut(&TripleId) -> bool,
@@ -136,9 +180,10 @@ impl GraphDB {
         Ok(())
     }
 
-    /// Seal an already checked, single-signer history before accepting writes.
-    /// No API exists to remove this policy or reopen it in a less strict mode.
-    pub fn require_user_revisions(&mut self, key: &DagVerifyingKey) -> Result<()> {
+    /// Verify the signed chain and exact materialized live set on both
+    /// ordinary and compact writers, without constructing a second graph.
+    pub fn verify_studio_history(&self, key: &DagVerifyingKey) -> Result<DagActionHash> {
+        let mut live = Live::default();
         let dag = self
             .dag_store
             .as_ref()
@@ -182,10 +227,22 @@ impl GraphDB {
             if legacy && user {
                 return Err(storage("Missing user signature"));
             }
+            live.visit(&action.payload)?;
             child_seq = Some(action.seq);
             legacy = !user;
             cursor = action.parents[0];
         }
+        if live.count != self.count() {
+            return Err(storage("Invalid Studio cardinality"));
+        }
+        self.verify_live_ids(live.count, |id| live.seen.get(id) == Some(&true))?;
+        Ok(previous)
+    }
+
+    /// Verify and seal a single-signer history before accepting writes.
+    /// No API exists to remove this policy or reopen it in a less strict mode.
+    pub fn require_user_revisions(&mut self, key: &DagVerifyingKey) -> Result<()> {
+        let previous = self.verify_studio_history(key)?;
         let (db, _) = self.store.revision_parts()?;
         let log = db.open_tree("dag").map_err(storage)?;
         let signer = key.as_bytes();
@@ -393,7 +450,7 @@ mod tests {
     // Sled background workers may briefly retain the file lock after drop.
     // Retry only that transient error on a test-owned path. Persistent locks,
     // corrupt storage and all revision policy failures must still fail the test.
-    fn reopen(mut open: impl FnMut() -> Result<GraphDB>) -> GraphDB {
+    fn reopen<T>(mut open: impl FnMut() -> Result<T>) -> T {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             match open() {
@@ -674,5 +731,25 @@ mod tests {
                 .id(),
             current[0].id()
         );
+        // A substituted key and value are internally consistent but do
+        // not match the signed log. Cardinality alone cannot detect this.
+        drop(graph);
+        let db = reopen(|| sled::open(path).map_err(storage));
+        let data = db.open_tree("triples").unwrap();
+        let impostor = Triple::new(
+            NodeId::named("urn:a"),
+            Predicate::named("urn:p"),
+            Value::String("substitute".into()),
+        );
+        data.remove(expected.as_bytes()).unwrap();
+        data.insert(impostor.id().as_bytes(), impostor.to_bytes())
+            .unwrap();
+        db.flush().unwrap();
+        drop(data);
+        drop(db);
+        let mut corrupt = reopen(|| open(path));
+        assert_eq!(corrupt.count(), 1);
+        assert!(corrupt.verify_studio_history(&pk).is_err());
+        assert!(corrupt.require_user_revisions(&pk).is_err());
     }
 }

@@ -476,6 +476,12 @@ pub async fn ensure_dag_ready(state: &mut crate::state::AppState, db_path: Optio
             let key = aingle_graph::dag::DagVerifyingKey::from_hex(pin)
                 .expect("Invalid Studio restore key");
             assert_eq!(key.to_hex(), pin, "Noncanonical Studio restore key");
+            state
+                .graph
+                .read()
+                .await
+                .verify_studio_history(&key)
+                .expect("Studio restore history or materialized graph failed verification");
             state.dag_signing_key = None;
             state.dag_restore_key = Some(key);
             return;

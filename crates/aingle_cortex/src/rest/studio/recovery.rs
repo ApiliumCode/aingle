@@ -5,7 +5,7 @@
 //! public key. Publication remains the client's responsibility after restart.
 use super::*;
 use axum::{extract::Query, Extension};
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 use tokio::sync::Mutex;
 
 const FORMAT: &str = "aingle-studio-action-v1";
@@ -135,45 +135,6 @@ pub(super) struct Report {
     count: usize,
 }
 
-// Walk newest first. Only the most recent signed operation for each ID
-// determines its live state. Check content IDs as well as cardinality, without
-// holding the full action log or a second GraphDB during verification.
-#[derive(Default)]
-struct Live {
-    seen: HashMap<TripleId, bool>,
-    count: usize,
-}
-
-impl Live {
-    fn visit(&mut self, payload: &DagPayload) -> Result<()> {
-        match payload {
-            DagPayload::Batch { ops } => {
-                for op in ops.iter().rev() {
-                    self.visit(op)?;
-                }
-            }
-            DagPayload::TripleInsert { triples } => {
-                for row in triples {
-                    let id = temporal::identity(row)?;
-                    if let std::collections::hash_map::Entry::Vacant(slot) = self.seen.entry(id) {
-                        slot.insert(true);
-                        self.count += 1;
-                    }
-                }
-            }
-            DagPayload::TripleDelete { triple_ids, .. } => {
-                for raw in triple_ids {
-                    let id = TripleId::new(*raw);
-                    self.seen.entry(id).or_insert(false);
-                }
-            }
-            DagPayload::Custom { .. } | DagPayload::Noop => {}
-            _ => return Err(invalid()),
-        }
-        Ok(())
-    }
-}
-
 pub(super) async fn report(State(state): State<AppState>) -> Result<Json<Report>> {
     let key = state.dag_verifying_key().ok_or_else(invalid)?;
     let graph = state.graph.read().await;
@@ -181,40 +142,11 @@ pub(super) async fn report(State(state): State<AppState>) -> Result<Json<Report>
 }
 
 pub(super) fn verify_graph(graph: &GraphDB, key: &DagVerifyingKey) -> Result<Report> {
-    let dag = graph.dag_store().ok_or_else(invalid)?;
-    let tips = dag.tips()?;
-    if tips.len() != 1 {
-        return Err(invalid());
-    }
-    let mut live = Live::default();
-    let mut cursor = tips[0];
-    let mut child_seq = None;
-    let mut legacy = false;
-    let actions = dag.action_count();
-    for index in 0..actions {
-        let action = dag.get(&cursor)?.ok_or_else(invalid)?;
-        let individual = verify(&action, cursor, key)?;
-        if action.is_genesis() {
-            if index + 1 != actions || live.count != graph.count() {
-                return Err(invalid());
-            }
-            graph
-                .verify_live_ids(live.count, |id| live.seen.get(id) == Some(&true))
-                .map_err(|_| invalid())?;
-            return Ok(Report {
-                tip: tips[0].to_hex(),
-                signer: key.to_hex(),
-                actions,
-                count: live.count,
-            });
-        }
-        if child_seq.is_some_and(|seq| action.seq >= seq) || (legacy && individual) {
-            return Err(invalid());
-        }
-        live.visit(&action.payload)?;
-        cursor = action.parents[0];
-        child_seq = Some(action.seq);
-        legacy = !individual;
-    }
-    Err(invalid())
+    let tip = graph.verify_studio_history(key).map_err(|_| invalid())?;
+    Ok(Report {
+        tip: tip.to_hex(),
+        signer: key.to_hex(),
+        actions: graph.dag_store().ok_or_else(invalid)?.action_count(),
+        count: graph.count(),
+    })
 }
