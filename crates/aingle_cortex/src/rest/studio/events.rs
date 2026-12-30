@@ -3,8 +3,7 @@
 
 //! Reserved, write-once records. Authenticate the original bytes independently
 //! from the workspace user proof and compare every projected RDF statement.
-use super::{invalid, Change, Error, GraphDB, Result, TripleInsertPayload, TriplePattern};
-use aingle_graph::NodeId;
+use super::{invalid, temporal::Index, Change, Error, Result, TripleInsertPayload};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
@@ -85,8 +84,12 @@ fn denied() -> Error {
     Error::Forbidden("Connect record is reserved, invalid or already recorded".into())
 }
 
+pub(super) fn reserved_subject(row: &TripleInsertPayload) -> bool {
+    row.subject.starts_with(approval::PREFIX) || row.subject.starts_with(EVENT)
+}
+
 pub(super) fn check_insert(
-    graph: &GraphDB,
+    index: Option<&Index>,
     change: &Change,
     project: &str,
     accounts: &BTreeMap<String, String>,
@@ -111,6 +114,7 @@ pub(super) fn check_insert(
     if !approving && !rows.iter().any(|r| r.subject.starts_with(EVENT)) {
         return if connector { Err(denied()) } else { Ok(()) };
     }
+    let index = index.ok_or_else(denied)?;
     let sources = std::env::var("AINGLE_CONNECT_SOURCES").map_err(|_| denied())?;
     let pins = serde_json::from_str(&sources).map_err(|_| denied())?;
     if approving {
@@ -129,13 +133,10 @@ pub(super) fn check_insert(
         if !connector {
             return Err(denied());
         }
-        verify_event(rows, &pins, graph, project).map_err(|_| denied())?;
+        verify_event(rows, &pins, index, project).map_err(|_| denied())?;
     }
     // The writer holds the graph write lock across this lookup and commit.
-    if !graph
-        .find(TriplePattern::subject(NodeId::named(&rows[0].subject)))?
-        .is_empty()
-    {
+    if index.has_subject(&rows[0].subject)? {
         return Err(denied());
     }
     Ok(())
@@ -168,7 +169,7 @@ fn iri(s: &str) -> bool {
 fn verify_event(
     rows: &[TripleInsertPayload],
     pins: &HashMap<String, String>,
-    graph: &GraphDB,
+    index: &Index,
     project: &str,
 ) -> Result<()> {
     if !(8..=55).contains(&rows.len()) {
@@ -279,7 +280,7 @@ fn verify_event(
         .map_err(|_| invalid())?
         .verify_strict(&[DOMAIN, &raw].concat(), &Signature::from_bytes(&proof))
         .map_err(|_| invalid())?;
-    approval::authorize(graph, &event, project, pins)
+    approval::authorize(index, &event, project, pins)
 }
 
 #[cfg(test)]
@@ -289,7 +290,7 @@ mod tests {
     use serde_json::json;
 
     fn verify(rows: &[TripleInsertPayload], pins: &HashMap<String, String>) -> Result<()> {
-        verify_event(rows, pins, &GraphDB::memory().unwrap(), &"a".repeat(64))
+        verify_event(rows, pins, &Index::default(), &"a".repeat(64))
     }
 
     fn sample() -> (String, Vec<TripleInsertPayload>) {

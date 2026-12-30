@@ -45,7 +45,7 @@ fn invalid() -> Error {
 }
 
 pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
-    let cache = temporal::Cache::default();
+    let cache = state.studio_temporal.clone();
     let mut routes = Router::new()
         .route("/api/v1/studio/recovery", get(recovery::report))
         .route("/api/v1/triples", get(triples::list_triples))
@@ -135,6 +135,13 @@ async fn commit_with_files(
     registry: &Path,
     policy: Option<&Path>,
 ) -> Result<Json<String>> {
+    // Take locks in the same order as temporal::query. Ordinary imports
+    // have no reserved subjects and need no temporal lookup here.
+    let mut reserved = if change.insert.iter().any(events::reserved_subject) {
+        Some(state.studio_temporal.lock().await)
+    } else {
+        None
+    };
     let mut graph = state.graph.write().await;
     if state
         .witness_group
@@ -163,7 +170,15 @@ async fn commit_with_files(
         .map(|path| policy::Permissions::load(path, &change.actor))
         .transpose()?;
     if !change.insert.is_empty() {
-        events::check_insert(&graph, &change, &key.public_key_hex(), &accounts)?;
+        if let Some(index) = &mut reserved {
+            index.sync_reserved(&graph, &key.verifying_key(), tips[0])?;
+        }
+        events::check_insert(
+            reserved.as_deref(),
+            &change,
+            &key.public_key_hex(),
+            &accounts,
+        )?;
     }
     let mut ops = Vec::new();
     if !change.remove.is_empty() {

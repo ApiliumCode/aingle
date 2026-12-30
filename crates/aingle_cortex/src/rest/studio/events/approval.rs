@@ -3,9 +3,7 @@
 
 //! An operator approves both mappings in a single countersigned revision.
 //! Only the approved observer can subsequently assert its side of a shared link.
-use super::{
-    denied, identifier, name, GraphDB, HashMap, NodeId, Result, TripleInsertPayload, TriplePattern,
-};
+use super::{denied, identifier, name, HashMap, Index, Result, TripleInsertPayload};
 use serde::Deserialize;
 
 pub(super) const PREFIX: &str = "urn:aingle:approval:v1:";
@@ -106,7 +104,7 @@ pub(super) fn check(
 }
 
 pub(super) fn authorize(
-    graph: &GraphDB,
+    index: &Index,
     event: &super::Event,
     project: &str,
     pins: &HashMap<String, String>,
@@ -127,18 +125,9 @@ pub(super) fn authorize(
         if !hex64(scope) || !hex64(digest) {
             return Err(denied());
         }
-        let rows = graph.find(TriplePattern::subject(NodeId::named(format!(
-            "{PREFIX}{scope}"
-        ))))?;
-        let [row] = rows.as_slice() else {
-            return Err(denied());
-        };
-        let aingle_graph::Value::String(literal) = &row.object else {
-            return Err(denied());
-        };
-        if row.predicate.as_str() != GRANT {
-            return Err(denied());
-        }
+        let literal = index
+            .sole_literal(&format!("{PREFIX}{scope}"), GRANT)
+            .ok_or_else(denied)?;
         let grant = parse(scope, literal, project, pins)?;
         // Same-producer pairs retain the original source-local entity namespace.
         if grant.left.producer == grant.right.producer
