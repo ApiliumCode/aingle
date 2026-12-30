@@ -6,11 +6,12 @@ mod partition;
 
 #[cfg(all(feature = "dag", feature = "sparql"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args().collect();
-    if args.len() != 4 {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let [input, output, width] = args.as_slice() else {
         return Err("Usage: shard_build INPUT.nt NEW_DIRECTORY WIDTH".into());
-    }
-    let digests = partition::build(args[1].as_ref(), args[2].as_ref(), args[3].parse()?)?;
+    };
+    let width = width.to_str().ok_or("WIDTH must be a number")?.parse()?;
+    let digests = partition::build(input.as_ref(), output.as_ref(), width)?;
     println!("{}", serde_json::to_string(&digests)?);
     Ok(())
 }

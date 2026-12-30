@@ -8,11 +8,19 @@ use serde_json::json;
 use std::time::Instant;
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    let n: usize = args
-        .next()
-        .map_or(100_000, |x| x.parse().expect("vertex count"));
-    let samples: usize = args.next().map_or(5, |x| x.parse().expect("repetitions"));
+    let mut args = std::env::args_os().skip(1);
+    let n: usize = args.next().map_or(100_000, |x| {
+        x.to_str()
+            .expect("numeric argument")
+            .parse()
+            .expect("vertex count")
+    });
+    let samples: usize = args.next().map_or(5, |x| {
+        x.to_str()
+            .expect("numeric argument")
+            .parse()
+            .expect("repetitions")
+    });
     assert!(
         args.next().is_none()
             && (1000..=1_000_000).contains(&n)

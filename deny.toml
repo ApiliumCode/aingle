@@ -1,0 +1,21 @@
+# Only licenses needed by the reviewed dependency graph. Cargo-deny checks
+# each AND clause and requires at least one approved choice for every OR.
+# The separate Community gate verifies MPL files and packaged source notices.
+[licenses]
+allow = [
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "CDLA-Permissive-2.0", # webpki-roots certificate data
+  "ISC",
+  "MIT",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "Zlib",
+]
+
+# New registries and Git dependencies require an explicit provenance review.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

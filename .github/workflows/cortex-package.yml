@@ -14,6 +14,10 @@ on:
       - '.github/workflows/release.yml'
       - 'scripts/check_cortex_package.py'
       - 'scripts/check_community_licenses.py'
+      - 'deny.toml'
+      - 'THIRD-PARTY-NOTICES.txt'
+      - 'scripts/package_notices.py'
+      - 'scripts/upstream-notices/**'
       - 'LICENSE'
       - 'NOTICE'
       - 'scripts/test-release-packages.py'
@@ -43,10 +47,10 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.97.0"
       - name: Install build dependencies
@@ -63,6 +67,10 @@ jobs:
           if [[ -n "$REQUESTED" ]]; then
             [[ "$GITHUB_REF" == refs/heads/main && "$REQUESTED" == "$version" ]]
           fi
+          python3 scripts/check_community_licenses.py
+          python3 scripts/package_notices.py --check
+          cargo install cargo-deny --version 0.22.3 --locked
+          cargo deny --locked --all-features check licenses sources
           cargo audit --deny warnings --file Cargo.lock
           bash scripts/audit-witness-sources.sh
           bash scripts/test-audit-packages.sh

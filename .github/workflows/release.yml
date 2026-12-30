@@ -29,8 +29,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
       - name: Install system dependencies
@@ -41,6 +41,8 @@ jobs:
         run: |
           python3 scripts/check_community_licenses.py
           python3 scripts/package_notices.py --check
+          cargo install cargo-deny --version 0.22.3 --locked
+          cargo deny --locked --all-features check licenses sources
       - name: Check release version
         env:
           REQUESTED: ${{ inputs.version || github.ref_name }}
@@ -99,10 +101,10 @@ jobs:
             cortex_name: aingle-cortex-windows-x86_64.exe
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.target }}
@@ -119,7 +121,7 @@ jobs:
           brew install libsodium openssl@3
 
       - name: Cache cargo registry
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/registry
@@ -167,13 +169,13 @@ jobs:
           7z a -tzip ${{ matrix.cortex_name }}.zip ${{ matrix.cortex_name }} LICENSE NOTICE LICENSE-APACHE PATENTS THIRD-PARTY-NOTICES.txt SOURCE.txt
 
       - name: Upload aingle-minimal artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.name }}
           path: dist/${{ matrix.name }}.*
 
       - name: Upload aingle-cortex artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.cortex_name }}
           path: dist/${{ matrix.cortex_name }}.*
@@ -183,10 +185,10 @@ jobs:
     needs: [build, verify]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
 
@@ -201,7 +203,7 @@ jobs:
           test -s RELEASE_NOTES.md
 
       - name: Create Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           files: artifacts/**/*
           tag_name: ${{ inputs.version || github.ref_name }}
@@ -220,10 +222,10 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
