@@ -11,7 +11,7 @@ use crate::{
 use aingle_raft::{
     log_store::CortexLogStore,
     network::{AppendReply, CortexNetworkFactory},
-    studio::StudioStateMachine,
+    studio::{StudioCommand, StudioStateMachine},
     CortexNode, CortexRequest, CortexTypeConfig,
 };
 use aingle_wal::WalEntryKind;
@@ -300,29 +300,24 @@ async fn maintain(journal: Arc<StudioStateMachine>) {
 
 // Keep the marker secret local. Only its digest crosses the Raft transport or
 // reaches the WAL. Public head fields alone must never release a reservation.
-#[derive(Deserialize)]
-struct OperationHeader {
-    op: String,
-    reservation: Option<String>,
-}
-
 fn authorize_command(body: &[u8], headers: &axum::http::HeaderMap) -> Reply<()> {
-    if body.trim_ascii_start().first() != Some(&b'{') {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let op: OperationHeader = serde_json::from_slice(body).map_err(|_| StatusCode::BAD_REQUEST)?;
-    if matches!(op.op.as_str(), "publish" | "recover") {
-        let marker = headers
-            .get("x-aingle-reservation-proof")
+    // Decode the same closed operation set used by the state machine, including
+    // the recover alias. Keep the original bytes intact for signed replay.
+    let command: StudioCommand =
+        input::object(body, MAX_COMMAND).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if let Some(reservation) = command
+        .required_proof()
+        .map_err(|_| StatusCode::BAD_REQUEST)?
+    {
+        let mut proofs = headers.get_all("x-aingle-reservation-proof").iter();
+        let marker = proofs
+            .next()
+            .filter(|value| proofs.next().is_none() && value.as_bytes().len() == 44)
             .and_then(|v| STANDARD.decode(v.as_bytes()).ok())
             .filter(|m| m.len() == 32)
             .ok_or(StatusCode::FORBIDDEN)?;
         let digest = format!("{:x}", Sha256::digest(marker));
-        if !bool::from(
-            digest
-                .as_bytes()
-                .ct_eq(op.reservation.as_deref().unwrap_or("").as_bytes()),
-        ) {
+        if !bool::from(digest.as_bytes().ct_eq(reservation.as_bytes())) {
             return Err(StatusCode::FORBIDDEN);
         }
     }
@@ -574,4 +569,77 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
         result = axum::serve(local,api) => result?,
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    use axum::http::{HeaderMap, HeaderValue};
+    use serde_json::json;
+
+    fn command() -> Value {
+        json!({
+            "project":"test", "signer":"a".repeat(64), "binding":"b".repeat(64),
+            "epoch":1, "tip":"c".repeat(64), "actions":2,
+            "op":"claim", "owner":"d".repeat(64)
+        })
+    }
+
+    #[test]
+    fn rejects_incomplete_and_ambiguous_commands_before_replication() {
+        let headers = HeaderMap::new();
+        let body = command().to_string();
+        assert!(authorize_command(body.as_bytes(), &headers).is_ok());
+        for malformed in [
+            r#"{"op":"claim"}"#.to_string(),
+            body.replace("claim", "unknown"),
+            body.replace("test", "bad/project"),
+            body.replace(&"d".repeat(64), "invalid"),
+            body.replacen('{', r#"{"op":"recover","#, 1),
+            body.replacen('{', r#"{"unexpected":true,"#, 1),
+            format!("{body}{{}}"),
+            format!("[{body}]"),
+        ] {
+            assert_eq!(
+                authorize_command(malformed.as_bytes(), &headers),
+                Err(StatusCode::BAD_REQUEST)
+            );
+        }
+    }
+
+    #[test]
+    fn both_publication_names_require_one_matching_proof_and_an_explicit_record() {
+        let key = Sha256::digest(b"test-only proof");
+        let value = HeaderValue::from_str(&STANDARD.encode(key)).unwrap();
+        let mut headers = HeaderMap::new();
+        let name = "x-aingle-reservation-proof";
+        headers.insert(name, value.clone());
+        for op in ["publish", "recover"] {
+            let mut action = command();
+            action["op"] = json!(op);
+            action["reservation"] = json!(format!("{:x}", Sha256::digest(key)));
+            assert_eq!(
+                authorize_command(action.to_string().as_bytes(), &headers),
+                Err(StatusCode::BAD_REQUEST)
+            );
+            action["record"] = Value::Null;
+            let body = action.to_string();
+            assert!(authorize_command(body.as_bytes(), &headers).is_ok());
+            assert_eq!(
+                authorize_command(body.as_bytes(), &HeaderMap::new()),
+                Err(StatusCode::FORBIDDEN)
+            );
+            let mut duplicate = headers.clone();
+            duplicate.append(name, value.clone());
+            assert_eq!(
+                authorize_command(body.as_bytes(), &duplicate),
+                Err(StatusCode::FORBIDDEN)
+            );
+            action["reservation"] = json!("0".repeat(64));
+            assert_eq!(
+                authorize_command(action.to_string().as_bytes(), &headers),
+                Err(StatusCode::FORBIDDEN)
+            );
+        }
+    }
 }

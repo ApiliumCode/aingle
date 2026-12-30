@@ -23,7 +23,7 @@ fn invalid() -> Error {
     Error::BadRequest("Invalid Raft message".into())
 }
 
-fn object<T: DeserializeOwned>(body: &[u8], limit: usize) -> Result<T, Error> {
+pub(crate) fn object<T: DeserializeOwned>(body: &[u8], limit: usize) -> Result<T, Error> {
     if body.len() > limit || body.trim_ascii_start().first() != Some(&b'{') {
         return Err(invalid());
     }

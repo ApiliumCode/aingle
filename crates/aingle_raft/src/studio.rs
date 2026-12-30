@@ -24,8 +24,10 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, io, io::Cursor, sync::Arc};
 use tokio::sync::RwLock;
 
+/// Typed wire command shared by HTTP admission and deterministic WAL replay.
+/// Its fields remain private so callers cannot bypass the admission rules.
 #[derive(Deserialize)]
-struct Command {
+pub struct StudioCommand {
     project: String,
     signer: String,
     binding: String,
@@ -104,6 +106,51 @@ fn digest(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl StudioCommand {
+    /// Check wire invariants before replication and identify the only operation
+    /// that can consume a reservation. The state machine independently checks
+    /// the current head, permissions and signed records at apply time.
+    pub fn required_proof(&self) -> io::Result<Option<&str>> {
+        let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+        if self.project.is_empty()
+            || self.project.len() > 80
+            || !self
+                .project
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            || !digest(&self.signer)
+            || !digest(&self.binding)
+            || (self.actions == 0 && !self.tip.is_empty())
+            || (self.actions != 0 && !digest(&self.tip))
+        {
+            return Err(invalid());
+        }
+        match &self.operation {
+            Operation::Init {
+                final_tip,
+                final_actions,
+                ..
+            } if self.actions == 0
+                && self.epoch == 0
+                && *final_actions > 0
+                && digest(final_tip) =>
+            {
+                Ok(None)
+            }
+            Operation::Import { .. } if self.epoch == 0 && self.actions != 0 => Ok(None),
+            Operation::Claim { owner } if self.actions != 0 && digest(owner) => Ok(None),
+            Operation::Reserve { owner, reservation }
+            | Operation::Publish {
+                owner, reservation, ..
+            } if self.actions != 0 && self.epoch != 0 && digest(owner) && digest(reservation) => {
+                Ok(matches!(&self.operation, Operation::Publish { .. })
+                    .then_some(reservation.as_str()))
+            }
+            _ => Err(invalid()),
+        }
+    }
 }
 
 struct PageWriter<'a>(&'a mut Vec<u8>, usize);
@@ -198,7 +245,7 @@ impl StudioStateMachine {
         let WalEntryKind::StudioCommand { json } = kind else {
             return None;
         };
-        let cmd: Command = serde_json::from_str(json).ok()?;
+        let cmd: StudioCommand = serde_json::from_str(json).ok()?;
         if cmd.project != self.project
             || cmd.signer != self.signer
             || cmd.binding != self.binding
