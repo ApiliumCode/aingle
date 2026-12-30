@@ -1,7 +1,7 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
-//! Local recovery only. Never accept state from the replication transport.
+//! Local recovery and publication of authenticated, quorum-confirmed images.
 //! The keyed tag authenticates the exact verified projection and physical
 //! WAL prefix, including signatures, rejected commands and fencing changes.
 
@@ -13,6 +13,8 @@ use openraft::{
     RaftLogReader,
 };
 use tokio::task::spawn_blocking;
+
+pub(super) mod transfer;
 
 type Image = SnapshotOf<C, Cursor<Vec<u8>>>;
 
@@ -212,7 +214,11 @@ impl StudioStateMachine {
                 &image.meta,
                 vote,
                 image.snapshot.get_ref(),
-                replacement,
+                if replacement {
+                    crate::log_store::InstallMode::Replace
+                } else {
+                    crate::log_store::InstallMode::Compact
+                },
             )
         })
         .await??;
@@ -298,6 +304,10 @@ impl StudioStateMachine {
 
 impl Journal {
     fn validate_chain(&self, signer: &str) -> io::Result<()> {
+        self.validate_chain_from(signer, u64::MAX)
+    }
+
+    fn validate_chain_from(&self, signer: &str, required_from: u64) -> io::Result<()> {
         let mut replay = Journal::default();
         if let Some(first) = self.records.first() {
             if !first.action.is_genesis()
@@ -313,6 +323,7 @@ impl Journal {
             }
             replay.records.push(first.clone());
             for record in &self.records[1..] {
+                replay.user_required |= replay.records.len() as u64 >= required_from;
                 replay.append(record.clone(), signer).ok_or_else(|| {
                     invalid("invalid Studio checkpoint signature, proof or transition")
                 })?;

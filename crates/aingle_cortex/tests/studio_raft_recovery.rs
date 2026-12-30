@@ -1,12 +1,14 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0 OR Commercial
 
-//! A stopped quorum can repair a fenced voter without releasing the writer.
+//! Recover a returning or permanently fenced voter without releasing the writer.
 #![cfg(feature = "dag")]
 
 use aingle_graph::dag::{DagPayload, DagSigningKey, DagStore, TripleInsertPayload, UserProof};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::Client;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{fs, net::TcpListener, path::Path, process::Stdio, time::Duration};
 use tokio::{
     process::Command,
@@ -46,6 +48,15 @@ async fn maintenance(op: &str, paths: [&Path; 3], success: bool) {
 
 #[tokio::test]
 async fn compact_replace_and_elect_with_pending_reservation() {
+    recovery(false).await;
+}
+
+#[tokio::test]
+async fn live_quorum_transfers_signed_history_then_replicates_and_fails_over() {
+    recovery(true).await;
+}
+
+async fn recovery(online: bool) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
     let token = "1".repeat(64);
@@ -111,6 +122,44 @@ async fn compact_replace_and_elect_with_pending_reservation() {
     let (a, url, mut head) = leader(vec![0, 1, 2]).await;
     let b = (a + 1) % 3;
     let c = (a + 2) % 3;
+    let checkpoint_status = async |i: usize| {
+        client
+            .post(format!(
+                "http://{}/api/v1/studio/raft/checkpoint",
+                ports[3 + i]
+            ))
+            .header("x-aingle-studio-token", &token)
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json::<Value>()
+            .await
+            .ok()
+    };
+    if online {
+        // Establish a real, committed local membership before going offline.
+        timeout(Duration::from_secs(20), async {
+            while checkpoint_status(c).await.is_none() {
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        processes[c].kill().await.unwrap();
+        assert_eq!(
+            client
+                .post(format!("http://{}/internal/raft/studio-image", ports[a]))
+                .header("x-aingle-studio-token", &token)
+                .body("{}")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::FORBIDDEN
+        );
+    }
     let dag = DagStore::new();
     let id = dag.init_or_migrate(0).unwrap();
     let record = json!({"format":"aingle-studio-action-v1","signer":signer,"hash":id.to_hex(),"action":dag.get(&id).unwrap().unwrap()});
@@ -136,11 +185,13 @@ async fn compact_replace_and_elect_with_pending_reservation() {
     action.payload = proof.attach(ops).unwrap();
     node.sign(&mut action);
     let revision = json!({"format":"aingle-studio-action-v1","signer":signer,"hash":action.compute_hash().to_hex(),"action":action});
+    let proof = [77u8; 32];
+    let reservation = format!("{:x}", Sha256::digest(proof));
     for mut body in [
         json!({"op":"init","record":record,"final_tip":revision["hash"],"final_actions":2}),
         json!({"op":"import","record":revision}),
         json!({"op":"claim","owner":"a".repeat(64)}),
-        json!({"op":"reserve","owner":"a".repeat(64),"reservation":"b".repeat(64)}),
+        json!({"op":"reserve","owner":"a".repeat(64),"reservation":reservation}),
     ] {
         for k in ["project", "signer", "binding", "epoch", "tip", "actions"] {
             body[k] = head[k].clone();
@@ -158,7 +209,149 @@ async fn compact_replace_and_elect_with_pending_reservation() {
             .await
             .unwrap();
     }
-    assert_eq!(head["reservation"], "b".repeat(64));
+    assert_eq!(head["reservation"], reservation);
+    if online {
+        let index = checkpoint_status(a).await.unwrap()["index"].clone();
+        let original = fs::read_to_string(&configs[c]).unwrap();
+        let mut settings: Value = serde_json::from_str(&original).unwrap();
+        settings["online_catch_up"] = json!(true);
+        private(&configs[c], &settings.to_string());
+        processes[c] = launch(c, false);
+        assert_eq!(leader(vec![a]).await.2, head);
+        let restored = timeout(Duration::from_secs(20), async {
+            loop {
+                assert!(processes[c].try_wait().unwrap().is_none());
+                if let Some(result) = checkpoint_status(c).await {
+                    break result;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(restored["restored_index"], index);
+        private(&configs[c], &original);
+        // A rejected claim still appends a committed no-op. Check replication
+        // from the original leader across the freshly installed boundary.
+        let mut claim = json!({"op":"claim","owner":"c".repeat(64)});
+        for key in ["project", "signer", "binding", "epoch", "tip", "actions"] {
+            claim[key] = head[key].clone();
+        }
+        assert_eq!(
+            client
+                .post(format!("{url}/command"))
+                .header("x-aingle-studio-token", &token)
+                .json(&claim)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::CONFLICT
+        );
+        timeout(Duration::from_secs(15), async {
+            while checkpoint_status(c).await.unwrap()["index"] == index {
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // The returning voter must protect the fence after losing the old
+        // leader and take part in replicating the proof-authorized release.
+        processes[a].kill().await.unwrap();
+        let (_, new_url, recovered) = leader(vec![b, c]).await;
+        assert_eq!(recovered, head);
+        assert_eq!(
+            client
+                .get(format!("{new_url}/record/2"))
+                .header("x-aingle-studio-token", &token)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap(),
+            revision
+        );
+        let mut release = json!({"op":"recover","record":null});
+        for key in [
+            "project",
+            "signer",
+            "binding",
+            "epoch",
+            "tip",
+            "actions",
+            "owner",
+            "reservation",
+        ] {
+            release[key] = head[key].clone();
+        }
+        let request = || {
+            client
+                .post(format!("{new_url}/command"))
+                .header("x-aingle-studio-token", &token)
+                .json(&release)
+        };
+        assert_eq!(
+            request().send().await.unwrap().status(),
+            reqwest::StatusCode::FORBIDDEN
+        );
+        let released = request()
+            .header("x-aingle-reservation-proof", STANDARD.encode(proof))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert!(released["reservation"].is_null());
+        timeout(Duration::from_secs(15), async {
+            loop {
+                let i = checkpoint_status(b).await.unwrap()["index"]
+                    .as_u64()
+                    .unwrap();
+                let j = checkpoint_status(c).await.unwrap()["index"]
+                    .as_u64()
+                    .unwrap();
+                if i == j && i >= index.as_u64().unwrap() + 2 {
+                    break;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // The old leader missed the release. Its default configuration
+        // must still catch up automatically over the retained Raft WAL.
+        let floor = checkpoint_status(c).await.unwrap()["index"]
+            .as_u64()
+            .unwrap();
+        processes[a] = launch(a, false);
+        timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(status) = checkpoint_status(a).await {
+                    if status["index"].as_u64().unwrap() >= floor {
+                        assert!(status["restored_index"].as_u64().unwrap() < floor);
+                        break;
+                    }
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        processes[c].kill().await.unwrap();
+        processes[c] = launch(c, false);
+        processes[b].kill().await.unwrap();
+        assert_eq!(leader(vec![a, c]).await.2, released);
+        for i in [a, c] {
+            processes[i].kill().await.unwrap();
+        }
+        return;
+    }
     let paths = [&*configs[c], &*configs[a], &*configs[b]];
     let compact = "--studio-raft-compact";
     let replace = "--studio-raft-replace-fenced";

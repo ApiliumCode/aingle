@@ -33,6 +33,13 @@ const STUDIO_MANIFEST: &str = "raft_studio.json";
 #[cfg(feature = "dag")]
 mod checkpoint;
 
+#[cfg(feature = "dag")]
+pub(crate) enum InstallMode {
+    Replace,
+    Compact,
+    CatchUp,
+}
+
 // Keep this format readable even without the dag feature. Omitting None
 // preserves the checksum of pre-checkpoint Studio manifests byte for byte.
 #[derive(Clone, Copy, Serialize, Deserialize)]

@@ -141,7 +141,7 @@ impl CortexLogStore {
         *state = next;
         Ok(())
     }
-    /// Offline only. Consuming the store ensures no append can race the
+    /// Target must be stopped. Consuming the store ensures no append can race the
     /// generation switch or use the previous writer after publication.
     pub(crate) fn compact_studio(
         self,
@@ -149,25 +149,36 @@ impl CortexLogStore {
         meta: &SnapshotMetaOf<C>,
         vote: Vote,
         data: &[u8],
-        replacement: bool,
+        mode: InstallMode,
     ) -> io::Result<()> {
         use openraft::entry::RaftEntry;
         let old = *self.state.blocking_read();
         let applied = meta
             .last_log_id
             .ok_or_else(|| invalid("empty Studio image"))?;
-        if self.studio_lock.is_none()
-            || Arc::strong_count(&self.wal) != 1
-            || (replacement && (old.frames != 0 || old.vote.is_some() || old.committed.is_some()))
-            || (!replacement
-                && (old.tail != Some(applied)
-                    || old.committed != old.tail
-                    || old.vote != Some(vote)
-                    || self.checkpoint_meta(applied)? != *meta))
-        {
-            return Err(invalid(
-                "unexpected target state for offline Studio maintenance",
-            ));
+        let valid = match mode {
+            InstallMode::Replace => {
+                old.frames == 0 && old.vote.is_none() && old.committed.is_none()
+            }
+            InstallMode::Compact => {
+                old.tail == Some(applied)
+                    && old.committed == old.tail
+                    && old.vote == Some(vote)
+                    && self.checkpoint_meta(applied)? == *meta
+            }
+            InstallMode::CatchUp => {
+                old.committed.is_some()
+                    && old.tail.is_some_and(|id| {
+                        id.index < applied.index && id.leader_id <= applied.leader_id
+                    })
+                    && old.vote.is_some_and(|v| vote >= v)
+                    && vote.is_committed()
+                    && vote.leader_id == applied.leader_id
+                    && self.checkpoint_meta(applied)? == *meta
+            }
+        };
+        if self.studio_lock.is_none() || Arc::strong_count(&self.wal) != 1 || !valid {
+            return Err(invalid("unexpected target state for Studio maintenance"));
         }
         let membership_id = meta
             .last_membership
