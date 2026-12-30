@@ -221,7 +221,7 @@ impl HttpRaftRpcSender {
         ))
     }
 
-    fn post(&self, url: &str) -> reqwest::RequestBuilder {
+    pub(crate) fn post(&self, url: &str) -> reqwest::RequestBuilder {
         let request = self.client.post(url);
         if let Some(secret) = &self.cluster_secret {
             request.header("x-cluster-secret", secret)
