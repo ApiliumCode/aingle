@@ -7,6 +7,8 @@
 //! - Forward chaining: Apply rules to derive new facts
 //! - Backward chaining: Work backwards from a goal to find supporting facts
 
+pub mod entailment;
+
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 

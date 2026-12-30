@@ -193,7 +193,12 @@ async fn commit_with_files(
             let subject = triple.subject.as_name().ok_or_else(invalid)?;
             events::check_remove(&change.actor.account, subject)?;
             if let Some(permissions) = &permissions {
-                permissions.check(policy::Action::Remove, subject, triple.predicate.as_str())?;
+                permissions.check(
+                    policy::Action::Remove,
+                    subject,
+                    triple.predicate.as_str(),
+                    triple.object.as_node().and_then(|node| node.as_name()),
+                )?;
             }
             subjects.push(subject.to_owned());
             triple_ids.push(*id.as_bytes());
@@ -207,7 +212,12 @@ async fn commit_with_files(
         for t in &change.insert {
             validate_insert(t)?;
             if let Some(permissions) = &permissions {
-                permissions.check(policy::Action::Insert, &t.subject, &t.predicate)?;
+                permissions.check(
+                    policy::Action::Insert,
+                    &t.subject,
+                    &t.predicate,
+                    t.object.get("node").and_then(serde_json::Value::as_str),
+                )?;
             }
         }
         ops.push(DagPayload::TripleInsert {

@@ -146,13 +146,16 @@ impl Permissions {
         })
     }
 
-    pub(super) fn check(&self, action: Action, subject: &str, predicate: &str) -> Result<()> {
+    pub(super) fn check(
+        &self,
+        action: Action,
+        subject: &str,
+        predicate: &str,
+        named_object: Option<&str>,
+    ) -> Result<()> {
         let schema = predicate == "urn:aingle:studio:shacl"
             || subject == "urn:aingle:studio:shacl"
-            || matches!(
-                predicate.strip_prefix("http://www.w3.org/2000/01/rdf-schema#"),
-                Some("domain" | "range" | "subClassOf" | "subPropertyOf")
-            )
+            || aingle_logic::engine::entailment::is_schema(predicate, named_object)
             || self
                 .schema_prefixes
                 .iter()
