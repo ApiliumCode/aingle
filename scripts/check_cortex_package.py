@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEPS = ("aingle_graph", "aingle_wal", "aingle_raft")
 CORTEX = "aingle_cortex"
+LOCAL = ("aingle_graph", "aingle_raft")
 
 
 def check_dependency(name, version, dependency, packages):
@@ -27,6 +28,8 @@ def prepare(directory, destination):
     for name in (*DEPS, CORTEX):
         version = read(ROOT / "crates" / name / "Cargo.toml")["package"]["version"]
         versions[name] = version
+        if name == "aingle_wal":  # Already published. Validate registry resolution below.
+            continue
         stem = f"{name}-{version}"
         paths = [root / f"{stem}.crate" for root in directory]
         found = [path for path in paths if path.is_file()]
@@ -44,14 +47,14 @@ def prepare(directory, destination):
             raise ValueError(f"Incorrect package identity for {stem}")
         if any(p["name"] == "paste" for p in packages):
             raise ValueError(f"Unexpected paste dependency in {stem}")
-        for required in (DEPS if name == CORTEX else ("aingle_wal",) if name == "aingle_raft" else ()):
+        for required in (DEPS if name == CORTEX else DEPS[:2] if name == "aingle_raft" else ()):
             check_dependency(required, versions[required], manifest["dependencies"][required], packages)
     # Patches apply only to the extracted test copy, never to shipping archives.
     config = destination / f"{CORTEX}-{versions[CORTEX]}" / ".cargo"
     config.mkdir(exist_ok=True)
     with (config / "config.toml").open("x", encoding="utf-8") as output:
         print("[patch.crates-io]", file=output)
-        for name in DEPS:
+        for name in LOCAL:
             print(f'{name} = {{ path = "../{name}-{versions[name]}" }}', file=output)
 
 
