@@ -49,6 +49,8 @@ pub(super) struct StringStats {
     pub min: u32,
     pub max: u32,
     pub chars: u64,
+    pub plain: bool,
+    pub languages: Option<BTreeMap<String, u64>>,
 }
 
 #[derive(Clone)]
@@ -289,35 +291,49 @@ impl Snapshot {
             for col in columns.values_mut() {
                 let mut n = 0;
                 let mut freq = Vec::new();
-                let mut simple = i == 1;
+                let mut strings = i == 1;
                 let mut bounds: Option<StringStats> = None;
                 let mut min = None;
                 let mut max = None;
                 for (id, m) in super::counts::runs(col.rows(i == 1)) {
                     let rank = (id & 0xffffff) as usize;
                     seen[(id >> 24) as usize][rank / 64] |= 1u64 << (rank & 63);
-                    if simple {
+                    if strings {
                         let b = dict[(id >> 24) as usize].get(rank);
-                        simple = id >= 0x80000000 && b.last() == Some(&b'"');
-                        if simple {
-                            let text =
-                                std::str::from_utf8(b).map_err(|_| invalid("invalid literal"))?;
-                            let (value, _) = super::literals::lexical(text)
-                                .ok_or_else(|| invalid("invalid simple literal"))?;
-                            let stats = bounds.get_or_insert(StringStats {
+                        let text = std::str::from_utf8(b).map_err(|_| invalid("invalid UTF-8"))?;
+                        let literal = (id >= 0x80000000)
+                            .then(|| super::literals::lexical(text))
+                            .flatten();
+                        if let Some((value, language)) = literal {
+                            let stats = bounds.get_or_insert_with(|| StringStats {
                                 min: id,
                                 max: id,
                                 chars: 0,
+                                plain: true,
+                                languages: Some(BTreeMap::new()),
                             });
                             stats.chars += m * value.chars().count() as u64;
-                            if min.as_ref().is_none_or(|v| value < *v) {
-                                min = Some(value.clone());
-                                stats.min = id;
+                            if let Some(language) = language {
+                                stats.plain = false;
+                                if let Some(counts) = &mut stats.languages {
+                                    *counts.entry(language).or_default() += m;
+                                    if counts.len() > 64 {
+                                        stats.languages = None;
+                                    }
+                                }
                             }
-                            if max.as_ref().is_none_or(|v| value > *v) {
-                                max = Some(value);
-                                stats.max = id;
+                            if stats.plain {
+                                if min.as_ref().is_none_or(|v| value < *v) {
+                                    min = Some(value.clone());
+                                    stats.min = id;
+                                }
+                                if max.as_ref().is_none_or(|v| value > *v) {
+                                    max = Some(value);
+                                    stats.max = id;
+                                }
                             }
+                        } else {
+                            strings = false;
                         }
                     }
                     if i == 1 && n < 4096 {
@@ -325,7 +341,7 @@ impl Snapshot {
                     }
                     n += 1;
                 }
-                if simple {
+                if strings {
                     col.strings = bounds;
                 }
                 col.distinct[i] = n;

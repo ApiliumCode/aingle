@@ -28,7 +28,9 @@ def quote(value):
 def batch(url, token, files, output, mode, flags):
     # A new curl process per pass. The receipt primes a single connection.
     config = []
-    for i, path in enumerate([None, *files]):
+    standalone = mode == "grouped"
+    requests = files if standalone else [None, *files]
+    for i, path in enumerate(requests):
         if i:
             config.append("next")
         config.extend(["silent", "show-error", 'noproxy = "*"', "http1.1",
@@ -40,7 +42,7 @@ def batch(url, token, files, output, mode, flags):
             response = output / "proof.json"
             endpoint = "provenance"
         else:
-            response = output / f"{i-1}.tsv"
+            response = output / ("request.tsv" if standalone else f"{i-1}.tsv")
             endpoint = "sparql"
             fields += " %header{x-aingle-dag-action} %header{x-aingle-index-digest}"
             config.extend(['header = "Content-Type: application/sparql-query"',
@@ -54,8 +56,10 @@ def batch(url, token, files, output, mode, flags):
         input=("\n".join(config) + "\n").encode(), capture_output=True, creationflags=flags,
     )
     lines = result.stdout.decode().splitlines()
-    if result.returncode or len(lines) != len(files) + 1:
+    if result.returncode or len(lines) != len(requests):
         raise RuntimeError(f"Incomplete HTTP pass, curl status {result.returncode}")
+    if standalone:
+        return lines
     if lines[0].split()[:2] != ["200", "1"]:
         raise RuntimeError("Failed to fetch the signed index registration")
     return lines[1:]
@@ -96,41 +100,59 @@ def run_passes(args, url, token, files, flags):
         writer = csv.writer(tab, delimiter="\t")
         network = csv.writer(transport, delimiter="\t")
         network.writerow(["query", "pass", "connections", "connect_ms", "ttfb_ms", "action_hash"])
-        for run in range(args.repetitions + 1):
-            lines = batch(url, token, files, output, args.connection, flags)
-            action = verify_pass(args.binary, output, args.digest, trusted, flags)
+        def requests():
+            if args.connection == "grouped":
+                # One fresh curl process per request. Warm each query immediately
+                # before its measurements. Pin the proof on both sides of the run.
+                batch(url, token, [], output, "close", flags)
+                action = verify_pass(args.binary, output, args.digest, trusted, flags)
+                for i, path in enumerate(files):
+                    for run in range(args.repetitions + 1):
+                        line, = batch(url, token, [path], output, "grouped", flags)
+                        yield i, path, run, line, action, output / "request.tsv"
+                    if (i + 1) % 15 == 0:
+                        print(f"Verified {i + 1} queries (grouped)", flush=True)
+                batch(url, token, [], output, "close", flags)
+                if verify_pass(args.binary, output, args.digest, trusted, flags) != action:
+                    raise RuntimeError("Registration changed during grouped run")
+            else:
+                for run in range(args.repetitions + 1):
+                    lines = batch(url, token, files, output, args.connection, flags)
+                    action = verify_pass(args.binary, output, args.digest, trusted, flags)
+                    for i, (path, line) in enumerate(zip(files, lines, strict=True)):
+                        yield i, path, run, line, action, output / f"{i}.tsv"
+                    print(f"Pass {run} verified {len(files)} responses ({args.connection})", flush=True)
+
+        for i, path, run, line, action, response in requests():
             if pinned is not None and pinned != action:
                 raise RuntimeError("Registration changed between passes")
             pinned = action
-            for i, (path, line) in enumerate(zip(files, lines, strict=True)):
-                fields = line.split()
-                if len(fields) != 8 or fields[0] != "200" or fields[6:] != [action, args.digest]:
-                    raise RuntimeError(f"Unverified response for {path.name}, HTTP {fields[:1]}")
-                code, connects, connect, first, seconds, size = fields[:6]
-                if int(connects) != int(args.connection == "close"):
-                    raise RuntimeError(f"Unexpected connection count for {path.name}")
-                ms = float(seconds) * 1000
-                response = output / f"{i}.tsv"
-                if int(size) < 2 or response.stat().st_size != int(size):
-                    raise RuntimeError(f"Truncated response for {path.name}")
-                with response.open("rb") as stream:
-                    checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-                if hashes.setdefault(path.stem, checksum) != checksum or (
-                        reference is not None and reference[path.stem] != checksum):
-                    raise RuntimeError(f"Response checksum changed for {path.name}")
-                writer.writerow([i, path.stem, run, code, round(ms, 3), size])
-                network.writerow([path.stem, run, connects, round(float(connect) * 1000, 3),
-                                  round(float(first) * 1000, 3), action])
-                if run:
-                    timings[i].append(ms)
+            fields = line.split()
+            if len(fields) != 8 or fields[0] != "200" or fields[6:] != [action, args.digest]:
+                raise RuntimeError(f"Unverified response for {path.name}, HTTP {fields[:1]}")
+            code, connects, connect, first, seconds, size = fields[:6]
+            if int(connects) != int(args.connection != "persistent"):
+                raise RuntimeError(f"Unexpected connection count for {path.name}")
+            ms = float(seconds) * 1000
+            if int(size) < 2 or response.stat().st_size != int(size):
+                raise RuntimeError(f"Truncated response for {path.name}")
+            with response.open("rb") as stream:
+                checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+            if hashes.setdefault(path.stem, checksum) != checksum or (
+                    reference is not None and reference[path.stem] != checksum):
+                raise RuntimeError(f"Response checksum changed for {path.name}")
+            writer.writerow([i, path.stem, run, code, round(ms, 3), size])
+            network.writerow([path.stem, run, connects, round(float(connect) * 1000, 3),
+                              round(float(first) * 1000, 3), action])
+            if run:
+                timings[i].append(ms)
             tab.flush()
             transport.flush()
-            print(f"Pass {run} verified {len(files)} responses ({args.connection})", flush=True)
     (output / "checksums.json").write_text(json.dumps(hashes, indent=2) + "\n")
     medians = [statistics.median(times) for times in timings]
     mean = statistics.geometric_mean(medians)
     (output / "summary.json").write_text(json.dumps({
-        "queries": len(medians), "passes": args.repetitions + 1,
+        "queries": len(medians), "passes": args.repetitions + 1, "connection": args.connection,
         "digest": args.digest, "action": pinned, "geometric_mean_ms": mean,
         "reference_checked": reference is not None,
     }, indent=2) + "\n")
@@ -190,7 +212,7 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--node", type=Path, help="Reuse a dedicated benchmark node")
     parser.add_argument("--repetitions", type=int, default=3, choices=range(1, 10))
-    parser.add_argument("--connection", choices=("persistent", "close"), default="persistent")
+    parser.add_argument("--connection", choices=("persistent", "close", "grouped"), default="persistent")
     parser.add_argument("--trusted-key", help="Ed25519 public key in hex, pinned independently")
     parser.add_argument("--reference", type=Path, help="Expected response SHA-256 by query name")
     parser.add_argument("--max-geomean-ms", type=float, help="Fail above the calibrated latency budget")

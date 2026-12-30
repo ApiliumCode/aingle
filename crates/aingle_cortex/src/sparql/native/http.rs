@@ -116,7 +116,12 @@ fn write_select(
     derived: bool,
     mut out: impl Write,
 ) -> io::Result<()> {
-    if let Some(path) = super::path_select::two_hop(query) {
+    if let Some(scan) = (!derived)
+        .then(|| super::scan_select::projection(query))
+        .flatten()
+    {
+        scan.write(db, &mut out)?;
+    } else if let Some(path) = super::path_select::two_hop(query) {
         path.write(db, &mut out)?;
     } else if let Some(tsv) = (!derived).then(|| aggregate::evaluate(db, query)).flatten() {
         out.write_all(tsv.as_bytes())?;

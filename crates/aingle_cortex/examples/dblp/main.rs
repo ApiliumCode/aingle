@@ -501,6 +501,40 @@ mod tests {
     }
 
     #[test]
+    fn mixed_language_statistics_preserve_frequency_and_unicode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("input.nt.gz");
+        let target = tmp.path().join("index");
+        let mut gz = GzEncoder::new(File::create(&source).unwrap(), Compression::fast());
+        gz.write_all(
+            br#"<urn:a> <urn:p> "a\u00F1o"@ES .
+<urn:b> <urn:p> "a\u00F1o"@ES .
+<urn:c> <urn:p> "year" .
+<urn:d> <urn:p> "x"@en .
+"#,
+        )
+        .unwrap();
+        gz.finish().unwrap();
+        build::run(&target, &source, usize::MAX);
+        let db = snapshot::Snapshot::open(&target).unwrap();
+        for (expr, filter, expected) in [
+            ("SUM(STRLEN(?v))", "", "11"),
+            ("COUNT(*)", "FILTER(LANG(?v) = \"es\")", "2"),
+            ("COUNT(*)", "FILTER(LANG(?v) = \"\")", "1"),
+            ("COUNT(*)", "FILTER(LANG(?v) = \"fr\")", "0"),
+        ] {
+            let query =
+                parse_sparql(&format!("SELECT ({expr} AS ?n) {{?s <urn:p> ?v {filter}}}")).unwrap();
+            assert_eq!(
+                aggregate::evaluate(&db, &query.query).unwrap(),
+                format!("?n\n{expected}\n")
+            );
+        }
+        let query = parse_sparql("SELECT (MIN(?v) AS ?n) { ?s <urn:p> ?v }").unwrap();
+        assert!(aggregate::evaluate(&db, &query.query).is_none());
+    }
+
+    #[test]
     fn prefix_ranges_include_escaped_literals_and_skip_non_matches() {
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("input.nt.gz");

@@ -16,6 +16,8 @@ mod path_select;
 #[cfg(feature = "dag")]
 mod route;
 #[cfg(feature = "dag")]
+mod scan_select;
+#[cfg(feature = "dag")]
 mod signature;
 #[cfg(feature = "dag")]
 pub use http::mount;
