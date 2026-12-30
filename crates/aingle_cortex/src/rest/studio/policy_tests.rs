@@ -6,7 +6,9 @@ use aingle_graph::dag::DagSigningKey;
 use serde_json::{json, Value};
 use std::fs;
 
+mod analytics;
 mod ha_tests;
+mod reasoning;
 
 struct Writer {
     state: AppState,

@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+mod analytics;
 mod memory;
+mod reasoning;
 mod reserved;
 
 pub(crate) type Cache = Arc<Mutex<Index>>;
@@ -681,6 +683,19 @@ impl Index {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Query {
+    Reason {
+        base: String,
+        target: String,
+        subject: String,
+        depth: Option<usize>,
+        limit: Option<usize>,
+    },
+    Analytics {
+        base: String,
+        target: String,
+        predicates: Vec<String>,
+        analysis: analytics::Analysis,
+    },
     Memory {
         base: String,
         target: String,
@@ -743,8 +758,18 @@ pub(crate) async fn query(
             "Only impact replay is available during restore".into(),
         ));
     }
+    if let Query::Analytics {
+        analysis,
+        predicates,
+        ..
+    } = &input
+    {
+        analysis.validate(predicates)?;
+    }
     let base = match &input {
-        Query::Resolve { base, .. }
+        Query::Reason { base, .. }
+        | Query::Analytics { base, .. }
+        | Query::Resolve { base, .. }
         | Query::Memory { base, .. }
         | Query::Impact { base, .. }
         | Query::Slice { base, .. }
@@ -754,7 +779,7 @@ pub(crate) async fn query(
         | Query::Lineage { base, .. } => base.clone(),
     };
     let key = state.dag_verifying_key().ok_or_else(invalid)?;
-    let mut index = cache.lock().await;
+    let mut index = cache.lock_owned().await;
     let graph = state.graph.read().await;
     let tips = graph.dag_store().ok_or_else(invalid)?.tips()?;
     if tips.len() != 1 || tips[0].to_hex() != base {
@@ -765,6 +790,41 @@ pub(crate) async fn query(
         return Err(err);
     }
     let mut reply = match input {
+        job @ (Query::Reason { .. } | Query::Analytics { .. }) => {
+            // One projection per writer, including abandoned requests. Do
+            // not hold the graph read lock over a long computation.
+            drop(graph);
+            let result = tokio::task::spawn_blocking(move || match job {
+                Query::Reason {
+                    target,
+                    subject,
+                    depth,
+                    limit,
+                    ..
+                } => index.reason(index.revision(&target)?, &subject, depth, limit),
+                Query::Analytics {
+                    target,
+                    predicates,
+                    analysis,
+                    ..
+                } => index.analyze(index.revision(&target)?, &predicates, analysis),
+                _ => unreachable!("only read-only projections enter this worker"),
+            })
+            .await
+            .map_err(|_| Error::Internal("Studio projection worker failed".into()))??;
+            if state
+                .graph
+                .read()
+                .await
+                .dag_store()
+                .ok_or_else(invalid)?
+                .tips()?
+                != tips
+            {
+                return Err(invalid());
+            }
+            result
+        }
         Query::Memory {
             target,
             subject,
