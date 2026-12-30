@@ -19,7 +19,7 @@ env:
   RUST_VERSION: "1.97.0"
   CARGO_TERM_COLOR: always
   # Package the new dependency versions together before publishing.
-  RELEASE_PACKAGES: "-p aingle_graph -p aingle_raft -p aingle_cortex"
+  RELEASE_PACKAGES: "-p aingle_graph -p aingle_logic -p aingle_raft -p aingle_cortex"
   VERIFY_PACKAGES: "-p aingle_minimal -p aingle_quic"
 
 jobs:

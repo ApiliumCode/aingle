@@ -6,9 +6,9 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEPS = ("aingle_graph", "aingle_wal", "aingle_raft")
+DEPS = ("aingle_graph", "aingle_wal", "aingle_logic", "aingle_raft")
 CORTEX = "aingle_cortex"
-LOCAL = ("aingle_graph", "aingle_raft")
+LOCAL = ("aingle_graph", "aingle_logic", "aingle_raft")
 
 
 def check_dependency(name, version, dependency, packages):
@@ -47,7 +47,12 @@ def prepare(directory, destination):
             raise ValueError(f"Incorrect package identity for {stem}")
         if any(p["name"] == "paste" for p in packages):
             raise ValueError(f"Unexpected paste dependency in {stem}")
-        for required in (DEPS if name == CORTEX else DEPS[:2] if name == "aingle_raft" else ()):
+        dependencies = {
+            CORTEX: DEPS,
+            "aingle_raft": ("aingle_graph", "aingle_wal"),
+            "aingle_logic": ("aingle_graph",),
+        }
+        for required in dependencies.get(name, ()):
             check_dependency(required, versions[required], manifest["dependencies"][required], packages)
     # Patches apply only to the extracted test copy, never to shipping archives.
     config = destination / f"{CORTEX}-{versions[CORTEX]}" / ".cargo"

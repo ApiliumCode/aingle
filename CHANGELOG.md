@@ -7,12 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.17.0] - Unreleased
 
-Córtex 0.17.0 uses aingle_graph 0.11.4, aingle_raft 0.13.0 and the published aingle_wal 0.9.0.
+Córtex 0.17.0 uses aingle_graph 0.11.4, aingle_logic 0.11.1, aingle_raft 0.13.0 and the published aingle_wal 0.9.0.
 
 - Stream single-predicate projections from the immutable PSO index. Use shard endpoints for grouped IRI bounds and retain string length statistics across language tags.
 - Add a grouped HTTP benchmark mode with a new curl process per request and signed registration checks.
 - Support up to ten million live facts in the Studio writer with compact revision indexes and sequential verification during recovery.
 - Allow a returning enrolled Raft voter to request a verified checkpoint from both peers on startup. See [eligibility and limits](crates/aingle_raft/STUDIO_RECOVERY.md).
+- Analyze a pinned revision with PageRank, weak components, community detection and directed shortest paths. Trace supported RDFS and OWL deductions to signed premises without asserting the result.
+- Verify contributions from subject-partitioned native snapshots before combining distributed counts. Reject incomplete responses.
 
 ## [0.16.0] - 2026-12-30
 

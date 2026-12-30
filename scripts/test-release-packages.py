@@ -11,7 +11,7 @@ class ReleasePackages(unittest.TestCase):
     def test_release_and_preflight_ship_the_same_dependency_closure(self):
         for workflow in ("release", "cortex-package"):
             source = (ROOT / ".github/workflows" / f"{workflow}.yml").read_text()
-            self.assertIn('RELEASE_PACKAGES: "-p aingle_graph -p aingle_raft -p aingle_cortex"', source)
+            self.assertIn('RELEASE_PACKAGES: "-p aingle_graph -p aingle_logic -p aingle_raft -p aingle_cortex"', source)
             self.assertIn("scripts/check_cortex_package.py", source)
             self.assertIn("cargo publish --locked $RELEASE_PACKAGES", source)
             self.assertNotIn("cargo publish --locked -p aingle_cortex", source)
