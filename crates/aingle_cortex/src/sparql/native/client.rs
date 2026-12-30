@@ -5,6 +5,29 @@ use super::IndexProof;
 use reqwest::{header::HeaderValue, Client, Response, Url};
 use std::{net::IpAddr, time::Duration};
 
+pub(super) async fn bounded_json<T: serde::de::DeserializeOwned>(
+    mut response: Response,
+    limit: usize,
+) -> Result<T, String> {
+    if response.status() != reqwest::StatusCode::OK
+        || response.content_length().is_some_and(|n| n > limit as u64)
+    {
+        return Err("unavailable or oversized native response".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "incomplete native response")?
+    {
+        if chunk.len() > limit - bytes.len() {
+            return Err("oversized native response".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "malformed native response".into())
+}
+
 /// Reusable HTTP connection pool pinned to a verified index registration.
 /// Consume each TSV response fully to reuse its connection on the next SELECT.
 #[derive(Clone)]
@@ -56,7 +79,7 @@ impl IndexClient {
         if response.status() != reqwest::StatusCode::OK {
             return Err(format!("index provenance returned {}", response.status()));
         }
-        let proof: IndexProof = response.json().await.map_err(|e| e.to_string())?;
+        let proof: IndexProof = bounded_json(response, 64 * 1024).await?;
         proof.verify(digest, trusted_key)?;
         Ok(Self {
             client,
@@ -69,6 +92,12 @@ impl IndexClient {
     /// The receipt verified at connection time.
     pub fn proof(&self) -> &IndexProof {
         &self.proof
+    }
+
+    pub(super) fn shard_counts(&self) -> reqwest::RequestBuilder {
+        self.client
+            .post(format!("{}/shard-counts", self.url))
+            .header("x-aingle-index-token", self.token.clone())
     }
 
     /// Stream a TSV response only if its registration matches the pinned receipt.

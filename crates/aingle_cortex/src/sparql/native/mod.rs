@@ -22,7 +22,9 @@ mod signature;
 #[cfg(feature = "dag")]
 pub use http::mount;
 #[cfg(feature = "dag")]
-pub(crate) use http::{explore, project, provenance, select, Mount};
+pub(crate) use http::{explore, project, provenance, select, shard_counts, Mount};
+#[cfg(feature = "dag")]
+pub mod federation;
 #[cfg(feature = "dag")]
 mod provenance;
 #[cfg(feature = "dag")]

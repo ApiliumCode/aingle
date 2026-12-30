@@ -11,6 +11,17 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().collect();
+    if args.iter().any(|a| {
+        matches!(
+            a.to_str(),
+            Some("--shard-revision" | "--shard-coordinator" | "--verify-shard-report")
+        )
+    }) {
+        #[cfg(all(feature = "dag", feature = "sparql"))]
+        return aingle_cortex::sparql::native::federation::command(&args).await;
+        #[cfg(not(all(feature = "dag", feature = "sparql")))]
+        return Err("Sharded reads require the dag and sparql features".into());
+    }
     if args
         .iter()
         .any(|a| a.to_string_lossy().starts_with("--studio-raft-") && a != "--studio-raft-init")
@@ -319,6 +330,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Witness groups need a dedicated persistent local writer and a separate witness listener".into());
     }
 
+    if std::env::var_os("AINGLE_INDEX_PARTITION").is_some()
+        && (!cfg!(all(feature = "dag", feature = "sparql"))
+            || !args.iter().any(|a| a == "--native-index")
+            || !config
+                .host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+            || std::env::var_os("AINGLE_STUDIO_PROJECTION_KEY").is_some()
+            || std::env::var_os("AINGLE_STUDIO_TOKEN").is_some())
+    {
+        return Err("Shards require an immutable loopback native index".into());
+    }
+
     // Capture bind address and db_path before config is moved
     #[allow(unused_variables)]
     let bind_host = config.host.clone();
@@ -524,6 +548,8 @@ fn print_help() {
     println!("    --verify-index-proof FILE DIGEST TRUSTED_PUBLIC_KEY [INDEX_DIR]");
     #[cfg(all(feature = "dag", feature = "sparql"))]
     println!("    --native-index DIR DIGEST  Signed read-only RDF projection (requires AINGLE_INDEX_TOKEN)");
+    #[cfg(all(feature = "dag", feature = "sparql"))]
+    println!("    --shard-revision CONFIG | --shard-coordinator CONFIG REVISION | --verify-shard-report CONFIG REVISION REPORT");
     println!("    --rate-limit-rpm N   Per-client requests per minute (default: 100)");
     println!("    --flush-interval <S> Periodic flush interval in seconds (default: 300, 0=off)");
     println!("    --mcp                Serve MCP over stdio (requires --features mcp)");
