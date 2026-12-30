@@ -77,3 +77,78 @@ signed histories, rejected replacement and rollback, and impact replay
 using a public key alone. Run
 `cargo test --locked -p aingle_cortex --test studio_ha` to exercise the
 actual loopback listener, forced termination, restart and startup refusals.
+
+## Dedicated three-voter journal
+
+The dedicated Studio Raft process is separate from the paired writer above.
+It stores one project's immutable records, import progress, writer epoch,
+owner and pending reservation. It has no project signing seed. Use a private
+configuration for each fixed voter, a loopback client API and authenticated
+Raft transport. Use mutual TLS off loopback. Keep the shared group secret
+separate from the Studio API token and from any writer credentials.
+
+Start each new voter **once** with `aingle-cortex --studio-raft-init CONFIG`.
+Only voter 1 initializes membership. Restart an enrolled voter with
+`aingle-cortex --studio-raft CONFIG`. Never initialize a lost voter again.
+Local checkpoints run after 256 applied entries and can be requested with
+`POST /api/v1/studio/raft/checkpoint` using the Studio token. They do not
+remove WAL segments. The dedicated RPC listener accepts no snapshot uploads.
+
+### Offline compaction and replacement
+
+These commands require downtime. The three arguments are private JSON voter
+configurations, with the target first. The maintenance process must be able
+to open the **original** survivor volumes exclusively on one trusted host.
+Use storage that honors file locks, flushes and atomic renames. Adjust local
+paths for mounted volumes if needed. Keep project, signer, binding, secret,
+member addresses in their original order and each node ID unchanged.
+
+1. Pause the writer. Record the authenticated leader response from
+   `GET /api/v1/studio/raft/head` and preserve verified backups and independent
+   witness evidence. For replacement, permanently fence the failed instance
+   and its storage before continuing. Ensure the two survivors have elected
+   a leader and caught up. For compaction, all three must be caught up.
+2. Stop the voters. Run one of the following commands. For replacement,
+   configure a new, **nonexistent** target data directory. The flag attests
+   that the former instance cannot return. The tool cannot fence a host.
+
+```sh
+aingle-cortex --studio-raft-compact voter3.json voter1.json voter2.json
+aingle-cortex --studio-raft-replace-fenced voter3.json voter1.json voter2.json
+```
+
+3. Check the reported voter and committed index. Restart with
+   `--studio-raft`, wait for a quorum and compare the entire leader head and
+   signed records against the pre-maintenance evidence. A pending reservation
+   still requires the original marker proof and the normal writer recovery
+   procedure. Do not retry an uncertain edit until its status is known.
+
+Each source restores its own authenticated checkpoint and replays its
+committed suffix. The transfer occurs in memory. The tool verifies signatures,
+user proofs, parent order and materialized triples and compares the complete
+canonical projections, vote and committed log ID. An uncommitted tail,
+different projection or ballot, missing current-term commit or insufficient
+membership stops maintenance. An existing compaction target must agree too.
+A replacement cannot use a vote naming the missing voter as leader.
+
+The target re-seals the complete projection under its own checkpoint key.
+A new WAL generation retains the original membership anchor. A manifest
+rename publishes the verified snapshot, vote, commit and purged boundary
+together before old segments are removed. A crash may leave unreachable
+files. Preserve them for diagnosis. A replacement has no startable identity
+until installation succeeds. If interrupted, inspect the target before
+retrying and use a fresh path for an incomplete replacement. Keep the
+survivors intact. Never edit manifests, mix generations or downgrade a
+compacted voter. If the quorum disagrees, resume normal catch-up on the
+original survivors before attempting maintenance again.
+
+This procedure does not protect against coordinated rollback of both
+survivor volumes or compromise of the shared secret. Keep independent
+witnesses and backups. Plan memory for the complete signed histories and
+temporary projections. Startup verifies the signed actions again. History
+size still grows with the number of accepted actions.
+
+Run `cargo test --locked -p aingle_cortex --test studio_raft_recovery` for the
+three-process drill and `cargo test --locked -p aingle_raft --features dag --lib`
+for damaged checkpoints, diverging reservations, interrupted publication
+and recovery across a compacted prefix.

@@ -3,7 +3,7 @@
 
 //! Raft log storage backed by WAL segments.
 //!
-//! Studio keeps its entire history. A checksummed manifest publishes the
+//! Studio keeps its entire signed history. A checksummed manifest publishes the
 //! durable WAL prefix, logical end of log, vote and committed ID atomically.
 //! The general Cortex store also supports snapshots and legacy sidecars.
 
@@ -56,6 +56,29 @@ struct HardState {
     tail: Option<LogId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checkpoint: Option<Checkpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<Base>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Base {
+    purged: LogId,
+    generation: u64,
+}
+
+impl HardState {
+    fn segments_dir(&self, dir: &Path) -> PathBuf {
+        match self.base {
+            None => dir.to_owned(),
+            Some(base) => dir.join(format!("raft-generation-{}", base.generation)),
+        }
+    }
+
+    fn contains(&self, log: &Log, id: LogId) -> bool {
+        self.base.is_some_and(|b| b.purged == id)
+            || log.get(&id.index).is_some_and(|e| e.log_id == id)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -87,6 +110,8 @@ pub struct CortexLogStore {
     wal_dir: PathBuf,
     // Held for the lifetime of a Studio store, including recovery.
     studio_lock: Option<File>,
+    // Physical frame zero is retained solely as the fixed membership anchor.
+    anchor: Option<Entry>,
     #[cfg(feature = "dag")]
     checkpoint_lock: std::sync::Mutex<()>,
 }
@@ -126,6 +151,7 @@ impl CortexLogStore {
             wal,
             wal_dir: wal_dir.to_path_buf(),
             studio_lock: None,
+            anchor: None,
             #[cfg(feature = "dag")]
             checkpoint_lock: Default::default(),
         })
@@ -143,18 +169,18 @@ impl CortexLogStore {
             .open(wal_dir.join("raft_studio.lock"))?;
         lock.try_lock().map_err(io::Error::from)?;
         let path = wal_dir.join(STUDIO_MANIFEST);
-        let segments = segment::list_segments(wal_dir)?;
-        for segment in &segments {
-            let seq = segment::parse_segment_seq(segment)
-                .ok_or_else(|| invalid("invalid Studio WAL segment filename"))?;
-            if segment != &wal_dir.join(format!("wal-{seq:016}.seg"))
-                || !segment.symlink_metadata()?.is_file()
-            {
-                return Err(invalid("unexpected Studio WAL segment"));
-            }
-        }
         if !path.try_exists()? {
-            if !segments.is_empty()
+            for entry in fs::read_dir(wal_dir)? {
+                let name = entry?.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("raft-generation-") || name.starts_with("raft_studio_snapshot_")
+                {
+                    return Err(invalid(
+                        "missing Studio Raft manifest for existing snapshot",
+                    ));
+                }
+            }
+            if !segment::list_segments(wal_dir)?.is_empty()
                 || Self::vote_path(wal_dir).try_exists()?
                 || Self::committed_path(wal_dir).try_exists()?
                 || Self::purged_path(wal_dir).try_exists()?
@@ -169,12 +195,27 @@ impl CortexLogStore {
         if checksum != *blake3::hash(&serde_json::to_vec(&state)?).as_bytes() {
             return Err(invalid("Studio Raft manifest checksum mismatch"));
         }
-        let log = Self::recover_studio(&segments, state)?;
-        let wal = Arc::new(WalWriter::open(wal_dir)?);
+        let segments_dir = state.segments_dir(wal_dir);
+        if !segments_dir.symlink_metadata()?.is_dir() {
+            return Err(invalid("invalid Studio WAL generation"));
+        }
+        let segments = segment::list_segments(&segments_dir)?;
+        for segment in &segments {
+            let seq = segment::parse_segment_seq(segment)
+                .ok_or_else(|| invalid("invalid Studio WAL segment filename"))?;
+            if segment != &segments_dir.join(format!("wal-{seq:016}.seg"))
+                || !segment.symlink_metadata()?.is_file()
+            {
+                return Err(invalid("unexpected Studio WAL segment"));
+            }
+        }
+        let (log, anchor) = Self::recover_studio(&segments, state)?;
+        let wal = Arc::new(WalWriter::open(&segments_dir)?);
         Ok(Self {
             state: RwLock::new(state),
             log: RwLock::new(log),
-            purged_log_id: RwLock::new(None),
+            purged_log_id: RwLock::new(state.base.map(|b| b.purged)),
+            anchor,
             wal,
             wal_dir: wal_dir.to_path_buf(),
             studio_lock: Some(lock),
@@ -189,12 +230,13 @@ impl CortexLogStore {
         expected: &openraft::Membership<u64, crate::CortexNode>,
     ) -> io::Result<()> {
         let entries = self.log.read().await;
-        for (index, entry) in entries.iter() {
+        for entry in self.anchor.iter().chain(entries.values()) {
+            let index = entry.log_id.index;
             match &entry.payload {
-                openraft::EntryPayload::Membership(m) if *index == 0 && m == expected => (),
-                openraft::EntryPayload::Blank if *index > 0 => (),
+                openraft::EntryPayload::Membership(m) if index == 0 && m == expected => (),
+                openraft::EntryPayload::Blank if index > 0 => (),
                 openraft::EntryPayload::Normal(req)
-                    if *index > 0 && matches!(req.kind, WalEntryKind::StudioCommand { .. }) => {}
+                    if index > 0 && matches!(req.kind, WalEntryKind::StudioCommand { .. }) => {}
                 _ => return Err(invalid("unexpected Studio log membership or payload")),
             }
         }
@@ -209,7 +251,20 @@ impl CortexLogStore {
         )
     }
 
-    fn recover_studio(segments: &[PathBuf], state: HardState) -> io::Result<Log> {
+    fn recover_studio(segments: &[PathBuf], state: HardState) -> io::Result<(Log, Option<Entry>)> {
+        if let Some(base) = state.base {
+            if base.purged.index == 0
+                || base.purged.index == u64::MAX
+                || state
+                    .checkpoint
+                    .is_none_or(|cp| cp.applied.index < base.purged.index)
+                || state
+                    .vote
+                    .is_none_or(|v| v.leader_id < base.purged.leader_id)
+            {
+                return Err(invalid("invalid Studio WAL compaction boundary"));
+            }
+        }
         if let Some(cp) = state.checkpoint {
             if cp.frames == 0
                 || cp.frames > state.frames
@@ -239,6 +294,16 @@ impl CortexLogStore {
                     return Err(invalid(format!("non-Raft WAL frame at {seq}")));
                 };
                 let entry = decode_entry(index, term, &data)?;
+                if state.base.is_some_and(|b| {
+                    if seq == 0 {
+                        index != 0
+                            || !matches!(entry.payload, openraft::EntryPayload::Membership(_))
+                    } else {
+                        index <= b.purged.index
+                    }
+                }) {
+                    return Err(invalid("invalid Studio WAL generation anchor or suffix"));
+                }
                 if let Some(cp) = state.checkpoint {
                     // Physical frames include discarded uncommitted tails.
                     // Nothing appended later may replace a checkpointed entry.
@@ -264,14 +329,16 @@ impl CortexLogStore {
         if seq != state.frames || hash != state.hash {
             return Err(invalid("missing or corrupted durable Studio WAL prefix"));
         }
-        if log.values().next_back().map(|e| e.log_id) != state.tail
-            || log.keys().copied().ne(0..log.len() as u64)
+        let anchor = state.base.and_then(|_| log.remove(&0));
+        let base = state.base.map(|b| b.purged);
+        let start = base.map_or(0, |id| id.index + 1);
+        if base.is_some() != anchor.is_some()
+            || log.values().next_back().map(|e| e.log_id).or(base) != state.tail
+            || log.keys().copied().ne((start..).take(log.len()))
             || state
                 .checkpoint
-                .is_some_and(|cp| log.get(&cp.applied.index).map(|e| e.log_id) != Some(cp.applied))
-            || state
-                .committed
-                .is_some_and(|id| log.get(&id.index).map(|e| e.log_id) != Some(id))
+                .is_some_and(|cp| !state.contains(&log, cp.applied))
+            || state.committed.is_some_and(|id| !state.contains(&log, id))
         {
             return Err(invalid(
                 "incomplete Studio Raft log or mismatched committed ID",
@@ -290,7 +357,7 @@ impl CortexLogStore {
                 fs::remove_file(extra)?;
             }
         }
-        Ok(log)
+        Ok((log, anchor))
     }
 
     /// Get the WAL writer reference.
@@ -424,11 +491,12 @@ impl CortexLogStore {
         let mut log = self.log.write().await;
         let mut state = self.state.write().await;
         let mut next = *state;
+        let first = state.tail.map_or(0, |id| id.index.saturating_add(1));
         if self.studio_lock.is_some()
             && batch
                 .iter()
                 .map(|(e, _)| e.log_id.index)
-                .ne(log.len() as u64..(log.len() + batch.len()) as u64)
+                .ne((first..).take(batch.len()))
         {
             return Err(invalid("non-contiguous Studio Raft append"));
         }
@@ -461,7 +529,10 @@ impl CortexLogStore {
 
     pub async fn last_log_id(&self) -> Option<LogId> {
         let log = self.log.read().await;
-        log.values().last().map(|e| e.log_id)
+        log.values()
+            .last()
+            .map(|e| e.log_id)
+            .or(*self.purged_log_id.read().await)
     }
 }
 
@@ -538,7 +609,7 @@ impl RaftLogStorage<C> for Arc<CortexLogStore> {
         };
         if self.studio_lock.is_some() {
             if committed.map(|id| id.index) < state.committed.map(|id| id.index)
-                || committed.is_some_and(|id| log.get(&id.index).map(|e| e.log_id) != Some(id))
+                || committed.is_some_and(|id| !state.contains(&log, id))
             {
                 return Err(invalid("missing or regressing Studio commit"));
             }
@@ -575,7 +646,7 @@ impl RaftLogStorage<C> for Arc<CortexLogStore> {
         if self.studio_lock.is_some() {
             let mut state = self.state.write().await;
             if last_log_id.map(|id| id.index) < state.committed.map(|id| id.index)
-                || last_log_id.is_some_and(|id| log.get(&id.index).map(|e| e.log_id) != Some(id))
+                || last_log_id.is_some_and(|id| !state.contains(&log, id))
             {
                 return Err(invalid(
                     "invalid Studio truncation or loss of committed prefix",
@@ -610,7 +681,9 @@ impl RaftLogStorage<C> for Arc<CortexLogStore> {
 
     async fn purge(&mut self, log_id: LogId) -> io::Result<()> {
         if self.studio_lock.is_some() {
-            return Err(invalid("Studio needs its full log for replay"));
+            return Err(invalid(
+                "Studio compaction requires offline quorum agreement",
+            ));
         }
         let mut log = self.log.write().await;
         let mut purged = self.purged_log_id.write().await;

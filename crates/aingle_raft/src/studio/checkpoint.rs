@@ -7,7 +7,11 @@
 
 use super::*;
 use crate::log_store::CortexLogStore;
-use openraft::storage::Snapshot;
+use openraft::{
+    alias::VoteOf,
+    storage::{RaftLogStorage, Snapshot},
+    RaftLogReader,
+};
 use tokio::task::spawn_blocking;
 
 type Image = SnapshotOf<C, Cursor<Vec<u8>>>;
@@ -36,14 +40,20 @@ pub(super) mod live_rows {
         live: &HashMap<TripleId, String>,
         s: S,
     ) -> Result<S::Ok, S::Error> {
-        s.collect_seq(live.iter())
+        let mut rows: Vec<_> = live.iter().collect();
+        rows.sort_unstable_by_key(|(id, _)| id.as_bytes());
+        s.collect_seq(rows)
     }
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(
         d: D,
     ) -> Result<HashMap<TripleId, String>, D::Error> {
-        Ok(Vec::<(TripleId, String)>::deserialize(d)?
-            .into_iter()
-            .collect())
+        let rows = Vec::<(TripleId, String)>::deserialize(d)?;
+        let count = rows.len();
+        let live: HashMap<_, _> = rows.into_iter().collect();
+        if live.len() != count {
+            return Err(serde::de::Error::custom("duplicate Studio live row"));
+        }
+        Ok(live)
     }
 }
 
@@ -83,8 +93,8 @@ impl StudioStateMachine {
             publishing: Default::default(),
         };
         let journal = if let Some(image) = p.current().await? {
-            // Authenticate before parsing. The signer and user proofs were
-            // verified during apply, before the voter sealed this image.
+            // Authenticate before parsing, then independently verify the
+            // signed history, live rows and fencing invariants.
             let checkpoint: Projection = serde_json::from_slice(image.snapshot.get_ref())?;
             let j = checkpoint.journal;
             if checkpoint.version != 1
@@ -147,6 +157,115 @@ impl StudioStateMachine {
         Ok(p.log.checkpoint_index().await)
     }
 
+    /// The caller holds all voter directory locks and pins the same group
+    /// credentials and three distinct IDs before calling this method.
+    /// No bytes supplied by a network peer are ever accepted here.
+    pub async fn compact_offline(
+        self,
+        target_id: u64,
+        sources: [&Self; 2],
+        replacement: bool,
+    ) -> io::Result<u64> {
+        let (image, vote) = sources[0].offline_image().await?;
+        let (other, ballot) = sources[1].offline_image().await?;
+        let membership = image.meta.last_membership.membership();
+        if vote != ballot
+            || image.meta != other.meta
+            || image.snapshot != other.snapshot
+            || membership.voter_ids().ne(1..=3)
+            || !(1..=3).contains(&target_id)
+            || !(1..=3).contains(&vote.leader_id.node_id)
+            || (replacement && vote.leader_id.node_id == target_id)
+            || sources.iter().any(|sm| {
+                sm.project != self.project || sm.signer != self.signer || sm.binding != self.binding
+            })
+        {
+            return Err(invalid(
+                "surviving Studio voters disagree or lack a current leader",
+            ));
+        }
+        let p = self
+            .persistence
+            .as_ref()
+            .ok_or(io::ErrorKind::Unsupported)?;
+        let [a, b] = sources.map(|sm| sm.persistence.as_ref().ok_or(io::ErrorKind::Unsupported));
+        let (a, b) = (a?, b?);
+        if Arc::ptr_eq(&a.log, &b.log) || Arc::ptr_eq(&a.log, &p.log) || Arc::ptr_eq(&b.log, &p.log)
+        {
+            return Err(invalid("expected distinct offline Studio voters"));
+        }
+        if !replacement {
+            let (local, local_vote) = self.offline_image().await?;
+            if local_vote != vote || local.meta != image.meta || local.snapshot != image.snapshot {
+                return Err(invalid("Studio compaction target is not caught up"));
+            }
+        }
+        let p = self.persistence.ok_or(io::ErrorKind::Unsupported)?;
+        let log = Arc::try_unwrap(p.log).map_err(|_| invalid("Studio target is still in use"))?;
+        let applied = image
+            .meta
+            .last_log_id
+            .ok_or_else(|| invalid("empty Studio image"))?;
+        spawn_blocking(move || {
+            log.compact_studio(
+                &p.key,
+                &image.meta,
+                vote,
+                image.snapshot.get_ref(),
+                replacement,
+            )
+        })
+        .await??;
+        Ok(applied.index)
+    }
+
+    async fn offline_image(&self) -> io::Result<(Image, VoteOf<C>)> {
+        let mut log = self
+            .persistence
+            .as_ref()
+            .ok_or(io::ErrorKind::Unsupported)?
+            .log
+            .clone();
+        let vote = log
+            .read_vote()
+            .await?
+            .ok_or_else(|| invalid("missing Studio vote"))?;
+        let journal = self.journal.read().await.clone();
+        let id = journal
+            .applied
+            .ok_or_else(|| invalid("uninitialized Studio voter"))?;
+        if !vote.is_committed()
+            || vote.leader_id != id.leader_id
+            || id.index == 0
+            || log.read_committed().await? != Some(id)
+            || log.get_log_state().await?.last_log_id != Some(id)
+            || journal.membership.log_id().is_none_or(|m| m.index != 0)
+        {
+            return Err(invalid(
+                "Studio voter has uncommitted entries or no current-term commit",
+            ));
+        }
+        journal.validate_chain(&self.signer)?;
+        let meta = SnapshotMetaOf::<C> {
+            last_log_id: Some(id),
+            last_membership: journal.membership.clone(),
+        };
+        let projection = Projection {
+            version: 1,
+            project: self.project.clone(),
+            signer: self.signer.clone(),
+            binding: self.binding.clone(),
+            journal,
+        };
+        Ok((
+            Snapshot {
+                meta,
+                snapshot: Cursor::new(serde_json::to_vec(&projection)?),
+            },
+            vote,
+        ))
+    }
+
     async fn publish(&self) -> io::Result<Image> {
         let p = self
             .persistence
@@ -179,26 +298,46 @@ impl StudioStateMachine {
 
 impl Journal {
     fn validate_chain(&self, signer: &str) -> io::Result<()> {
-        for (i, record) in self.records.iter().enumerate() {
-            let action = &record.action;
-            let linked = if i == 0 {
-                action.is_genesis()
-                    && action.signature.is_none()
-                    && record.hash
-                        == DagStore::new()
-                            .init_or_migrate(0)
-                            .map_err(io::Error::other)?
-                            .to_hex()
-            } else {
-                let prev = &self.records[i - 1];
-                action.parents.len() == 1
-                    && action.parents[0].to_hex() == prev.hash
-                    && action.seq > prev.action.seq
-                    && action.signature.is_some()
-            };
-            if !linked || record.verify_hash(signer).is_none() {
-                return Err(invalid("invalid Studio checkpoint action chain"));
+        let mut replay = Journal::default();
+        if let Some(first) = self.records.first() {
+            if !first.action.is_genesis()
+                || first.action.signature.is_some()
+                || first.verify_hash(signer).is_none()
+                || first.hash
+                    != DagStore::new()
+                        .init_or_migrate(0)
+                        .map_err(io::Error::other)?
+                        .to_hex()
+            {
+                return Err(invalid("invalid Studio checkpoint genesis"));
             }
+            replay.records.push(first.clone());
+            for record in &self.records[1..] {
+                replay.append(record.clone(), signer).ok_or_else(|| {
+                    invalid("invalid Studio checkpoint signature, proof or transition")
+                })?;
+            }
+        }
+        let count = self.records.len() as u64;
+        let valid_fence = match (self.epoch, &self.import_target, &self.owner) {
+            (0, None, None) => count == 0 && self.reservation.is_none(),
+            (0, Some((tip, n)), None) => {
+                count > 0
+                    && count <= *n
+                    && digest(tip)
+                    && (count == *n) == (tip == self.tip())
+                    && self.reservation.is_none()
+            }
+            (1.., None, Some(owner)) => {
+                count > 0 && digest(owner) && self.reservation.as_deref().is_none_or(digest)
+            }
+            _ => false,
+        };
+        if !valid_fence
+            || self.user_required != (self.epoch > 0 || replay.user_required)
+            || replay.live != self.live
+        {
+            return Err(invalid("inconsistent Studio checkpoint projection"));
         }
         Ok(())
     }

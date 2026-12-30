@@ -13,6 +13,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().collect();
     if args
         .iter()
+        .any(|a| a.to_string_lossy().starts_with("--studio-raft-") && a != "--studio-raft-init")
+    {
+        #[cfg(feature = "dag")]
+        if args.len() == 5
+            && (args[1] == "--studio-raft-compact" || args[1] == "--studio-raft-replace-fenced")
+        {
+            return aingle_cortex::studio_raft::offline(
+                [&args[2], &args[3], &args[4]].map(std::path::Path::new),
+                args[1] == "--studio-raft-replace-fenced",
+            )
+            .await;
+        }
+        return Err(
+            "Use --studio-raft-compact or --studio-raft-replace-fenced TARGET PEER_A PEER_B".into(),
+        );
+    }
+    if args
+        .iter()
         .any(|a| a == "--studio-raft" || a == "--studio-raft-init")
     {
         #[cfg(feature = "dag")]

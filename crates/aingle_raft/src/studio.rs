@@ -3,7 +3,7 @@
 
 //! One Studio project per Raft group. Restore an authenticated local
 //! checkpoint before OpenRaft replays the remaining committed log entries.
-//! Retain every WAL entry and disable automatic Raft snapshots and purging.
+//! Only a stopped, agreeing group may compact the WAL. Keep all signed records.
 
 mod checkpoint;
 
@@ -237,7 +237,7 @@ impl StudioStateMachine {
                 {
                     return None;
                 }
-                j.append(record, &self.signer)?;
+                j.append(Arc::new(record), &self.signer)?;
             }
             Operation::Claim { owner } => {
                 if j.records.is_empty()
@@ -273,7 +273,7 @@ impl StudioStateMachine {
                     return None;
                 }
                 if let Some(record) = record {
-                    j.append(record, &self.signer)?;
+                    j.append(Arc::new(record), &self.signer)?;
                 }
                 j.reservation = None;
             }
@@ -298,7 +298,7 @@ impl Journal {
         self.records.last().map_or("", |r| r.hash.as_str())
     }
 
-    fn append(&mut self, record: Record, signer: &str) -> Option<()> {
+    fn append(&mut self, record: Arc<Record>, signer: &str) -> Option<()> {
         let previous = self.records.last()?;
         let key = record.verify_hash(signer)?;
         let action = &record.action;
@@ -369,7 +369,7 @@ impl Journal {
             }
         }
         self.user_required |= individual;
-        self.records.push(Arc::new(record));
+        self.records.push(record);
         Some(())
     }
 }
@@ -958,5 +958,157 @@ mod tests {
         written.sort();
         assert_eq!(written, [None, Some(2)]);
         assert_eq!(durable(&log).await.unwrap().restored_index(), Some(2));
+    }
+    #[tokio::test]
+    async fn authenticated_snapshot_rechecks_signatures_and_rebuilds_live_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        let mut sm = durable(&log).await.unwrap();
+        let last = revision(&genesis(), 1, true);
+        commit(&mut log, &mut sm, None).await;
+        commit(&mut log, &mut sm, Some(init(&last, 2))).await;
+        commit(
+            &mut log,
+            &mut sm,
+            Some(json!({"op":"import","record":record(&last)})),
+        )
+        .await;
+        commit(&mut log, &mut sm, Some(claim())).await;
+        commit(&mut log, &mut sm, Some(reserved("reserve"))).await;
+        let snap = sm.build_snapshot().await.unwrap();
+        let original: Value = serde_json::from_slice(snap.snapshot.get_ref()).unwrap();
+        for pointer in [
+            "/journal/records/1/action/signature",
+            "/journal/live",
+            "/journal/owner",
+            "/journal/user_required",
+        ] {
+            let mut bad = original.clone();
+            *bad.pointer_mut(pointer).unwrap() = match pointer {
+                "/journal/live" => json!([]),
+                "/journal/owner" => Value::Null,
+                "/journal/user_required" => json!(false),
+                _ => json!(vec![0; 64]),
+            };
+            let store = log.clone();
+            let meta = snap.meta.clone();
+            tokio::task::spawn_blocking(move || {
+                let key =
+                    blake3::derive_key("org.apilium.aingle.studio.raft.checkpoint.v1", &[7; 32]);
+                store
+                    .save_checkpoint(&key, &meta, &serde_json::to_vec(&bad).unwrap())
+                    .unwrap();
+            })
+            .await
+            .unwrap();
+            assert!(durable(&log).await.is_err(), "accepted invalid {pointer}");
+        }
+    }
+
+    async fn stopped(path: &std::path::Path, pending: bool) -> StudioStateMachine {
+        let mut log = Arc::new(CortexLogStore::open_studio(path).unwrap());
+        let mut sm = durable(&log).await.unwrap();
+        let vote = openraft::alias::VoteOf::<C>::new_committed(1, 1);
+        log.save_vote(&vote).await.unwrap();
+        let membership = openraft::Membership::from(
+            (1..=3)
+                .map(|id| (id, crate::CortexNode::default()))
+                .collect::<std::collections::BTreeMap<_, _>>(),
+        );
+        let id = openraft::LogId::new(vote.leader_id, 0);
+        let entry = EntryOf::<C>::new_membership(id, membership);
+        log.append([entry.clone()], IOFlushed::noop())
+            .await
+            .unwrap();
+        log.save_committed(Some(id)).await.unwrap();
+        sm.apply(futures_util::stream::iter([Ok((entry, None))]))
+            .await
+            .unwrap();
+        let signed = revision(&genesis(), 1, true);
+        for op in [
+            init(&signed, 2),
+            json!({"op":"import","record":record(&signed)}),
+            claim(),
+            if pending {
+                reserved("reserve")
+            } else {
+                claim()
+            },
+        ] {
+            commit(&mut log, &mut sm, Some(op)).await;
+        }
+        Arc::try_unwrap(sm).ok().unwrap()
+    }
+
+    #[tokio::test]
+    async fn compact_requires_agreement_and_atomic_publication_before_reclaiming_wal() {
+        use std::fs;
+        let dirs = [(); 4].map(|_| tempfile::tempdir().unwrap());
+        let [a, b, c, d] = dirs.each_ref().map(|dir| dir.path());
+        let first = stopped(a, true).await;
+        let second = stopped(b, true).await;
+        let divergent = stopped(d, false).await;
+        let local = stopped(c, true).await;
+        let original = local.record(2).await.unwrap();
+        let segment = c.join("wal-0000000000000000.seg");
+        let bytes = fs::read(&segment).unwrap();
+        assert!(local
+            .compact_offline(3, [&first, &divergent], false)
+            .await
+            .is_err());
+        let reopen = || async {
+            let mut store = Arc::new(CortexLogStore::open_studio(c).unwrap());
+            let mut sm = durable(&store).await.unwrap();
+            StorageHelper::new(&mut store, &mut sm)
+                .with_id(3)
+                .get_initial_state()
+                .await
+                .unwrap();
+            Arc::try_unwrap(sm).ok().unwrap()
+        };
+        let tmp = c.join("raft_studio.tmp");
+        fs::create_dir(&tmp).unwrap();
+        assert!(reopen()
+            .await
+            .compact_offline(3, [&first, &second], false)
+            .await
+            .is_err());
+        assert_eq!(fs::read(&segment).unwrap(), bytes);
+        fs::remove_dir(&tmp).unwrap();
+        let recovered = reopen().await;
+        assert_eq!(recovered.head().await, first.head().await);
+        assert_eq!(
+            recovered
+                .compact_offline(3, [&first, &second], false)
+                .await
+                .unwrap(),
+            4
+        );
+        assert!(!segment.exists());
+        let mut store = Arc::new(CortexLogStore::open_studio(c).unwrap());
+        let mut sm = durable(&store).await.unwrap();
+        assert_eq!(sm.record(2).await.unwrap(), original);
+        assert_eq!(sm.head().await, first.head().await);
+        assert_eq!(store.log_length().await, 0);
+        let id = |index| openraft::LogId::new(CommittedLeaderId::new(1, 1), index);
+        let state = store.get_log_state().await.unwrap();
+        assert_eq!(state.last_purged_log_id, Some(id(4)));
+        assert_eq!(state.last_log_id, Some(id(4)));
+        assert!(store.truncate_after(Some(id(3))).await.is_err());
+        let entry = EntryOf::<C>::new_blank(id(5));
+        store
+            .append([entry.clone()], IOFlushed::noop())
+            .await
+            .unwrap();
+        store.save_committed(Some(id(5))).await.unwrap();
+        sm.apply(futures_util::stream::iter([Ok((entry, None))]))
+            .await
+            .unwrap();
+        assert_eq!(sm.checkpoint().await.unwrap(), Some(5));
+        drop((sm, store));
+        let current = reopen().await;
+        assert_eq!(current.restored_index(), Some(5));
+        assert_eq!(current.record(2).await.unwrap(), original);
+        assert_eq!(current.head().await, first.head().await);
     }
 }

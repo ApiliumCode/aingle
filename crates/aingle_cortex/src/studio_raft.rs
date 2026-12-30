@@ -163,7 +163,23 @@ impl Settings {
         ))
     }
 
-    fn open(&self, enroll: bool, auth: &str) -> Result<(File, Arc<CortexLogStore>), Failure> {
+    fn publish_identity(&self, auth: &str) -> Result<(), Failure> {
+        let wal = self.wal_dir.join("log");
+        let identity = blake3::hash(format!("{}:{auth}", self.node_id).as_bytes()).to_hex();
+        let mut file = File::create_new(wal.join("identity"))?;
+        file.write_all(identity.as_bytes())?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        File::open(wal)?.sync_all()?;
+        Ok(())
+    }
+
+    fn open(
+        &self,
+        enroll: bool,
+        auth: &str,
+        defer_pin: bool,
+    ) -> Result<(File, Arc<CortexLogStore>), Failure> {
         let dir = &self.wal_dir;
         if enroll {
             fs::create_dir(dir)?;
@@ -187,9 +203,9 @@ impl Settings {
         let wal = dir.join("log");
         if enroll {
             fs::create_dir(&wal)?;
-            let mut file = File::create_new(&pin)?;
-            file.write_all(identity.as_bytes())?;
-            file.sync_all()?;
+            if !defer_pin {
+                self.publish_identity(auth)?;
+            }
         } else if fs::read(pin)? != identity.as_bytes() || !wal.join("raft_studio.json").is_file() {
             return Err("Missing or mismatched voter state. Never re-enrol a lost voter".into());
         }
@@ -277,7 +293,7 @@ async fn maintain(journal: Arc<StudioStateMachine>) {
     loop {
         tokio::time::sleep(Duration::from_secs(10)).await;
         if journal.checkpoint_if_due(256).await.is_err() {
-            eprintln!("Studio checkpoint unavailable. Retaining full WAL for recovery.");
+            eprintln!("Studio checkpoint unavailable. Retaining the previous recovery state.");
         }
     }
 }
@@ -381,19 +397,8 @@ fn protect(router: Router, header: &'static str, key: String, tls: bool) -> Rout
     }))
 }
 
-/// Run a voter with a private, loopback-only Studio API and a separate Raft transport.
-pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
-    private(path)?;
-    let cfg: Settings = serde_json::from_slice(&fs::read(path)?)?;
-    let peers = cfg.peers()?;
-    let token = credential(&cfg.token_file)?;
-    let (transport, checkpoint_key) = cfg.transport(&token)?;
-    let (sender, tls) = HttpRaftRpcSender::from_config(&transport)?;
-    let auth = transport.secret.ok_or("Missing cluster credential")?;
-    let listener = TcpListener::bind(peers[cfg.node_id as usize - 1]).await?;
-    let local = TcpListener::bind(("127.0.0.1", cfg.api_port)).await?;
-    let (_lock, store) = cfg.open(enroll, &auth)?;
-    let members: BTreeMap<_, _> = peers
+fn member_map(peers: [SocketAddr; 3]) -> BTreeMap<u64, CortexNode> {
+    peers
         .into_iter()
         .enumerate()
         .map(|(i, addr)| {
@@ -405,7 +410,94 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
                 },
             )
         })
-        .collect();
+        .collect()
+}
+
+struct OfflineConfig {
+    cfg: Settings,
+    key: [u8; 32],
+    auth: String,
+}
+
+impl OfflineConfig {
+    fn load(path: &Path) -> Result<Self, Failure> {
+        private(path)?;
+        let cfg: Settings = serde_json::from_slice(&fs::read(path)?)?;
+        cfg.peers()?;
+        let (transport, key) = cfg.transport(&credential(&cfg.token_file)?)?;
+        transport.validate()?;
+        let auth = transport.secret.ok_or("Missing cluster credential")?;
+        Ok(Self { cfg, key, auth })
+    }
+
+    async fn recover(&self, fresh: bool) -> Result<(File, StudioStateMachine), Failure> {
+        let cfg = &self.cfg;
+        let (lock, mut store) = cfg.open(fresh, &self.auth, fresh)?;
+        let membership = Membership::from(member_map(cfg.peers()?));
+        store.validate_studio_membership(&membership).await?;
+        let mut sm = Arc::new(
+            StudioStateMachine::open(
+                cfg.project.clone(),
+                cfg.signer.clone(),
+                cfg.binding.clone(),
+                store.clone(),
+                self.key,
+            )
+            .await?,
+        );
+        if !fresh {
+            openraft::StorageHelper::new(&mut store, &mut sm)
+                .with_id(cfg.node_id)
+                .get_initial_state()
+                .await?;
+        }
+        Ok((
+            lock,
+            Arc::try_unwrap(sm).map_err(|_| "Studio voter still in use")?,
+        ))
+    }
+}
+
+/// All original directories must be stopped and exclusively locked. The
+/// replacement flag is the operator's attestation of permanent fencing.
+pub async fn offline(paths: [&Path; 3], replace_fenced: bool) -> Result<(), Failure> {
+    let [target, a, b] = paths.map(OfflineConfig::load);
+    let (target, a, b) = (target?, a?, b?);
+    let mut ids = [target.cfg.node_id, a.cfg.node_id, b.cfg.node_id];
+    ids.sort_unstable();
+    if ids != [1, 2, 3] || target.auth != a.auth || target.auth != b.auth {
+        return Err("Require the three distinct pinned voters of one Studio group".into());
+    }
+    let (_a_lock, first) = a.recover(false).await?;
+    let (_b_lock, second) = b.recover(false).await?;
+    let (_target_lock, local) = target.recover(replace_fenced).await?;
+    let index = local
+        .compact_offline(target.cfg.node_id, [&first, &second], replace_fenced)
+        .await?;
+    // A crash before publication must not leave a startable empty voter.
+    if replace_fenced {
+        target.cfg.publish_identity(&target.auth)?;
+    }
+    println!(
+        "{}",
+        serde_json::json!({"voter":target.cfg.node_id,"index":index,"replaced":replace_fenced})
+    );
+    Ok(())
+}
+
+/// Run a voter with a private, loopback-only Studio API and a separate Raft transport.
+pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
+    private(path)?;
+    let cfg: Settings = serde_json::from_slice(&fs::read(path)?)?;
+    let peers = cfg.peers()?;
+    let token = credential(&cfg.token_file)?;
+    let (transport, checkpoint_key) = cfg.transport(&token)?;
+    let (sender, tls) = HttpRaftRpcSender::from_config(&transport)?;
+    let auth = transport.secret.ok_or("Missing cluster credential")?;
+    let listener = TcpListener::bind(peers[cfg.node_id as usize - 1]).await?;
+    let local = TcpListener::bind(("127.0.0.1", cfg.api_port)).await?;
+    let (_lock, store) = cfg.open(enroll, &auth, false)?;
+    let members = member_map(peers);
     let membership = Arc::new(Membership::from(members.clone()));
     store.validate_studio_membership(&membership).await?;
     let journal = Arc::new(

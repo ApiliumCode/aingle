@@ -12,8 +12,15 @@ impl Checkpoint {
         dir.join(format!("raft_studio_snapshot_{}.json", u8::from(self.slot)))
     }
 
-    fn authenticate(&self, key: &[u8; 32], body: &[u8]) -> blake3::Hash {
+    fn authenticate(&self, key: &[u8; 32], body: &[u8], base: Option<Base>) -> blake3::Hash {
         let mut mac = blake3::Hasher::new_keyed(key);
+        if let Some(base) = base {
+            mac.update(b"studio-compact-v1");
+            mac.update(&base.generation.to_le_bytes());
+            mac.update(&base.purged.index.to_le_bytes());
+            mac.update(&base.purged.leader_id.term.to_le_bytes());
+            mac.update(&base.purged.leader_id.node_id.to_le_bytes());
+        }
         mac.update(&self.frames.to_le_bytes());
         mac.update(&self.hash);
         mac.update(body);
@@ -48,7 +55,7 @@ impl CortexLogStore {
         let Some(Entry {
             log_id,
             payload: EntryPayload::Membership(m),
-        }) = log.get(&0)
+        }) = self.anchor.as_ref().or_else(|| log.get(&0))
         else {
             return Err(invalid("missing Studio checkpoint membership"));
         };
@@ -71,7 +78,8 @@ impl CortexLogStore {
             .checkpoint_lock
             .lock()
             .map_err(|_| invalid("Studio checkpoint lock poisoned"))?;
-        let Some(cp) = self.state.blocking_read().checkpoint else {
+        let state = *self.state.blocking_read();
+        let Some(cp) = state.checkpoint else {
             return Ok(None);
         };
         let path = cp.path(&self.wal_dir);
@@ -79,7 +87,7 @@ impl CortexLogStore {
             return Err(invalid("expected a regular Studio checkpoint file"));
         }
         let bytes = fs::read(path)?;
-        if cp.authenticate(key, &bytes) != blake3::Hash::from(cp.tag) {
+        if cp.authenticate(key, &bytes, state.base) != blake3::Hash::from(cp.tag) {
             return Err(invalid("Studio checkpoint authentication failed"));
         }
         Ok(Some((self.checkpoint_meta(cp.applied)?, bytes)))
@@ -109,7 +117,7 @@ impl CortexLogStore {
             || prev
                 .checkpoint
                 .is_some_and(|cp| applied.index < cp.applied.index)
-            || actual != Some(applied)
+            || (actual != Some(applied) && prev.base.map(|b| b.purged) != Some(applied))
             || self.checkpoint_meta(applied)? != *meta
         {
             return Err(invalid("stale or uncommitted Studio checkpoint"));
@@ -121,7 +129,7 @@ impl CortexLogStore {
             slot: !prev.checkpoint.is_some_and(|cp| cp.slot),
             tag: [0; 32],
         };
-        cp.tag = *cp.authenticate(key, data).as_bytes();
+        cp.tag = *cp.authenticate(key, data, prev.base).as_bytes();
         Self::atomic_write(&cp.path(&self.wal_dir), data)?;
         // Preserve any durable votes, commits or appends made during I/O.
         let mut state = self.state.blocking_write();
@@ -131,6 +139,100 @@ impl CortexLogStore {
         };
         Self::persist_studio(&self.wal_dir, &next)?;
         *state = next;
+        Ok(())
+    }
+    /// Offline only. Consuming the store ensures no append can race the
+    /// generation switch or use the previous writer after publication.
+    pub(crate) fn compact_studio(
+        self,
+        key: &[u8; 32],
+        meta: &SnapshotMetaOf<C>,
+        vote: Vote,
+        data: &[u8],
+        replacement: bool,
+    ) -> io::Result<()> {
+        use openraft::entry::RaftEntry;
+        let old = *self.state.blocking_read();
+        let applied = meta
+            .last_log_id
+            .ok_or_else(|| invalid("empty Studio image"))?;
+        if self.studio_lock.is_none()
+            || Arc::strong_count(&self.wal) != 1
+            || (replacement && (old.frames != 0 || old.vote.is_some() || old.committed.is_some()))
+            || (!replacement
+                && (old.tail != Some(applied)
+                    || old.committed != old.tail
+                    || old.vote != Some(vote)
+                    || self.checkpoint_meta(applied)? != *meta))
+        {
+            return Err(invalid(
+                "unexpected target state for offline Studio maintenance",
+            ));
+        }
+        let membership_id = meta
+            .last_membership
+            .log_id()
+            .ok_or_else(|| invalid("no membership anchor"))?;
+        let entry = Entry::new_membership(membership_id, meta.last_membership.membership().clone());
+        let mut next = HardState {
+            vote: Some(vote),
+            committed: Some(applied),
+            tail: Some(applied),
+            ..Default::default()
+        };
+        // Never reuse an unpublished directory left by a crash.
+        let mut generation = old.base.map_or(0, |b| b.generation);
+        let dir = loop {
+            generation = generation
+                .checked_add(1)
+                .ok_or_else(|| invalid("Studio generation exhausted"))?;
+            next.base = Some(Base {
+                purged: applied,
+                generation,
+            });
+            let path = next.segments_dir(&self.wal_dir);
+            match fs::create_dir(&path) {
+                Ok(()) => break path,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        };
+        let frame = WalWriter::open(&dir)?.append(WalEntryKind::RaftEntry {
+            index: membership_id.index,
+            term: membership_id.leader_id.term,
+            data: serde_json::to_vec(&entry)?,
+        })?;
+        next.frames = 1;
+        next.hash = frame.hash;
+        let mut cp = Checkpoint {
+            applied,
+            frames: 1,
+            hash: frame.hash,
+            slot: !old.checkpoint.is_some_and(|c| c.slot),
+            tag: [0; 32],
+        };
+        cp.tag = *cp.authenticate(key, data, next.base).as_bytes();
+        next.checkpoint = Some(cp);
+        let path = cp.path(&self.wal_dir);
+        Self::atomic_write(&path, data)?;
+        // Read both staged artifacts back before the sole commit point.
+        let (_, anchor) = Self::recover_studio(&segment::list_segments(&dir)?, next)?;
+        if anchor != Some(entry)
+            || cp.authenticate(key, &fs::read(path)?, next.base) != blake3::Hash::from(cp.tag)
+        {
+            return Err(invalid("unverified Studio generation"));
+        }
+        Self::persist_studio(&self.wal_dir, &next)?;
+        // Old files cannot be reached through the new manifest. Only the
+        // previous generation's known WAL segments may be unlinked.
+        let previous = old.segments_dir(&self.wal_dir);
+        drop(self.wal);
+        for path in segment::list_segments(&previous)? {
+            fs::remove_file(path)?;
+        }
+        if old.base.is_some() {
+            fs::remove_dir(previous)?;
+        }
         Ok(())
     }
 }
