@@ -1,8 +1,8 @@
 [package]
 name = "aingle_raft"
-version = "0.12.0"
+version = "0.13.0"
 description = "Raft consensus for AIngle clustering"
-license = "Apache-2.0 OR LicenseRef-Commercial"
+license = "MPL-2.0"
 repository = "https://github.com/ApiliumCode/aingle"
 homepage = "https://apilium.com"
 documentation = "https://docs.rs/aingle_raft"
@@ -25,9 +25,10 @@ blake3 = "1.8"
 tracing = "0.1"
 futures-util = "0.3"
 anyerror = "0.1"
-aingle_graph = { version = "0.11.0", path = "../aingle_graph", features = ["sled-backend"] }
+aingle_graph = { version = "0.11.4", path = "../aingle_graph", features = ["sled-backend"] }
 ineru = { version = "0.7.8", path = "../ineru" }
 
 [dev-dependencies]
+rand = "0.9"
 tempfile = "3.26"
 tokio-test = "0.4"

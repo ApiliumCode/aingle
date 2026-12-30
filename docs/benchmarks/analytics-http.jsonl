@@ -1,0 +1,8 @@
+{"sha256": "3614daa8413ce98e1bb3a703ece46e04775c08f195ec06f20fbaaf746ba555d8"}
+{"kind": "cold_path", "ms": 107.813, "vertices": 10000, "edges": 20000}
+{"kind": "warm", "sample": 0, "ms": {"pagerank": 10.749, "components": 9.91, "communities": 11.406, "shortest_path": 9.059}}
+{"kind": "warm", "sample": 1, "ms": {"pagerank": 10.523, "components": 9.783, "communities": 10.611, "shortest_path": 10.023}}
+{"kind": "warm", "sample": 2, "ms": {"pagerank": 9.987, "components": 10.245, "communities": 10.615, "shortest_path": 9.302}}
+{"kind": "warm", "sample": 3, "ms": {"pagerank": 10.257, "components": 9.251, "communities": 10.901, "shortest_path": 9.37}}
+{"kind": "warm", "sample": 4, "ms": {"pagerank": 9.957, "components": 9.946, "communities": 10.091, "shortest_path": 9.901}}
+{"kind": "verified", "historical_hops": 2, "current_hops": 8}

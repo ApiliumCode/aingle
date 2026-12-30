@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! A disposable directory of matching RDF bindings, scoped to one signed snapshot.
 //! No graph writes, query interpolation or client-supplied dictionary identifiers.

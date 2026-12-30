@@ -653,7 +653,7 @@ semantic-compliance sources refresh --all
 
 This example is part of the AIngle project and is licensed under **Apache License 2.0**.
 
-See [LICENSE](../../LICENSE) for details.
+See [LICENSE-APACHE](../../LICENSE-APACHE) for details.
 
 ---
 

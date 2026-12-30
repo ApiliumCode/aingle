@@ -9,11 +9,15 @@ on:
     paths:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
+      - 'deny.toml'
+      - '.github/workflows/security.yml'
   pull_request:
     branches: [ main ]
     paths:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
+      - 'deny.toml'
+      - '.github/workflows/security.yml'
   workflow_dispatch:
 
 permissions:
@@ -30,10 +34,10 @@ jobs:
     name: Dependency Audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
@@ -44,7 +48,7 @@ jobs:
         run: bash scripts/audit-lockfiles.sh --report
 
       - name: Upload audit report
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: security-audit-report
           path: audit-reports/
@@ -53,21 +57,32 @@ jobs:
   # Dependency license check
   license-check:
     name: License Check
+    outputs:
+      audit-store: ${{ steps.store.outputs.configured }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
       - name: Install cargo-deny
-        run: cargo install cargo-deny
+        run: cargo install cargo-deny --version 0.22.3 --locked
 
       - name: Check licenses
-        run: cargo deny check licenses
-        continue-on-error: true
+        run: cargo deny --locked --all-features check licenses sources
+
+      - name: Check audit store
+        id: store
+        run: |
+          if [ -f supply-chain/config.toml ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No cargo-vet audit store yet. Manual attestations are unavailable."
+            echo "Independent cargo-vet attestations are not configured." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # SAST with semgrep
   sast:
@@ -76,47 +91,45 @@ jobs:
     container:
       image: semgrep/semgrep
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Run Semgrep
         run: semgrep ci --config auto --config p/rust --config p/security-audit
         env:
           SEMGREP_RULES: p/rust p/security-audit
-        continue-on-error: true
 
   # Check for secrets
   secrets-scan:
     name: Secrets Scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
 
       - name: Scan for secrets
-        uses: trufflesecurity/trufflehog@main
+        uses: trufflesecurity/trufflehog@de08ba546b29b41af0a67d8eb5e2e85f60182a3c # main
         with:
           path: ./
           base: main
           head: HEAD
-        continue-on-error: true
 
-  # Supply chain security
+  # Manual audit attestations are separate from the mandatory source check.
+  # Never manufacture a baseline of exemptions on a runner.
   supply-chain:
-    name: Supply Chain Check
+    name: Independent dependency audits
+    needs: license-check
+    if: needs.license-check.outputs.audit-store == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
-      - name: Install cargo-vet
-        run: cargo install cargo-vet
-        continue-on-error: true
-
-      - name: Check supply chain
-        run: cargo vet --locked
-        continue-on-error: true  # May not be configured yet
+      - name: Verify the checked-in attestations
+        run: |
+          cargo install cargo-vet --locked
+          cargo vet --locked

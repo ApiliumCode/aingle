@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 use aingle_quic::Credentials;
 use quinn::Endpoint;
 use rcgen::{BasicConstraints, Certificate, CertificateParams, IsCa, KeyPair};

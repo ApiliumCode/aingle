@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Cluster initialization — public API for setting up Raft consensus.
 //!
@@ -221,7 +221,7 @@ impl HttpRaftRpcSender {
         ))
     }
 
-    fn post(&self, url: &str) -> reqwest::RequestBuilder {
+    pub(crate) fn post(&self, url: &str) -> reqwest::RequestBuilder {
         let request = self.client.post(url);
         if let Some(secret) = &self.cluster_secret {
             request.header("x-cluster-secret", secret)
@@ -476,6 +476,12 @@ pub async fn ensure_dag_ready(state: &mut crate::state::AppState, db_path: Optio
             let key = aingle_graph::dag::DagVerifyingKey::from_hex(pin)
                 .expect("Invalid Studio restore key");
             assert_eq!(key.to_hex(), pin, "Noncanonical Studio restore key");
+            state
+                .graph
+                .read()
+                .await
+                .verify_studio_history(&key)
+                .expect("Studio restore history or materialized graph failed verification");
             state.dag_signing_key = None;
             state.dag_restore_key = Some(key);
             return;

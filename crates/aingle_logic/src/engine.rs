@@ -1,11 +1,13 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Rule Engine with Forward and Backward Chaining
 //!
 //! The rule engine evaluates rules against triples and can:
 //! - Forward chaining: Apply rules to derive new facts
 //! - Backward chaining: Work backwards from a goal to find supporting facts
+
+pub mod entailment;
 
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};

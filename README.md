@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/ApiliumCode/aingle/actions/workflows/ci.yml"><img src="https://github.com/ApiliumCode/aingle/actions/workflows/ci.yml/badge.svg" alt="Build Status"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Dual-blue.svg" alt="License"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MPL--2.0-blue.svg" alt="License"></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.91%2B-orange.svg" alt="Rust"></a>
 </p>
 
@@ -31,7 +31,7 @@
 AIngle Studio and Córtex. All you need is Docker with Linux containers.
 
 ```sh
-docker run -d --name aingle-studio --init --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:mode=1777,size=64m -p 127.0.0.1:48188:48188 -v aingle-studio-data:/data apilium/aingle-studio:0.16.0
+docker run -d --name aingle-studio --init --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:mode=1777,size=64m -p 127.0.0.1:48188:48188 -v aingle-studio-data:/data apilium/aingle-studio:0.17.0
 ```
 
 Open [Studio on this computer](http://127.0.0.1:48188/) when the container is
@@ -384,10 +384,10 @@ certificates. QUIC identities are configured separately.
 For the visual walkthrough, [run Studio](#try-your-first-graph). For a native
 Córtex binary, build from the locked workspace or use the
 [release archives](https://github.com/ApiliumCode/aingle/releases).
-Córtex 0.16.0 supports signed Connect records and [revision-scoped agent memory and impact analysis](docs/studio-projection.md) with Studio 0.16.0.
+Córtex 0.17.0 supports signed Connect records and [revision-scoped agent memory and impact analysis](docs/studio-projection.md) with Studio 0.17.0.
 
-For the standalone Córtex 0.16.0 package, run
-`cargo install aingle_cortex --version 0.16.0 --locked`. The package
+For the standalone Córtex 0.17.0 package, run
+`cargo install aingle_cortex --version 0.17.0 --locked`. The package
 includes the same default Internet witness transports as the source build.
 See the [transport inventory](crates/aingle_cortex/src/transport/UPSTREAM.md).
 
@@ -615,17 +615,20 @@ We welcome contributions from the community.
 
 ## License
 
-**Dual License: Apache-2.0 + Commercial**
-
 Copyright © 2019-2026 Apilium Technologies OÜ
 
-AIngle is available under two licenses:
+AIngle Community 0.17.0 uses the [Mozilla Public License 2.0](LICENSE).
+You can run it in production, embed it in a commercial application or offer a hosted service at any revenue level.
+When distributing executables, tell recipients how to obtain the covered source files and your changes under the MPL.
+Independent files in a larger application can keep their own terms.
 
-- **Apache License 2.0** — Free for personal use, education, research, evaluation, and organizations with annual revenue below USD $1M. See [LICENSE-APACHE](LICENSE-APACHE).
-
-- **Commercial License** — Required for commercial integration, SaaS offerings, and organizations with annual revenue above USD $1M. See [LICENSE-COMMERCIAL](LICENSE-COMMERCIAL).
-
-For commercial licensing: [partners@apilium.com](mailto:partners@apilium.com)
+[Enterprise](LICENSE-COMMERCIAL) covers separately identified commercial modules and contracted services.
+Community code, including its Raft implementation, remains under the MPL.
+The standalone examples, excluded legacy crates and Lair migration tool retain the [Apache 2.0](LICENSE-APACHE) option.
+The standalone SDKs use Apache 2.0. Third-party code and earlier releases retain their own licenses.
+See [NOTICE](NOTICE) for scope, trademarks and source access.
+Official binary archives also include [Rust dependency notices](THIRD-PARTY-NOTICES.txt).
+After changing a release dependency, run `python3 scripts/package_notices.py` and review any new terms before distributing binaries.
 
 ---
 
@@ -651,6 +654,6 @@ For commercial licensing: [partners@apilium.com](mailto:partners@apilium.com)
 
 **Trademarks**: AIngle, AIngle Cortex, Ineru, and Kaneru are trademarks of Apilium Technologies OÜ. See [NOTICE](./NOTICE) for details.
 
-**License**: Dual licensed under [Apache-2.0](./LICENSE-APACHE) and [Commercial](./LICENSE-COMMERCIAL). See [PATENTS](./PATENTS) for protected technologies.
+[Community license](LICENSE) · [Enterprise terms](LICENSE-COMMERCIAL) · [Patent notice](PATENTS)
 
 </sub>

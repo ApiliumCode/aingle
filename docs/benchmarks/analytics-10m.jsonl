@@ -1,0 +1,6 @@
+{"assertions":10000000,"build_ms":524.832,"edges":9991000,"kind":"projection","vertices":1000000}
+{"communities":1000,"communities_ms":814.4512000000001,"components":1000,"components_ms":32.1001,"converged":true,"hops":430,"iterations":20,"kind":"measure","pagerank_ms":161.7889,"paths":100,"paths_ms":194.4338,"residual":0.0005235837914171045,"sample":0}
+{"communities":1000,"communities_ms":701.8117000000001,"components":1000,"components_ms":36.0101,"converged":true,"hops":430,"iterations":20,"kind":"measure","pagerank_ms":184.4662,"paths":100,"paths_ms":183.5285,"residual":0.0005235837914171045,"sample":1}
+{"communities":1000,"communities_ms":671.0933,"components":1000,"components_ms":31.9259,"converged":true,"hops":430,"iterations":20,"kind":"measure","pagerank_ms":173.6492,"paths":100,"paths_ms":159.5251,"residual":0.0005235837914171045,"sample":2}
+{"communities":1000,"communities_ms":738.8838,"components":1000,"components_ms":32.0684,"converged":true,"hops":430,"iterations":20,"kind":"measure","pagerank_ms":148.4764,"paths":100,"paths_ms":214.0371,"residual":0.0005235837914171045,"sample":3}
+{"communities":1000,"communities_ms":777.6666,"components":1000,"components_ms":33.518899999999995,"converged":true,"hops":430,"iterations":20,"kind":"measure","pagerank_ms":219.8437,"paths":100,"paths_ms":171.6137,"residual":0.0005235837914171045,"sample":4}

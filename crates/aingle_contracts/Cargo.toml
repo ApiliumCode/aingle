@@ -2,7 +2,7 @@
 name = "aingle_contracts"
 version = "0.10.0"
 description = "Smart contract DSL and native runtime for AIngle"
-license = "Apache-2.0 OR LicenseRef-Commercial"
+license = "MPL-2.0"
 repository = "https://github.com/ApiliumCode/aingle"
 homepage = "https://apilium.com"
 documentation = "https://docs.rs/aingle_contracts"

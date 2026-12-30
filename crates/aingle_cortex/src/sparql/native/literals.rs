@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Evaluate arithmetic on value frequencies and stream string operations.
 //! No query results are cached between requests.
@@ -16,6 +16,84 @@ use spargebra::algebra::{
 };
 use std::borrow::Cow;
 use std::fmt::Write;
+
+// Exact fast path for bounded integer histograms. Keep AVG, mixed datatypes,
+// noncanonical terms, unbound expressions and overflow on the general path.
+fn integer_fold<'a>(
+    rows: impl Iterator<Item = (&'a str, u64)>,
+    object: &Variable,
+    expr: &E,
+    fun: &F,
+    condition: Option<&E>,
+) -> Option<String> {
+    let local = |e: &E| matches!(e, E::Variable(v) if v == object);
+    enum Fold {
+        Sum,
+        Double,
+        Abs,
+        Min,
+        Max,
+        Count(i64, bool),
+    }
+    let op = match (fun, condition, expr) {
+        (F::Count, Some(c), _) => {
+            let (E::GreaterOrEqual(a, b) | E::Greater(a, b)) = c else {
+                return None;
+            };
+            let E::Literal(l) = b.as_ref() else {
+                return None;
+            };
+            if !local(a) || l.datatype() != xsd::INTEGER {
+                return None;
+            }
+            Fold::Count(l.value().parse().ok()?, matches!(c, E::GreaterOrEqual(..)))
+        }
+        (F::Sum, None, v) if local(v) => Fold::Sum,
+        (F::Sum, None, E::Add(a, b)) if local(a) && local(b) => Fold::Double,
+        (F::Sum, None, E::FunctionCall(f, args)) if matches!(args.as_slice(), [v] if local(v)) => {
+            match f {
+                FnOp::Abs => Fold::Abs,
+                FnOp::Ceil | FnOp::Floor | FnOp::Round => Fold::Sum,
+                _ => return None,
+            }
+        }
+        (F::Min, None, v) if local(v) => Fold::Min,
+        (F::Max, None, v) if local(v) => Fold::Max,
+        _ => return None,
+    };
+    let mut result = match op {
+        Fold::Min => i64::MAX,
+        Fold::Max => i64::MIN,
+        _ => 0,
+    };
+    let mut seen = false;
+    for (text, weight) in rows {
+        let value = text
+            .strip_prefix('"')?
+            .strip_suffix("\"^^<http://www.w3.org/2001/XMLSchema#integer>")?;
+        let n = value.parse::<i64>().ok()?;
+        if value != n.to_string() {
+            return None;
+        }
+        seen = true;
+        let item = match op {
+            Fold::Min => {
+                result = result.min(n);
+                continue;
+            }
+            Fold::Max => {
+                result = result.max(n);
+                continue;
+            }
+            Fold::Count(k, equal) => i64::from(n > k || (equal && n == k)),
+            Fold::Double => n.checked_mul(2)?,
+            Fold::Abs => n.checked_abs()?,
+            Fold::Sum => n,
+        };
+        result = result.checked_add(item.checked_mul(i64::try_from(weight).ok()?)?)?;
+    }
+    seen.then(|| oxrdf::Literal::from(result).to_string())
+}
 
 fn values(
     db: &Snapshot,
@@ -59,6 +137,15 @@ fn values(
             ) if matches!(args.as_slice(), [v] if obj(v)) => (),
             _ => return None,
         }
+    }
+    if let Some(result) = integer_fold(
+        histogram.iter().map(|&(id, n)| (db.text(id), n)),
+        o,
+        expr,
+        fun,
+        condition,
+    ) {
+        return Some(result);
     }
     let mut table = String::new();
     for &(id, n) in histogram {
@@ -368,7 +455,7 @@ pub fn evaluate(db: &Snapshot, inner: &G, a: &A) -> Option<String> {
     }
     match (f, condition) {
         (F::Max | F::Min, None) if matches!(expr,E::Variable(v) if v==o) => {
-            if let Some(stats) = &column.strings {
+            if let Some(stats) = column.strings.as_ref().filter(|s| s.plain) {
                 let id = if *f == F::Max { stats.max } else { stats.min };
                 return Some(db.text(id).parse::<Term>().ok()?.to_string());
             }
@@ -376,8 +463,16 @@ pub fn evaluate(db: &Snapshot, inner: &G, a: &A) -> Option<String> {
         }
         (F::Count, Some(c)) => {
             let oper = op(c, o)?;
-            if let (Some(_), Op::Lang(language)) = (&column.strings, &oper) {
-                return Some(if language.is_empty() { rows.len() } else { 0 }.to_string());
+            if let (Some(counts), Op::Lang(language)) = (
+                column.strings.as_ref().and_then(|s| s.languages.as_ref()),
+                &oper,
+            ) {
+                let hits = if language.is_empty() {
+                    rows.len() as u64 - counts.values().sum::<u64>()
+                } else {
+                    counts.get(*language).copied().unwrap_or_default()
+                };
+                return Some(hits.to_string());
             }
             if matches!(oper, Op::Before(_) | Op::After(_) | Op::Length) {
                 return None;
@@ -407,5 +502,51 @@ pub fn evaluate(db: &Snapshot, inner: &G, a: &A) -> Option<String> {
             Some(scan(db, rows, &oper, column.strings.is_some())?.to_string())
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxrdf::Literal;
+
+    #[test]
+    fn folds_integer_frequencies_with_checked_arithmetic() {
+        let v = Variable::new("x").unwrap();
+        let x = E::Variable(v.clone());
+        let a = Literal::from(-2_i64).to_string();
+        let b = Literal::from(4_i64).to_string();
+        let rows = [(a.as_str(), 2), (b.as_str(), 3)];
+        let check = |op, expr: &E, condition, expected: i64| {
+            assert_eq!(
+                integer_fold(rows.into_iter(), &v, expr, &op, condition),
+                Some(Literal::from(expected).to_string())
+            );
+        };
+        check(F::Sum, &x, None, 8);
+        check(
+            F::Sum,
+            &E::Add(Box::new(x.clone()), Box::new(x.clone())),
+            None,
+            16,
+        );
+        check(
+            F::Sum,
+            &E::FunctionCall(FnOp::Abs, vec![x.clone()]),
+            None,
+            16,
+        );
+        check(F::Max, &x, None, 4);
+        check(F::Min, &x, None, -2);
+        let four = E::Literal(Literal::from(4_i64));
+        let ge = E::GreaterOrEqual(Box::new(x.clone()), Box::new(four.clone()));
+        let gt = E::Greater(Box::new(x.clone()), Box::new(four));
+        check(F::Count, &x, Some(&ge), 3);
+        check(F::Count, &x, Some(&gt), 0);
+        let sum = |term, weight| integer_fold([(term, weight)].into_iter(), &v, &x, &F::Sum, None);
+        assert!(sum(b.as_str(), i64::MAX as u64).is_none());
+        assert!(sum("\"4\"", 1).is_none());
+        assert!(sum("\"04\"^^<http://www.w3.org/2001/XMLSchema#integer>", 2).is_none());
+        assert!(integer_fold(rows.into_iter(), &v, &x, &F::Avg, None).is_none());
     }
 }

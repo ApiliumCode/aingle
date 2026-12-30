@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Backlinks, outgoing links, and unlinked mentions for a note — the verified
 //! link graph around a single note. Deterministic; reuses links_to triples,

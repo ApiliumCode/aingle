@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Authenticated access to an explicitly mounted, immutable graph.
 use super::{aggregate, Snapshot};
@@ -21,6 +21,7 @@ use tokio::sync::{mpsc, Semaphore};
 use tokio_stream::wrappers::ReceiverStream;
 
 pub(crate) struct Mount {
+    partition: Option<super::federation::Partition>,
     db: Arc<Snapshot>,
     projection: std::sync::Mutex<Option<(String, Arc<Snapshot>)>>,
     signer: Option<String>,
@@ -41,6 +42,7 @@ pub async fn mount(
     if db.digest != expected {
         return Err("native index digest mismatch".into());
     }
+    let partition = super::federation::Partition::configured(&db)?;
     if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("AINGLE_INDEX_TOKEN needs at least 32 visible ASCII bytes".into());
     }
@@ -83,6 +85,7 @@ pub async fn mount(
     };
     tracing::info!(%expected, triples=db.count, "Registered native RDF index");
     state.native_index = Some(Arc::new(Mount {
+        partition,
         db: Arc::new(db),
         projection: Default::default(),
         signer: std::env::var("AINGLE_STUDIO_PROJECTION_KEY")
@@ -116,7 +119,12 @@ fn write_select(
     derived: bool,
     mut out: impl Write,
 ) -> io::Result<()> {
-    if let Some(path) = super::path_select::two_hop(query) {
+    if let Some(scan) = (!derived)
+        .then(|| super::scan_select::projection(query))
+        .flatten()
+    {
+        scan.write(db, &mut out)?;
+    } else if let Some(path) = super::path_select::two_hop(query) {
         path.write(db, &mut out)?;
     } else if let Some(tsv) = (!derived).then(|| aggregate::evaluate(db, query)).flatten() {
         out.write_all(tsv.as_bytes())?;
@@ -217,7 +225,7 @@ impl Mount {
 // Check the envelope before parsing. Both wire types reject unknown fields.
 // Keep authenticated archive parsing on the blocking pool and return no input
 // or parser diagnostics to the caller.
-fn json_object<T: serde::de::DeserializeOwned>(
+pub(super) fn json_object<T: serde::de::DeserializeOwned>(
     headers: &HeaderMap,
     body: &[u8],
     limit: usize,
@@ -297,6 +305,35 @@ pub(crate) async fn project(
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+    Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(result)))
+}
+
+/// Only an explicitly partitioned base snapshot may sign a shard contribution.
+pub(crate) async fn shard_counts(
+    State(state): State<AppState>,
+    Path(digest): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<impl IntoResponse, StatusCode> {
+    let mount = authorize(&state, &digest, &headers)?;
+    let partition = mount.partition.ok_or(StatusCode::NOT_FOUND)?;
+    if headers.contains_key("x-aingle-revision") {
+        return Err(StatusCode::CONFLICT);
+    }
+    let request = json_object::<super::federation::Request>(&headers, &body, 16 * 1024)?;
+    let key = state.dag_signing_key.clone().ok_or(StatusCode::CONFLICT)?;
+    let permit = mount
+        .slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        partition.contribute(&mount.db, &mount.action, &key, request)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(result)))
 }
 

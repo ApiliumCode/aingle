@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Tasks and agenda over the graph. Task facts are extracted at ingest time as
 //! `task:` nodes (status/text/priority/scheduled/deadline/in_note); this module

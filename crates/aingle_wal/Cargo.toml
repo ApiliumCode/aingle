@@ -2,7 +2,7 @@
 name = "aingle_wal"
 version = "0.9.0"
 description = "Write-Ahead Log for AIngle clustering and replication"
-license = "Apache-2.0 OR LicenseRef-Commercial"
+license = "MPL-2.0"
 repository = "https://github.com/ApiliumCode/aingle"
 homepage = "https://apilium.com"
 documentation = "https://docs.rs/aingle_wal"

@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Pluggable storage backends for the DAG store.
 //!
@@ -12,6 +12,9 @@
 use std::collections::HashMap;
 use std::sync::RwLock;
 
+/// Visitor for borrowing a single backend entry during a streaming scan.
+pub type EntryVisitor<'a> = dyn FnMut(&[u8], &[u8]) -> crate::Result<()> + 'a;
+
 /// Raw key-value backend for DAG storage.
 pub trait DagBackend: Send + Sync {
     /// Store a key-value pair (upsert).
@@ -22,6 +25,13 @@ pub trait DagBackend: Send + Sync {
     fn delete(&self, key: &[u8]) -> crate::Result<bool>;
     /// Return all key-value pairs whose key starts with `prefix`.
     fn scan_prefix(&self, prefix: &[u8]) -> crate::Result<Vec<(Vec<u8>, Vec<u8>)>>;
+    /// Visit entries without retaining an entire persistent action log.
+    fn visit_prefix(&self, prefix: &[u8], visit: &mut EntryVisitor<'_>) -> crate::Result<()> {
+        for (k, v) in self.scan_prefix(prefix)? {
+            visit(&k, &v)?;
+        }
+        Ok(())
+    }
     /// Flush pending writes to durable storage.
     fn flush(&self) -> crate::Result<()> {
         Ok(())
@@ -169,6 +179,14 @@ impl DagBackend for SledDagBackend {
             results.push((k.to_vec(), v.to_vec()));
         }
         Ok(results)
+    }
+
+    fn visit_prefix(&self, prefix: &[u8], visit: &mut EntryVisitor<'_>) -> crate::Result<()> {
+        for item in self.tree.scan_prefix(prefix) {
+            let (k, v) = item.map_err(|e| crate::Error::Storage(e.to_string()))?;
+            visit(&k, &v)?;
+        }
+        Ok(())
     }
 
     fn flush(&self) -> crate::Result<()> {

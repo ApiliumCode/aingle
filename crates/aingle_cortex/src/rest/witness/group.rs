@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! One writer can witness other writers without exposing its graph. Discovery
 //! only maps pre-authorized node keys to short-lived network endpoints.

@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! A read-only native view over a signed mount and a verified workspace head.
 //! Share immutable files. Only predicates with additional facts need new postings.

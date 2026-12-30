@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! A dedicated Córtex peer attests one pinned node's head. It never accepts
 //! graph operations, issues user credentials or participates in consensus.

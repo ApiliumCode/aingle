@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Validate the operator's current registry under the same writer lock as
 //! the signed revision. Roles can restrict, never extend, the predicate policy.

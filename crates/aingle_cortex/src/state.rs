@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! The shared application state for the Córtex API server.
 
@@ -137,6 +137,9 @@ pub struct AppState {
     pub(crate) dag_restore_key: Option<aingle_graph::dag::DagVerifyingKey>,
     #[cfg(feature = "dag")]
     pub(crate) studio_standby: Option<Arc<std::sync::Mutex<crate::rest::studio::ha::Standby>>>,
+    /// One verified subject index per writer, shared by temporal reads and Connect checks.
+    #[cfg(feature = "dag")]
+    pub(crate) studio_temporal: crate::rest::studio::temporal::Cache,
     #[cfg(feature = "dag")]
     pub(crate) witness_group: Option<Arc<crate::rest::witness::group::Status>>,
     /// Runtime MCP policy (folder scope + permission mode) consulted by the MCP
@@ -229,6 +232,8 @@ impl AppState {
             #[cfg(feature = "dag")]
             studio_standby: None,
             #[cfg(feature = "dag")]
+            studio_temporal: Default::default(),
+            #[cfg(feature = "dag")]
             witness_group: None,
             #[cfg(feature = "mcp")]
             mcp_policy: std::sync::Arc::new(std::sync::RwLock::new(
@@ -295,6 +300,8 @@ impl AppState {
             dag_restore_key: None,
             #[cfg(feature = "dag")]
             studio_standby: None,
+            #[cfg(feature = "dag")]
+            studio_temporal: Default::default(),
             #[cfg(feature = "dag")]
             witness_group: None,
             #[cfg(feature = "mcp")]
@@ -363,6 +370,8 @@ impl AppState {
             #[cfg(feature = "dag")]
             studio_standby: None,
             #[cfg(feature = "dag")]
+            studio_temporal: Default::default(),
+            #[cfg(feature = "dag")]
             witness_group: None,
             #[cfg(feature = "mcp")]
             mcp_policy: std::sync::Arc::new(std::sync::RwLock::new(
@@ -405,7 +414,17 @@ impl AppState {
             if let Some(parent) = Path::new(db_path).parent() {
                 std::fs::create_dir_all(parent).ok();
             }
-            GraphDB::sled(db_path)?
+            #[cfg(feature = "dag")]
+            let studio = std::env::var_os("AINGLE_STUDIO_TOKEN").is_some();
+            #[cfg(feature = "dag")]
+            let db = if studio {
+                GraphDB::studio_writer(db_path)?
+            } else {
+                GraphDB::sled(db_path)?
+            };
+            #[cfg(not(feature = "dag"))]
+            let db = GraphDB::sled(db_path)?;
+            db
         };
 
         let logic = crate::pol::configured_engine();
@@ -546,6 +565,8 @@ impl AppState {
             dag_restore_key: None,
             #[cfg(feature = "dag")]
             studio_standby: None,
+            #[cfg(feature = "dag")]
+            studio_temporal: Default::default(),
             #[cfg(feature = "dag")]
             witness_group: None,
             #[cfg(feature = "mcp")]

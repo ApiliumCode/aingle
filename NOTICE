@@ -1,71 +1,72 @@
-AIngle (TM)
-Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
+AIngle Community
+Copyright 2019-2026 Apilium Technologies OÜ
+https://apilium.com/
 
-This product includes software developed at
-Apilium Technologies (https://apilium.com/).
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-Licensed under the Apache License, Version 2.0.
+Scope and source
 
-================================================================================
-TRADEMARKS
-================================================================================
+The MPL applies to Community code in this distribution, including the
+product crates in the Cargo workspace. Commercial production, embedding
+and hosting are permitted, regardless of revenue. If distributing
+executables, tell recipients how to obtain the corresponding covered
+source, including your changes, under the MPL. Preserve applicable notices.
 
-"AIngle", "AIngle Cortex", "Ineru", "Kaneru", and the AIngle logo
-are trademarks of Apilium Technologies OÜ. These trademarks may not be used
-in connection with any product or service that is not provided by Apilium
-Technologies, in any manner that is likely to cause confusion, or in any
-manner that disparages or discredits Apilium Technologies.
+For official binaries, obtain the source from the matching release tag
+or the commit identified in the archive at
+https://github.com/ApiliumCode/aingle/releases
+For a crate, the .crate archive contains its source and Cargo metadata.
+Earlier releases retain their original terms. Use the notices shipped
+with the specific version of each dependency.
 
-Use of these trademarks to describe the origin of this software, as required
-by the Apache License, is permitted. Any other use requires prior written
-permission from Apilium Technologies OÜ.
+Independent Enterprise modules and contracted services have separate
+terms. No Enterprise agreement is required to exercise MPL rights.
+The repository's standalone examples, excluded legacy crates and Lair
+migration tool retain their Apache-2.0 option. Third-party files retain
+their own terms, including vendored sources and the MIT and Apache-2.0
+transport implementations described in Córtex src/transport/UPSTREAM.md.
 
-================================================================================
-PROPRIETARY TECHNOLOGIES
-================================================================================
+The MPL grants no rights to the AIngle, AIngle Cortex, Ineru or Kaneru
+marks or logos beyond the notices required by the license. These marks
+belong to Apilium Technologies OÜ.
 
-The following technologies, architectures, and methodologies embodied in this
-software are original works of Apilium Technologies OÜ and are protected under
-applicable copyright and intellectual property laws:
+Licensing inquiries    partners@apilium.com
+Legal inquiries        legal@apilium.com
+Security reports       security@apilium.com
 
-  - Semantic DAG Architecture: Content-addressed directed acyclic graph with
-    integrated RDF triple store and provenance tracking
+Córtex dependency distributed under MPL 2.0
 
-  - AIngle Cortex: Cryptographic semantic layer combining knowledge graphs,
-    reasoning engines, and zero-knowledge proof systems
+Unmodified option-ext 0.2.0 source and notices are available at
+https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate
+See Cargo.lock for the package checksum.
 
-  - Kaneru: Unified Multi-Agent Execution System for autonomous
-    goal decomposition and multi-step reasoning
+Transport notices for Córtex builds with internet witnesses
 
-  - Ineru: Neural-inspired persistence system with attention-weighted
-    short-term memory and semantic long-term consolidation
+The adapted if-watch sources are offered under Apache-2.0. See
+LICENSE-APACHE and src/transport/UPSTREAM.md in the Córtex crate.
+The libp2p TCP and QUIC sources retain these MIT notices.
 
-  - Proof-of-Logic Engine: Forward and backward chaining inference engine
-    with ontological consistency validation
+Copyright 2017 Parity Technologies (UK) Ltd.
+Copyright 2017-2020 Parity Technologies (UK) Ltd.
+Copyright 2020 Parity Technologies (UK) Ltd.
+Copyright 2022 Protocol Labs.
 
-  - Zero-Knowledge Integration: Pedersen commitments, Schnorr signatures,
-    and Bulletproofs range proofs for verifiable computation
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
 
-  - Nested Learning: Meta-optimization framework for adaptive model behavior
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
 
-  - AIngle Minimal: Lightweight edge runtime for IoT and embedded devices
-
-While the source code is licensed under Apache License 2.0, the architectural
-designs, algorithms, and integration patterns constitute trade secrets and
-proprietary know-how of Apilium Technologies OÜ.
-
-================================================================================
-CONTACT
-================================================================================
-
-Apilium Technologies OÜ
-Tallinn, Estonia
-Registration: 17409213
-
-Legal inquiries: legal@apilium.com
-Licensing inquiries: partners@apilium.com
-Security reports: security@apilium.com
-General: hello@apilium.com
-
-https://apilium.com
-https://github.com/ApiliumCode/aingle
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

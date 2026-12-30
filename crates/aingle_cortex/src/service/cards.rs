@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Spaced-repetition cards over the graph. Card facts are extracted at ingest
 //! time as `card:` nodes (text/cloze/SRS state/in_note); this module reads them
