@@ -284,6 +284,8 @@ jobs:
 
       - name: Test authenticated Raft joins and replication
         run: |
+          cargo test --locked -p aingle_raft --features dag --lib
+          cargo test --locked -p aingle_cortex --test studio_raft_recovery
           cargo test --locked -p aingle_cortex --lib rest::raft_rpc
           cargo test --locked -p aingle_cortex --test raft_tls --test cluster_integration_test
 

@@ -8,11 +8,16 @@ on:
       - 'Cargo.toml'
       - 'crates/aingle_cortex/**'
       - 'crates/aingle_graph/**'
+      - 'crates/aingle_raft/**'
+      - 'crates/aingle_wal/**'
+      - '.github/workflows/release.yml'
+      - 'scripts/check_cortex_package.py'
+      - 'scripts/test-release-packages.py'
       - 'scripts/audit-*.sh'
   workflow_dispatch:
     inputs:
       publish_version:
-        description: 'Exact Córtex version to publish from main (empty for checks only)'
+        description: 'Publish Córtex and paired Graph, WAL and Raft versions from main (empty for checks only)'
         type: string
         required: false
   schedule:
@@ -30,6 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
+      RELEASE_PACKAGES: "-p aingle_graph -p aingle_wal -p aingle_raft -p aingle_cortex"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
@@ -55,40 +61,23 @@ jobs:
           fi
           cargo audit --deny warnings --file Cargo.lock
           bash scripts/audit-witness-sources.sh
-          graph=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "aingle_graph") | .version')
           bash scripts/test-audit-packages.sh
-          cargo package --locked -p aingle_graph -p aingle_cortex
-          bash scripts/audit-packages.sh --packaged -p aingle_graph -p aingle_cortex
-          for package in "aingle_graph-$graph" "aingle_cortex-$version"; do
-            tar -xzf "target/package/$package.crate" -C "$RUNNER_TEMP"
-          done
-          cd "$RUNNER_TEMP/aingle_cortex-$version"
-          # A local path override can hide a stale registry dependency floor.
-          python3 - "$graph" <<'PY'
-          import sys, tomllib
-          with open("Cargo.toml", "rb") as f:
-              dependency = tomllib.load(f)["dependencies"]["aingle_graph"]
-          with open("Cargo.lock", "rb") as f:
-              resolved = [p["version"] for p in tomllib.load(f)["package"] if p["name"] == "aingle_graph"]
-          if dependency["version"] != sys.argv[1] or "path" in dependency or resolved != [sys.argv[1]]:
-              raise SystemExit("Packaged Córtex must require and resolve the paired Graph version")
-          PY
-          if grep -Fxq 'name = "paste"' Cargo.lock; then exit 1; fi
-          # Until Graph is published, test against the exact packaged source.
-          # The package step above built and audited the unmodified archives.
+          python3 scripts/test-release-packages.py
+          cargo package --locked $RELEASE_PACKAGES
+          bash scripts/audit-packages.sh --packaged $RELEASE_PACKAGES
+          python3 scripts/check_cortex_package.py "$RUNNER_TEMP/registry" target/package
+          cd "$RUNNER_TEMP/registry/aingle_cortex-$version"
           export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
-          mkdir -p .cargo
-          printf '[patch.crates-io]\naingle_graph = { path = "../aingle_graph-%s" }\n' "$graph" > .cargo/config.toml
           # The build cache may not yet contain test-only crates on a fresh runner.
           cargo tree -p aingle_graph --depth 0
           cargo test --locked --lib
-          cargo test --locked --test studio_ha
+          cargo test --locked --test studio_ha --test studio_raft_recovery
           cargo generate-lockfile
           cargo audit --no-fetch --deny warnings --file Cargo.lock
-      - name: Publish the verified Córtex version
+      - name: Publish the verified release set
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_version != ''
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           test -n "$CARGO_REGISTRY_TOKEN"
-          cargo publish --locked -p aingle_cortex
+          cargo publish --locked $RELEASE_PACKAGES
