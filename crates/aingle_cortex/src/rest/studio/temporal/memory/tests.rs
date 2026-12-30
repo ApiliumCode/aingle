@@ -237,7 +237,6 @@ fn fixture(triples: Vec<TripleInsertPayload>) -> Index {
     index.hashes.push("test".into());
     index.actors.push(None);
     index.summaries.push(Summary::default());
-    index.changes.push(vec![]);
     index
         .change(0, &DagPayload::TripleInsert { triples })
         .unwrap();

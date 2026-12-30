@@ -7,7 +7,7 @@ use super::*;
 use aingle_graph::{NodeId, Predicate, Triple};
 use axum::Extension;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -60,6 +60,10 @@ impl Summary {
     }
 }
 
+// Group postings are in signed order. Comparisons scan one group at a
+// time and can count large deltas without sorting a second copy in RAM.
+type Groups = BTreeMap<(Arc<str>, Arc<str>), Vec<(usize, usize)>>;
+
 #[derive(Default)]
 pub(crate) struct Index {
     hashes: Vec<String>,
@@ -72,7 +76,8 @@ pub(crate) struct Index {
     subjects: HashMap<String, Ranks>,
     events: memory::Postings,
     actors: Vec<Option<memory::Actor>>,
-    changes: Vec<Vec<usize>>,
+    groups: Groups,
+    pending: Vec<usize>,
     // The usual case is one insertion. Only retracted facts need an event log.
     first: HashMap<TripleId, usize>,
     history: HashMap<usize, Vec<(usize, Option<usize>)>>,
@@ -286,6 +291,15 @@ impl Index {
         let end = log.partition_point(|(r, _)| *r <= rev);
         log.get(end.checked_sub(1)?)?.1
     }
+    fn record(&mut self, rev: usize, pos: usize) {
+        let wire = &self.rows[pos].wire;
+        self.groups
+            .entry((wire.subject.clone(), wire.predicate.clone()))
+            .or_default()
+            .push((rev, pos));
+        self.pending.push(pos);
+    }
+
     fn change(&mut self, rev: usize, payload: &DagPayload) -> Result<()> {
         match payload {
             DagPayload::Batch { ops } => {
@@ -318,7 +332,7 @@ impl Index {
                             .ok_or_else(invalid)?
                             .push((rev, Some(pos)));
                     }
-                    self.changes[rev].push(pos);
+                    self.record(rev, pos);
                 }
             }
             DagPayload::TripleDelete { triple_ids, .. } => {
@@ -341,7 +355,7 @@ impl Index {
                         .entry(first)
                         .or_insert_with(|| vec![(fact.born, Some(pos))])
                         .push((rev, None));
-                    self.changes[rev].push(pos);
+                    self.record(rev, pos);
                 }
             }
             DagPayload::Genesis {
@@ -406,7 +420,9 @@ impl Index {
             };
             self.actors.push(actor);
             self.seq = a.seq;
-            self.changes.push(Vec::new());
+            if start == 0 {
+                self.pending.clear();
+            }
             self.summaries
                 .push(self.summaries.last().copied().unwrap_or_default());
             self.change(rev, &a.payload)?;
@@ -420,13 +436,14 @@ impl Index {
                 return Err(invalid());
             }
         } else {
-            for pos in self.changes[start..].iter().flatten() {
+            for pos in &self.pending {
                 let id = &self.rows[*pos].id;
                 if self.at(id, self.hashes.len()).is_some() != graph.get(id)?.is_some() {
                     return Err(invalid());
                 }
             }
         }
+        self.pending.clear();
         Ok(())
     }
 
@@ -557,37 +574,63 @@ impl Index {
     }
 
     fn compare(&self, from: usize, to: usize, offset: usize, export: bool) -> Result<Value> {
-        // Only retracted facts can repeat in a change interval. Keep positions
-        // instead of a hash set and two new vectors for every RDF group.
-        let mut seen = HashSet::new();
-        let mut changes = Vec::new();
-        for pos in self.changes[from.min(to) + 1..to.max(from) + 1]
-            .iter()
-            .flatten()
-        {
-            let id = &self.rows[*pos].id;
-            let first = self.first[id];
-            if self.history.contains_key(&first) && !seen.insert(first) {
-                continue;
-            }
-            match (self.at(id, from), self.at(id, to)) {
-                (Some(i), None) => changes.push((i, false)),
-                (None, Some(i)) => changes.push((i, true)),
-                _ => continue,
-            }
-        }
-        let key = |i: usize| {
-            let row = &self.rows[i].wire;
-            (row.subject.as_ref(), row.predicate.as_ref())
-        };
-        // Stable sorting preserves signed order within each side of a group.
-        changes.sort_by_key(|&(i, add)| (key(i), add));
+        let (low, high) = (from.min(to), from.max(to));
         let (mut added, mut removed, mut changed) = (0, 0, 0);
         let mut items = Vec::new();
         let mut cursor = 0;
         let mut remaining = 32 * 1024 * 1024usize;
-        for group in changes.chunk_by(|a, b| key(a.0) == key(b.0)) {
-            let (s, p) = key(group[0].0);
+        for ((subject, predicate), log) in &self.groups {
+            let start = log.partition_point(|(rev, _)| *rev <= low);
+            let end = log.partition_point(|(rev, _)| *rev <= high);
+            if start == end {
+                continue;
+            }
+            let delta = log[start..end].iter().filter_map(|&(rev, pos)| {
+                let id = &self.rows[pos].id;
+                let first = self.first[id];
+                if let Some(history) = self.history.get(&first) {
+                    // A signed revision can change an ID only once. Count it
+                    // at its first change in the interval, ignoring replays.
+                    let at = history.partition_point(|(r, _)| *r <= low);
+                    if history.get(at)?.0 != rev {
+                        return None;
+                    }
+                    match (self.at(id, from), self.at(id, to)) {
+                        (Some(i), None) => Some((i, false)),
+                        (None, Some(i)) => Some((i, true)),
+                        _ => None,
+                    }
+                } else {
+                    Some((pos, from < to))
+                }
+            });
+            let (left, right) =
+                delta.clone().fold(
+                    (0usize, 0usize),
+                    |(l, r), (_, add)| {
+                        if add {
+                            (l, r + 1)
+                        } else {
+                            (l + 1, r)
+                        }
+                    },
+                );
+            let pair = left == 1 && right == 1;
+            let size = if pair { 1 } else { left + right };
+            if export && cursor + size > MAX_CHANGE {
+                return Err(invalid());
+            }
+            if pair {
+                changed += 1;
+            } else {
+                removed += left;
+                added += right;
+            }
+            if !export && (cursor + size <= offset || items.len() == 50) {
+                cursor += size;
+                continue;
+            }
+            let (s, p) = (subject.as_ref(), predicate.as_ref());
             let mut emit =
                 |kind: &str, before: Option<usize>, after: Option<usize>| -> Result<()> {
                     if export || (cursor >= offset && items.len() < 50) {
@@ -609,18 +652,23 @@ impl Index {
                     cursor += 1;
                     Ok(())
                 };
-            if let [(left, false), (right, true)] = group {
-                changed += 1;
-                emit("changed", Some(*left), Some(*right))?;
-            } else {
-                for &(i, add) in group {
+            if pair {
+                let mut before = None;
+                let mut after = None;
+                for (i, add) in delta {
                     if add {
-                        added += 1;
-                        emit("added", None, Some(i))?;
+                        after = Some(i);
                     } else {
-                        removed += 1;
-                        emit("removed", Some(i), None)?;
+                        before = Some(i);
                     }
+                }
+                emit("changed", before, after)?;
+            } else {
+                for (i, _) in delta.clone().filter(|(_, add)| !add) {
+                    emit("removed", Some(i), None)?;
+                }
+                for (i, _) in delta.filter(|(_, add)| *add) {
+                    emit("added", None, Some(i))?;
                 }
             }
         }
@@ -821,7 +869,6 @@ mod tests {
             index
                 .summaries
                 .push(index.summaries.last().copied().unwrap_or_default());
-            index.changes.push(Vec::new());
             index.change(rev, &payload).unwrap();
         };
         let row = |i| TripleInsertPayload {
@@ -831,13 +878,18 @@ mod tests {
             provenance: None,
         };
         append(&mut index, DagPayload::Noop);
-        let n = Rows::BLOCK + 97;
+        let n = MAX_CHANGE + 97;
         append(
             &mut index,
             DagPayload::TripleInsert {
                 triples: (0..n).map(row).collect(),
             },
         );
+        assert!(index.compare(0, 1, 0, true).is_err());
+        let tail = index.compare(1, 0, n - 2, false).unwrap();
+        assert_eq!(tail["counts"]["removed"], n);
+        assert_eq!(tail["items"].as_array().unwrap().len(), 2);
+        assert_eq!(tail["items"][0]["before"], row(n - 2).object);
         assert!(index.history.is_empty());
         assert!(index.all.counts.is_empty());
         assert_eq!(index.all.ends, vec![(1, n)]);
