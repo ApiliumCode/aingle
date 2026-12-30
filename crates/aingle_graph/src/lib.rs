@@ -349,6 +349,19 @@ impl GraphDB {
         })
     }
 
+    /// Open a linear signed workspace without a second copy of the Studio
+    /// temporal postings. Only signed revision transactions can change rows.
+    /// Generic pattern queries scan Sled. Use temporal pages for browsing.
+    #[cfg(all(feature = "dag-sign", feature = "sled-backend"))]
+    pub fn studio_writer(path: &str) -> Result<Self> {
+        let backend = SledBackend::open(path)?;
+        let log = dag::SledDagBackend::from_db(backend.db())?;
+        Ok(Self {
+            store: GraphStore::studio(backend)?,
+            dag_store: Some(dag::DagStore::open(Box::new(log), true)?),
+        })
+    }
+
     /// Enable DAG on an existing GraphDB instance (in-memory backend).
     ///
     /// For persistent DAG storage, use [`enable_dag_persistent`] instead.

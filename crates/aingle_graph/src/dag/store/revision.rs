@@ -14,6 +14,63 @@ const WITNESS_GROUP: &[u8] = b"_witness_group_v1";
 const STUDIO_PAIR: &[u8] = b"_studio_pair_v1";
 
 impl GraphDB {
+    /// Maximum live rows in a Studio workspace. History is never pruned to fit.
+    pub const MAX_STUDIO_FACTS: usize = 10_000_000;
+
+    /// Bounded compatibility listing on the private Studio transport.
+    /// The temporal endpoint provides revision-pinned pages in signed order.
+    pub fn studio_page(
+        &self,
+        pattern: &crate::TriplePattern,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Option<(Vec<Triple>, usize)>> {
+        if !self.dag_store.as_ref().is_some_and(|dag| dag.compact) {
+            return Ok(None);
+        }
+        if limit > 50_000 {
+            return Err(storage("Use paged Studio reads"));
+        }
+        self.store.scan_page(pattern, offset, limit).map(Some)
+    }
+
+    /// Check every persisted key against its decoded triple and a verified
+    /// live set. Ordered iteration avoids millions of random disk reads.
+    pub fn verify_live_ids(
+        &self,
+        expected: usize,
+        mut contains: impl FnMut(&TripleId) -> bool,
+    ) -> Result<()> {
+        let mut count = 0;
+        if let Some(sled) = self
+            .store
+            .backend_as_any()
+            .downcast_ref::<crate::SledBackend>()
+        {
+            sled.scan(|key, bytes| {
+                let triple =
+                    Triple::from_bytes(bytes).ok_or_else(|| storage("Unreadable triple"))?;
+                let id = triple.id();
+                if key != id.as_bytes() || !contains(&id) {
+                    return Err(storage("Invalid materialized triple"));
+                }
+                count += 1;
+                Ok(())
+            })?;
+        } else {
+            for triple in self.find(crate::TriplePattern::any())? {
+                if !contains(&triple.id()) {
+                    return Err(storage("Unexpected triple"));
+                }
+                count += 1;
+            }
+        }
+        if count != expected {
+            return Err(storage("Incomplete materialized graph"));
+        }
+        Ok(())
+    }
+
     /// Persistent Studio pairing. The role byte prevents opening the replica
     /// as a standalone writer even when both Sled directories are moved.
     pub fn studio_pair(&self) -> Result<Option<(bool, [u8; 32])>> {
@@ -225,6 +282,18 @@ impl GraphDB {
         if changes.is_empty() {
             return Err(storage("Empty revision"));
         }
+        let inserted = changes.iter().filter(|(_, _, insert)| *insert).count();
+        let deleted = changes.len() - inserted;
+        if dag.compact
+            && self
+                .store
+                .count()
+                .saturating_sub(deleted)
+                .saturating_add(inserted)
+                > Self::MAX_STUDIO_FACTS
+        {
+            return Err(storage("Studio workspace capacity exceeded"));
+        }
         let (db, index) = self.store.revision_parts()?;
         let data = db.open_tree("triples").map_err(storage)?;
         let log = db.open_tree("dag").map_err(storage)?;
@@ -289,19 +358,23 @@ impl GraphDB {
                 Ok(())
             })
             .map_err(storage)?;
-        for (id, triple, insert) in changes {
-            if insert {
-                index.insert(&triple, id);
-            } else {
-                index.remove(&triple, &id);
-            }
-        }
         authors.insert(author, hash.0);
-        for id in extract_affected_triple_ids(&action.payload) {
-            affected.entry(id).or_default().push(hash.0);
-        }
-        for id in extract_subject_hashes(&action.payload) {
-            subjects.entry(id).or_default().push(hash.0);
+        if dag.compact {
+            self.store.update_revision_count(inserted, deleted);
+        } else {
+            for (id, triple, insert) in changes {
+                if insert {
+                    index.insert(&triple, id);
+                } else {
+                    index.remove(&triple, &id);
+                }
+            }
+            for id in extract_affected_triple_ids(&action.payload) {
+                affected.entry(id).or_default().push(hash.0);
+            }
+            for id in extract_subject_hashes(&action.payload) {
+                subjects.entry(id).or_default().push(hash.0);
+            }
         }
         tips.advance(hash, &action.parents);
         *count += 1;
@@ -445,9 +518,18 @@ mod tests {
 
     #[test]
     fn revisions_preserve_old_edges_and_reject_stale_tampered_or_partial_edits() {
+        exercise_revisions(GraphDB::sled_with_dag);
+    }
+
+    #[test]
+    fn studio_revisions_preserve_history_and_rebuild_after_reopen() {
+        exercise_revisions(GraphDB::studio_writer);
+    }
+
+    fn exercise_revisions(open: fn(&str) -> Result<GraphDB>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_str().unwrap();
-        let mut graph = GraphDB::sled_with_dag(path).unwrap();
+        let mut graph = open(path).unwrap();
         let root = graph.dag_store().unwrap().init_or_migrate(0).unwrap();
         let key = DagSigningKey::generate();
         let pk = key.verifying_key();
@@ -528,7 +610,7 @@ mod tests {
             2
         );
         drop(graph);
-        let mut graph = reopen(|| GraphDB::sled_with_dag(path));
+        let mut graph = reopen(|| open(path));
         assert!(graph
             .require_user_revisions(&DagSigningKey::generate().verifying_key())
             .is_err());
@@ -549,6 +631,38 @@ mod tests {
         assert!(graph.get(&id).unwrap().is_none());
         let current = graph.find(TriplePattern::any()).unwrap();
         assert_eq!(current.len(), 1);
+        assert_eq!(graph.count(), 1);
+        let expected = current[0].id();
+        if let Some((page, n)) = graph.studio_page(&TriplePattern::any(), 1, 1).unwrap() {
+            assert_eq!(n, 1);
+            assert!(page.is_empty());
+            assert!(graph.studio_page(&TriplePattern::any(), 0, 50_001).is_err());
+        }
+        graph.verify_live_ids(1, |id| id == &expected).unwrap();
+        assert!(graph.verify_live_ids(2, |_| true).is_err());
+        assert!(graph.verify_live_ids(1, |_| false).is_err());
+        assert_eq!(
+            graph
+                .dag_store()
+                .unwrap()
+                .history(id.as_bytes(), 10)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(!graph
+            .dag_store()
+            .unwrap()
+            .history_by_subject("urn:a", 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            graph
+                .find(TriplePattern::subject(NodeId::named("urn:a")))
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(current[0].object, Value::Node(NodeId::named("urn:c")));
         assert_eq!(
             graph

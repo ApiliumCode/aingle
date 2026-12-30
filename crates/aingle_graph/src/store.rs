@@ -20,6 +20,9 @@ use std::sync::{Arc, RwLock};
 pub struct GraphStore {
     /// The pluggable storage backend (e.g., Sled, RocksDB, Memory).
     backend: Box<dyn StorageBackend>,
+    // Only the dedicated revision writer skips secondary indexes. Its
+    // exclusive transaction path maintains the count rebuilt on each open.
+    revision_count: Option<usize>,
     /// The in-memory indexes (SPO, POS, OSP) for fast triple pattern matching.
     index: Arc<RwLock<TripleIndex>>,
 }
@@ -32,6 +35,7 @@ impl GraphStore {
     pub fn new(backend: Box<dyn StorageBackend>) -> Result<Self> {
         let store = Self {
             backend,
+            revision_count: None,
             index: Arc::new(RwLock::new(TripleIndex::new())),
         };
         store.rebuild_indexes()?;
@@ -56,6 +60,36 @@ impl GraphStore {
         ))
     }
 
+    #[cfg(all(feature = "dag-sign", feature = "sled-backend"))]
+    pub(crate) fn studio(backend: crate::backends::SledBackend) -> Result<Self> {
+        let mut count = 0;
+        backend.scan(|_, _| {
+            count += 1;
+            Ok(())
+        })?;
+        Ok(Self {
+            backend: Box::new(backend),
+            revision_count: Some(count),
+            index: Arc::new(RwLock::new(TripleIndex::new())),
+        })
+    }
+
+    #[cfg(all(feature = "dag-sign", feature = "sled-backend"))]
+    pub(crate) fn update_revision_count(&mut self, inserted: usize, deleted: usize) {
+        let n = self
+            .revision_count
+            .as_mut()
+            .expect("compact revision store");
+        *n = *n - deleted + inserted;
+    }
+
+    fn require_mutable(&self) -> Result<()> {
+        if self.revision_count.is_some() {
+            return Err(Error::Storage("Studio requires signed revisions".into()));
+        }
+        Ok(())
+    }
+
     /// Rebuilds the in-memory indexes from the storage backend.
     fn rebuild_indexes(&self) -> Result<()> {
         let mut index = self
@@ -78,6 +112,7 @@ impl GraphStore {
     ///
     /// Returns an `Error::Duplicate` if a triple with the same content already exists.
     pub fn insert(&self, triple: Triple) -> Result<TripleId> {
+        self.require_mutable()?;
         let mut index = self
             .index
             .write()
@@ -103,6 +138,7 @@ impl GraphStore {
     /// In batch mode, duplicates are silently skipped instead of returning an error.
     /// Uses an atomic batch write when supported by the backend (e.g., Sled).
     pub fn insert_batch(&self, triples: Vec<Triple>) -> Result<Vec<TripleId>> {
+        self.require_mutable()?;
         let mut index = self
             .index
             .write()
@@ -153,6 +189,7 @@ impl GraphStore {
     ///
     /// `Ok(true)` if the triple was found and deleted, `Ok(false)` otherwise.
     pub fn delete(&self, id: &TripleId) -> Result<bool> {
+        self.require_mutable()?;
         let mut index = self
             .index
             .write()
@@ -169,11 +206,51 @@ impl GraphStore {
         }
     }
 
+    #[cfg(feature = "sled-backend")]
+    pub(crate) fn scan_page(
+        &self,
+        pattern: &TriplePattern,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<Triple>, usize)> {
+        let sled = self
+            .backend
+            .as_any()
+            .downcast_ref::<crate::backends::SledBackend>()
+            .ok_or_else(|| Error::Config("Expected Sled writer".into()))?;
+        let mut rows = Vec::new();
+        let mut total = 0;
+        let mut budget = 32 * 1024 * 1024usize;
+        sled.scan(|_, bytes| {
+            let row = Triple::from_bytes(bytes)
+                .ok_or_else(|| Error::Storage("Unreadable triple".into()))?;
+            if pattern.matches(&row) {
+                if total >= offset && rows.len() < limit {
+                    if limit != usize::MAX {
+                        budget = budget
+                            .checked_sub(bytes.len())
+                            .ok_or_else(|| Error::Config("Use smaller Studio pages".into()))?;
+                    }
+                    rows.push(row);
+                }
+                total += 1;
+            }
+            Ok(())
+        })?;
+        Ok((rows, total))
+    }
+
     /// Finds all triples that match a given `TriplePattern`.
     ///
     /// The store will attempt to use the most efficient index based on the
     /// components specified in the pattern.
     pub fn find(&self, pattern: TriplePattern) -> Result<Vec<Triple>> {
+        #[cfg(feature = "sled-backend")]
+        if self.revision_count.is_some() {
+            return self
+                .scan_page(&pattern, 0, usize::MAX)
+                .map(|(rows, _)| rows);
+        }
         let index = self
             .index
             .read()
@@ -265,6 +342,9 @@ impl GraphStore {
 
     /// Evaluate an unrestricted subject-star count under the index read lock.
     pub fn count_star(&self, predicates: &[Vec<crate::Predicate>]) -> Result<Option<u64>> {
+        if self.revision_count.is_some() {
+            return Ok(None);
+        }
         Ok(self
             .index
             .read()
@@ -278,6 +358,11 @@ impl GraphStore {
         predicate: &crate::Predicate,
         limit: usize,
     ) -> Result<Vec<Triple>> {
+        #[cfg(feature = "sled-backend")]
+        if self.revision_count.is_some() {
+            let pattern = TriplePattern::any().with_predicate(predicate.clone());
+            return self.scan_page(&pattern, 0, limit).map(|(rows, _)| rows);
+        }
         let index = self
             .index
             .read()
@@ -294,7 +379,7 @@ impl GraphStore {
 
     /// Returns the total number of triples in the store.
     pub fn count(&self) -> usize {
-        self.backend.count()
+        self.revision_count.unwrap_or_else(|| self.backend.count())
     }
 
     /// Access the underlying storage backend as `Any` for downcasting

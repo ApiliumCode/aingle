@@ -21,7 +21,7 @@ impl Writer {
         let dir = tempfile::tempdir().unwrap();
         let node = DagSigningKey::generate();
         let user = DagSigningKey::generate();
-        let mut graph = GraphDB::sled_with_dag(dir.path().join("graph").to_str().unwrap()).unwrap();
+        let mut graph = GraphDB::studio_writer(dir.path().join("graph").to_str().unwrap()).unwrap();
         graph.dag_store().unwrap().init_or_migrate(0).unwrap();
         graph.require_user_revisions(&node.verifying_key()).unwrap();
         let mut state = AppState::with_graph(graph);
@@ -678,7 +678,7 @@ async fn per_action_backup_authenticates_the_head_and_restores_only_in_order() {
     )
     .await
     .1;
-    assert_eq!(frame["maxEditableFacts"], 1_000_000);
+    assert_eq!(frame["maxEditableFacts"], 10_000_000);
     assert_eq!(frame["archiveByAction"], true);
     let old_archive = studio_api(&live, "studio/archive", None).await.1;
     let mut records = Vec::new();
@@ -712,7 +712,7 @@ async fn per_action_backup_authenticates_the_head_and_restores_only_in_order() {
     );
     let dir = tempfile::tempdir().unwrap();
     let mut copy =
-        AppState::with_graph(GraphDB::sled_with_dag(dir.path().to_str().unwrap()).unwrap());
+        AppState::with_graph(GraphDB::studio_writer(dir.path().to_str().unwrap()).unwrap());
     copy.graph
         .read()
         .await

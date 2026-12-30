@@ -38,6 +38,7 @@ mod registry;
 pub(crate) mod temporal;
 
 const MAX_CHANGE: usize = 50_000;
+const MAX_EDITABLE_FACTS: usize = GraphDB::MAX_STUDIO_FACTS;
 
 fn invalid() -> Error {
     Error::InvalidInput("Invalid Studio revision or archive".into())
@@ -150,6 +151,11 @@ async fn commit_with_files(
     if tips.len() != 1
         || tips[0].to_hex() != change.base
         || change.insert.len() + change.remove.len() > MAX_CHANGE
+        || graph
+            .count()
+            .saturating_sub(change.remove.len())
+            .saturating_add(change.insert.len())
+            > MAX_EDITABLE_FACTS
     {
         return Err(invalid());
     }

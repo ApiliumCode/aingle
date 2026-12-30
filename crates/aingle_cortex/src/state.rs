@@ -405,7 +405,17 @@ impl AppState {
             if let Some(parent) = Path::new(db_path).parent() {
                 std::fs::create_dir_all(parent).ok();
             }
-            GraphDB::sled(db_path)?
+            #[cfg(feature = "dag")]
+            let studio = std::env::var_os("AINGLE_STUDIO_TOKEN").is_some();
+            #[cfg(feature = "dag")]
+            let db = if studio {
+                GraphDB::studio_writer(db_path)?
+            } else {
+                GraphDB::sled(db_path)?
+            };
+            #[cfg(not(feature = "dag"))]
+            let db = GraphDB::sled(db_path)?;
+            db
         };
 
         let logic = crate::pol::configured_engine();

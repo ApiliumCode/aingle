@@ -5,7 +5,7 @@
 //! public key. Publication remains the client's responsibility after restart.
 use super::*;
 use axum::{extract::Query, Extension};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::Mutex;
 
 const FORMAT: &str = "aingle-studio-action-v1";
@@ -140,25 +140,23 @@ pub(super) struct Report {
 // holding the full action log or a second GraphDB during verification.
 #[derive(Default)]
 struct Live {
-    seen: HashSet<TripleId>,
+    seen: HashMap<TripleId, bool>,
     count: usize,
 }
 
 impl Live {
-    fn visit(&mut self, graph: &GraphDB, payload: &DagPayload) -> Result<()> {
+    fn visit(&mut self, payload: &DagPayload) -> Result<()> {
         match payload {
             DagPayload::Batch { ops } => {
                 for op in ops.iter().rev() {
-                    self.visit(graph, op)?;
+                    self.visit(op)?;
                 }
             }
             DagPayload::TripleInsert { triples } => {
                 for row in triples {
                     let id = temporal::identity(row)?;
-                    if self.seen.insert(id.clone()) {
-                        if graph.get(&id)?.ok_or_else(invalid)?.id() != id {
-                            return Err(invalid());
-                        }
+                    if let std::collections::hash_map::Entry::Vacant(slot) = self.seen.entry(id) {
+                        slot.insert(true);
                         self.count += 1;
                     }
                 }
@@ -166,9 +164,7 @@ impl Live {
             DagPayload::TripleDelete { triple_ids, .. } => {
                 for raw in triple_ids {
                     let id = TripleId::new(*raw);
-                    if self.seen.insert(id.clone()) && graph.get(&id)?.is_some() {
-                        return Err(invalid());
-                    }
+                    self.seen.entry(id).or_insert(false);
                 }
             }
             DagPayload::Custom { .. } | DagPayload::Noop => {}
@@ -202,6 +198,9 @@ pub(super) fn verify_graph(graph: &GraphDB, key: &DagVerifyingKey) -> Result<Rep
             if index + 1 != actions || live.count != graph.count() {
                 return Err(invalid());
             }
+            graph
+                .verify_live_ids(live.count, |id| live.seen.get(id) == Some(&true))
+                .map_err(|_| invalid())?;
             return Ok(Report {
                 tip: tips[0].to_hex(),
                 signer: key.to_hex(),
@@ -212,7 +211,7 @@ pub(super) fn verify_graph(graph: &GraphDB, key: &DagVerifyingKey) -> Result<Rep
         if child_seq.is_some_and(|seq| action.seq >= seq) || (legacy && individual) {
             return Err(invalid());
         }
-        live.visit(graph, &action.payload)?;
+        live.visit(&action.payload)?;
         cursor = action.parents[0];
         child_seq = Some(action.seq);
         legacy = !individual;

@@ -63,6 +63,14 @@ impl SledBackend {
         &self.db
     }
 
+    pub(crate) fn scan(&self, mut visit: impl FnMut(&[u8], &[u8]) -> Result<()>) -> Result<()> {
+        for entry in self.triples.iter() {
+            let (key, bytes) = entry.map_err(|e| Error::Storage(e.to_string()))?;
+            visit(&key, &bytes)?;
+        }
+        Ok(())
+    }
+
     /// Open a temporary database (for testing)
     pub fn temp() -> Result<Self> {
         let db = sled::Config::new()
