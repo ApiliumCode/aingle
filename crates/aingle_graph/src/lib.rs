@@ -69,6 +69,7 @@
 //! [org:hospital_xyz] --[located_in]--> "Mexico City"
 //! ```
 
+pub mod analytics;
 pub mod backends;
 #[cfg(feature = "crdt")]
 pub mod crdt;
