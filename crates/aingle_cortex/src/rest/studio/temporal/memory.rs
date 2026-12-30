@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Public evidence projections over the private, verified temporal index.
 //! Every posting points into the same signed row store as frame and lineage.

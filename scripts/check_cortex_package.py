@@ -5,6 +5,8 @@ import tarfile
 import tomllib
 from pathlib import Path
 
+from check_community_licenses import check_package
+
 ROOT = Path(__file__).resolve().parents[1]
 DEPS = ("aingle_graph", "aingle_wal", "aingle_logic", "aingle_raft")
 CORTEX = "aingle_cortex"
@@ -41,6 +43,7 @@ def prepare(directory, destination):
                 raise ValueError(f"Unexpected member in {stem}")
             archive.extractall(destination, filter="data")
         unpacked = destination / stem
+        check_package(unpacked)
         manifest = read(unpacked / "Cargo.toml")
         packages = read(unpacked / "Cargo.lock")["package"]
         if (manifest["package"]["name"], manifest["package"]["version"]) != (name, version):

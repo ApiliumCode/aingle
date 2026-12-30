@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Incremental vault ingestion: walk a directory, extract triples and chunks,
 //! write them into the graph (with signed DAG provenance) and Ineru memory,

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Text-to-embedding strategies.
 //!
 //! [`Embedder`] is the unit callers own and inject. Implementations may hold a

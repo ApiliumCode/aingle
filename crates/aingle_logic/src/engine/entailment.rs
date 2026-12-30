@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! A finite RDF fragment for revision-local inference. Inputs are borrowed,
 //! never copied into the graph or the engine's cross-query inference cache.

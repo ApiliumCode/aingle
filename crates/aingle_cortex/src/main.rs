@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! AIngle Córtex API Server
 //!
@@ -116,7 +116,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("AIngle Cortex v{}", env!("CARGO_PKG_VERSION"));
         println!("Copyright 2019-2026 Apilium Technologies OÜ");
-        println!("License: Apache-2.0 OR Commercial");
+        println!("License: MPL-2.0");
         println!("https://github.com/ApiliumCode/aingle");
         return Ok(());
     }

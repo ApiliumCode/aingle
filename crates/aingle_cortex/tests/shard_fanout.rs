@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! One coordinator and one, two or three independent native index processes.
 #![cfg(all(feature = "dag", feature = "sparql"))]

@@ -2,7 +2,7 @@
 name = "aingle_raft"
 version = "0.13.0"
 description = "Raft consensus for AIngle clustering"
-license = "Apache-2.0 OR LicenseRef-Commercial"
+license = "MPL-2.0"
 repository = "https://github.com/ApiliumCode/aingle"
 homepage = "https://apilium.com"
 documentation = "https://docs.rs/aingle_raft"

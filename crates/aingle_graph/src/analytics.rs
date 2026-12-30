@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Deterministic algorithms on a bounded, immutable, directed graph.
 //! Assign dense vertex IDs in the desired tie-breaking order. Each input

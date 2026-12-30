@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Local Studio checkpoints. Two alternating files let the manifest rename
 //! publish the new image and its WAL anchor in a single durable operation.

@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! A dedicated Córtex voter for one signed Studio project. No general graph,
 //! join, remote snapshot install or signing endpoints are mounted here.

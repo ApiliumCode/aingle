@@ -35,6 +35,13 @@ env:
   MSRV: "1.91"
 
 jobs:
+  community-license:
+    name: Community license and notices
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 scripts/check_community_licenses.py
+
   # MSRV (Minimum Supported Rust Version) check
   msrv:
     name: MSRV Check

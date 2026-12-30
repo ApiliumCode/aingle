@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Grounded retrieval: turn a question into cited, provenance-backed context with
 //! an explicit groundedness signal, so an LLM answers only from verifiable sources.

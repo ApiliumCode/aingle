@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Local graph neighborhood for a single note: typed edges (link / semantic / tag)
 //! up to depth 2, for a client's per-note graph panel (VC-2).

@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! One Studio project per Raft group. Restore an authenticated local
 //! checkpoint before OpenRaft replays the remaining committed log entries.

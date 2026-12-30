@@ -13,6 +13,9 @@ on:
       - 'crates/aingle_wal/**'
       - '.github/workflows/release.yml'
       - 'scripts/check_cortex_package.py'
+      - 'scripts/check_community_licenses.py'
+      - 'LICENSE'
+      - 'NOTICE'
       - 'scripts/test-release-packages.py'
       - 'scripts/audit-*.sh'
   workflow_dispatch:

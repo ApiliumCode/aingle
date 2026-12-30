@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Reproducible, validated CPU benchmark for the immutable graph kernels.
 //! cargo run --release --locked -p aingle_graph --example analytics -- 100000 5

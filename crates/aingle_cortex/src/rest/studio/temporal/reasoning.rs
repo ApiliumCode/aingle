@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Per-request reasoning over a single verified revision. The only persisted
 //! facts in the reply are the signed premises, identified by origin and ID.

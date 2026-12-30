@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Memory mapped PSO/POS indexes. The first 8 bits of a snapshot-local ID
 //! identify a dictionary shard, the low 24 its rank within the shard.

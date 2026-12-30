@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 //! Dogfooding harness: ingest a workspace of notes and run grounded retrieval
 //! over it, exactly through the service layer the MCP tools wrap
 //! (`service::ingest::ingest_path` + `service::ground::ground`).

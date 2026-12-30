@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Exact, read-only star counts across disjoint immutable RDF indexes.
 //! Each subject belongs to exactly one worker. Object IDs are always local.

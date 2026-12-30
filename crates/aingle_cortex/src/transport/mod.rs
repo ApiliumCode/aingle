@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! Match the libp2p 0.57.1 Tokio builder without activating its registry
 //! transport dependencies. See UPSTREAM.md for provenance and removal criteria.

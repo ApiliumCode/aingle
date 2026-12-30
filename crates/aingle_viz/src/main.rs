@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! AIngle Viz - DAG Visualization Server
 //!
@@ -16,7 +16,7 @@ use clap::Parser;
 #[command(version, long_version = concat!(
     env!("CARGO_PKG_VERSION"), "\n",
     "Copyright 2019-2026 Apilium Technologies OÜ\n",
-    "License: Apache-2.0 OR Commercial\n",
+    "License: MPL-2.0\n",
     "https://github.com/ApiliumCode/aingle"
 ))]
 #[command(about = "Web-based DAG visualization for AIngle", long_about = None)]

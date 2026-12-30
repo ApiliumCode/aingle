@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: MPL-2.0
 
 //! An operator approves both mappings in a single countersigned revision.
 //! Only the approved observer can subsequently assert its side of a shared link.

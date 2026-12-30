@@ -1,5 +1,5 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 OR Commercial
+// SPDX-License-Identifier: Apache-2.0
 
 //! Compatibility for pre-0.1 X25519 records. A raw private key is not a
 //! Lair seed. Keep the original pairs in a single authenticated file sealed

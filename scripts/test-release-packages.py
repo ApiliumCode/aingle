@@ -16,6 +16,35 @@ class ReleasePackages(unittest.TestCase):
             self.assertIn("cargo publish --locked $RELEASE_PACKAGES", source)
             self.assertNotIn("cargo publish --locked -p aingle_cortex", source)
 
+    def test_binaries_include_notices_and_an_exact_source_link(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertIn("aingle/archive/${GITHUB_SHA}.tar.gz", workflow)
+        commands = [line.strip() for line in workflow.splitlines()
+                    if line.strip().startswith(("tar -czvf", "7z a -tzip"))]
+        self.assertEqual(len(commands), 4)
+        for command in commands:
+            for name in ("LICENSE", "NOTICE", "LICENSE-APACHE", "PATENTS", "SOURCE.txt"):
+                self.assertIn(name, command.split())
+
+    def test_distribution_requires_intact_community_notices(self):
+        from check_community_licenses import check_package
+        from tempfile import TemporaryDirectory
+        import shutil
+
+        with TemporaryDirectory() as work:
+            crate = Path(work)
+            for name in ("LICENSE", "NOTICE", "Cargo.toml"):
+                shutil.copyfile(ROOT / "crates/aingle_cortex" / name, crate / name)
+            check_package(crate)
+            for name in ("LICENSE", "NOTICE", "Cargo.toml"):
+                file = crate / name
+                original = file.read_bytes()
+                text = ('[package]\nlicense = "Apache-2.0"\n' if name == "Cargo.toml" else "truncated")
+                file.write_text(text, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    check_package(crate)
+                file.write_bytes(original)
+
     def test_archive_cannot_lower_or_override_a_dependency(self):
         from check_cortex_package import check_dependency
         locked = [{"name": "aingle_raft", "version": "0.13.0"}]
