@@ -14,7 +14,7 @@
 //! - `POST /internal/raft/snapshot` — Install full snapshot
 //! - `POST /internal/raft/snapshot-chunk` — Accept a sequential fragment
 
-mod input;
+pub(crate) mod input;
 #[cfg(test)]
 mod tests;
 

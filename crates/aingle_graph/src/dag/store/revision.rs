@@ -11,8 +11,34 @@ fn storage(e: impl std::fmt::Display) -> Error {
 }
 
 const WITNESS_GROUP: &[u8] = b"_witness_group_v1";
+const STUDIO_PAIR: &[u8] = b"_studio_pair_v1";
 
 impl GraphDB {
+    /// Persistent Studio pairing. The role byte prevents opening the replica
+    /// as a standalone writer even when both Sled directories are moved.
+    pub fn studio_pair(&self) -> Result<Option<(bool, [u8; 32])>> {
+        let Some(dag) = self.dag_store.as_ref() else {
+            return Ok(None);
+        };
+        let Some(pin) = dag.backend.get(STUDIO_PAIR)? else {
+            return Ok(None);
+        };
+        match pin.as_slice() {
+            [role @ (0 | 1), id @ ..] if id.len() == 32 => {
+                Ok(Some((*role == 1, id.try_into().expect("checked length"))))
+            }
+            _ => Err(storage("Malformed Studio pairing")),
+        }
+    }
+
+    /// Bind one sealed graph to its peer and role, without modifying a DAG action.
+    pub fn pin_studio_pair(&mut self, standby: bool, id: [u8; 32]) -> Result<()> {
+        let mut pin = [0; 33];
+        pin[0] = u8::from(standby);
+        pin[1..].copy_from_slice(&id);
+        self.pin_revision_policy(STUDIO_PAIR, &pin)
+    }
+
     /// Retrieve the immutable group policy independently of the peer journals.
     pub fn witness_group_pin(&self) -> Result<Option<[u8; 32]>> {
         let Some(dag) = self.dag_store.as_ref() else {
@@ -30,20 +56,22 @@ impl GraphDB {
     /// Enroll a sealed single-writer graph once. Missing external journals
     /// must never look like a new enrollment on the next boot.
     pub fn pin_witness_group(&mut self, policy: [u8; 32]) -> Result<()> {
+        self.pin_revision_policy(WITNESS_GROUP, &policy)
+    }
+
+    fn pin_revision_policy(&mut self, name: &[u8], policy: &[u8]) -> Result<()> {
         let (db, _) = self.store.revision_parts()?;
         let log = db.open_tree("dag").map_err(storage)?;
         log.transaction(|history| {
             if history.get(crate::backends::REVISION_SIGNER)?.is_none()
                 || history.get(b"_user_required")?.is_none()
-                || history
-                    .get(WITNESS_GROUP)?
-                    .is_some_and(|pin| pin.as_ref() != policy)
+                || history.get(name)?.is_some_and(|pin| pin.as_ref() != policy)
             {
                 return Err(ConflictableTransactionError::Abort(
-                    "Missing seal or incompatible witness group",
+                    "Missing seal or incompatible revision policy",
                 ));
             }
-            history.insert(WITNESS_GROUP, policy.as_slice())?;
+            history.insert(name, policy)?;
             Ok(())
         })
         .map_err(storage)?;

@@ -305,21 +305,26 @@ impl RaftNetworkV2<C> for CortexNetworkConnection {
         let payload = serde_json::to_vec(&rpc)
             .map_err(|e| RPCError::Unreachable(Unreachable::new(&AnyError::error(e))))?;
 
+        // A signed Studio archive can take longer to transfer and sync than
+        // a heartbeat. Keep heartbeats, ballots and ordinary clusters unchanged.
+        let deadline = if rpc.entries.iter().any(|e| matches!(&e.payload,
+            openraft::EntryPayload::Normal(req) if matches!(req.kind, aingle_wal::WalEntryKind::StudioCommand { .. }))) {
+            option.hard_ttl().max(std::time::Duration::from_secs(8))
+        } else {
+            option.hard_ttl()
+        };
         let msg = RaftMessage::AppendEntries { payload };
 
-        let response = tokio::time::timeout(
-            option.hard_ttl(),
-            self.rpc_sender.send_rpc(self.target_addr, msg),
-        )
-        .await
-        .map_err(|_| {
-            RPCError::Unreachable(Unreachable::new(&AnyError::error(format!(
-                "AppendEntries RPC to {} timed out after {:?}",
-                self.target_addr,
-                option.hard_ttl()
-            ))))
-        })?
-        .map_err(|e| RPCError::Unreachable(Unreachable::new(&AnyError::error(e))))?;
+        let response =
+            tokio::time::timeout(deadline, self.rpc_sender.send_rpc(self.target_addr, msg))
+                .await
+                .map_err(|_| {
+                    RPCError::Unreachable(Unreachable::new(&AnyError::error(format!(
+                        "AppendEntries RPC to {} timed out after {:?}",
+                        self.target_addr, deadline
+                    ))))
+                })?
+                .map_err(|e| RPCError::Unreachable(Unreachable::new(&AnyError::error(e))))?;
 
         match response {
             RaftMessage::AppendEntriesResponse { payload } => {

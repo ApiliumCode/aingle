@@ -6,6 +6,8 @@ use aingle_graph::dag::DagSigningKey;
 use serde_json::{json, Value};
 use std::fs;
 
+mod ha_tests;
+
 struct Writer {
     state: AppState,
     user: DagSigningKey,
@@ -750,7 +752,33 @@ async fn per_action_backup_authenticates_the_head_and_restores_only_in_order() {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(studio_api(&staging, post, Some(&records[2])).await.1, tip);
+    assert!(copy.dag_signing_key.is_none());
     let reopened = router(copy, "test".into(), true);
+    let impact = json!({"op":"impact","base":tip,"target":first,"subject":"urn:a"});
+    let expected = studio_api(&live, "studio/temporal", Some(&impact)).await;
+    assert_eq!(expected.0, StatusCode::OK);
+    assert_eq!(expected.1["signer"], signer);
+    assert_eq!(
+        studio_api(&reopened, "studio/temporal", Some(&impact)).await,
+        expected
+    );
+    for denied in [
+        json!({"op":"frame","base":tip,"target":first}),
+        json!({"op":"preview","base":tip,"insert":[],"remove":[]}),
+        json!({"op":"memory","base":tip,"target":first,"subject":"urn:a"}),
+        json!({"op":"compare","base":tip,"from":first,"to":tip}),
+        json!({"op":"slice","base":tip,"target":tip,"subjects":[]}),
+        json!({"op":"lineage","base":tip,"target":tip,"id":"x"}),
+        json!({"op":"resolve","base":tip,"target":tip,"fact":{"subject":"urn:a","predicate":"urn:p","object":"v"}}),
+    ] {
+        assert_eq!(
+            studio_api(&reopened, "studio/temporal", Some(&denied))
+                .await
+                .0,
+            StatusCode::FORBIDDEN,
+            "{denied}"
+        );
+    }
     assert_eq!(
         studio_api(&reopened, post, Some(&records[0])).await.0,
         StatusCode::BAD_REQUEST
