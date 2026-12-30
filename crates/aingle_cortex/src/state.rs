@@ -136,6 +136,8 @@ pub struct AppState {
     #[cfg(feature = "dag")]
     pub(crate) dag_restore_key: Option<aingle_graph::dag::DagVerifyingKey>,
     #[cfg(feature = "dag")]
+    pub(crate) studio_standby: Option<Arc<std::sync::Mutex<crate::rest::studio::ha::Standby>>>,
+    #[cfg(feature = "dag")]
     pub(crate) witness_group: Option<Arc<crate::rest::witness::group::Status>>,
     /// Runtime MCP policy (folder scope + permission mode) consulted by the MCP
     /// tool router. Shared behind an `Arc<RwLock<_>>` so the host can push policy
@@ -225,6 +227,8 @@ impl AppState {
             #[cfg(feature = "dag")]
             dag_restore_key: None,
             #[cfg(feature = "dag")]
+            studio_standby: None,
+            #[cfg(feature = "dag")]
             witness_group: None,
             #[cfg(feature = "mcp")]
             mcp_policy: std::sync::Arc::new(std::sync::RwLock::new(
@@ -290,6 +294,8 @@ impl AppState {
             #[cfg(feature = "dag")]
             dag_restore_key: None,
             #[cfg(feature = "dag")]
+            studio_standby: None,
+            #[cfg(feature = "dag")]
             witness_group: None,
             #[cfg(feature = "mcp")]
             mcp_policy: std::sync::Arc::new(std::sync::RwLock::new(
@@ -354,6 +360,8 @@ impl AppState {
             dag_signing_key: None,
             #[cfg(feature = "dag")]
             dag_restore_key: None,
+            #[cfg(feature = "dag")]
+            studio_standby: None,
             #[cfg(feature = "dag")]
             witness_group: None,
             #[cfg(feature = "mcp")]
@@ -536,6 +544,8 @@ impl AppState {
             dag_signing_key: None,
             #[cfg(feature = "dag")]
             dag_restore_key: None,
+            #[cfg(feature = "dag")]
+            studio_standby: None,
             #[cfg(feature = "dag")]
             witness_group: None,
             #[cfg(feature = "mcp")]

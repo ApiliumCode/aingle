@@ -31,6 +31,7 @@ use std::{
 };
 
 mod events;
+pub(crate) mod ha;
 mod policy;
 mod recovery;
 mod registry;
@@ -52,6 +53,10 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
         .route("/api/v1/dag/action/{hash}", get(dag::get_dag_action))
         .route("/api/v1/dag/at/{hash}", get(dag::get_dag_at));
     if restore {
+        routes = routes.route(
+            "/api/v1/studio/temporal",
+            post(temporal::query).layer(axum::Extension(cache)),
+        );
         routes = routes.route("/api/v1/studio/restore", post(load)).route(
             "/api/v1/studio/restore/action",
             post(recovery::restore).layer(axum::Extension(recovery::Session::default())),
@@ -74,6 +79,7 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
             );
         }
         routes = routes
+            .route("/api/v1/studio/ha", get(ha::status))
             .route(
                 "/api/v1/studio/temporal",
                 post(temporal::query).layer(axum::Extension(cache)),
@@ -206,10 +212,16 @@ async fn commit_with_files(
     UserProof::verify_action(&action, &key.verifying_key())
         .map_err(|_| invalid())?
         .ok_or_else(invalid)?;
-    key.sign(&mut action);
-    let hash = graph
-        .commit_revision(&action, &key.verifying_key())?
-        .to_hex();
+    let hash = if let Some(standby) = &state.studio_standby {
+        standby
+            .lock()
+            .map_err(|_| ha::unavailable())?
+            .commit(&mut graph, action, key)?
+    } else {
+        key.sign(&mut action);
+        graph.commit_revision(&action, &key.verifying_key())?
+    }
+    .to_hex();
     if let Some(group) = &state.witness_group {
         group.wake.notify_one();
     }

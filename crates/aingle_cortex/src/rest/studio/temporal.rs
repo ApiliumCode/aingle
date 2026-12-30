@@ -546,6 +546,11 @@ pub(crate) async fn query(
     Extension(cache): Extension<Cache>,
     Json(input): Json<Query>,
 ) -> Result<Json<Value>> {
+    if state.dag_restore_key.is_some() && !matches!(&input, Query::Impact { .. }) {
+        return Err(Error::Forbidden(
+            "Only impact replay is available during restore".into(),
+        ));
+    }
     let base = match &input {
         Query::Resolve { base, .. }
         | Query::Memory { base, .. }
@@ -556,14 +561,14 @@ pub(crate) async fn query(
         | Query::Compare { base, .. }
         | Query::Lineage { base, .. } => base.clone(),
     };
-    let key = state.dag_signing_key.as_ref().ok_or_else(invalid)?;
+    let key = state.dag_verifying_key().ok_or_else(invalid)?;
     let mut index = cache.lock().await;
     let graph = state.graph.read().await;
     let tips = graph.dag_store().ok_or_else(invalid)?.tips()?;
     if tips.len() != 1 || tips[0].to_hex() != base {
         return Err(invalid());
     }
-    if let Err(err) = index.extend(&graph, &key.verifying_key(), tips[0]) {
+    if let Err(err) = index.extend(&graph, &key, tips[0]) {
         *index = Index::default();
         return Err(err);
     }
@@ -599,7 +604,7 @@ pub(crate) async fn query(
                     let page = index.frame(rev, Some(&subject), offset, None)?;
                     if page["total"].as_u64().ok_or_else(invalid)? > 64 || rows.len() >= 512 {
                         return Ok(Json(
-                            json!({"overflow":true,"base":base,"target":target,"signer":key.public_key_hex(),"native":true}),
+                            json!({"overflow":true,"base":base,"target":target,"signer":key.to_hex(),"native":true}),
                         ));
                     }
                     rows.extend_from_slice(page["rows"].as_array().ok_or_else(invalid)?);
@@ -656,7 +661,7 @@ pub(crate) async fn query(
         }
     };
     reply["base"] = json!(base);
-    reply["signer"] = json!(key.public_key_hex());
+    reply["signer"] = json!(key.to_hex());
     reply["native"] = json!(true);
     Ok(Json(reply))
 }

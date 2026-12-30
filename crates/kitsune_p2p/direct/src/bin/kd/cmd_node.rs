@@ -34,10 +34,7 @@ pub(crate) async fn run(opt: KdOptNode) -> KdResult<()> {
     Ok(())
 }
 
-const ICON: &[u8] = br#"<?xml version="1.0" encoding="UTF-8"?>
-<svg version="1.1" xmlns="http://www.w3.org/2000/svg" width="256" height="256">
-    <path d="M 24 16 L 24 240 L 48 240 L 48 152 L 104 240 L 192 240 L 240 128 L 192 16 L 104 16 L 48 104 L 48 16 L 24 16 z M 128 32 L 128 224 L 64 128 L 128 32 z M 152 32 L 176 32 L 216 128 L 176 224 L 152 224 L 152 32 z " />
-</svg>"#;
+const ICON: &[u8] = include_bytes!("../../aingle-tab.svg");
 
 const INDEX: &[u8] = br#"<!DOCTYPE html>
 <html>

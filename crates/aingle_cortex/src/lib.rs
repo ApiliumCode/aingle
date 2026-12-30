@@ -183,6 +183,8 @@ pub mod service;
 #[cfg(feature = "sparql")]
 pub mod sparql;
 pub mod state;
+#[cfg(feature = "dag")]
+pub mod studio_raft;
 pub mod wasm_types;
 
 pub use client::{CortexClientConfig, CortexInternalClient};

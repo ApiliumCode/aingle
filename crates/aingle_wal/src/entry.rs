@@ -103,6 +103,8 @@ pub enum WalEntryKind {
     },
     /// No-op entry for linearizable reads.
     Noop,
+    /// Dedicated Studio journal command. Keep new variants at the end for WAL compatibility.
+    StudioCommand { json: String },
 }
 
 #[cfg(test)]

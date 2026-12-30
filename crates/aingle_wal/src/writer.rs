@@ -52,10 +52,20 @@ impl WalWriter {
 
         // Find the last entry to restore state
         let entries = seg.iter()?;
-        let (next_seq, last_hash) = if let Some(last) = entries.last() {
-            (last.seq + 1, last.hash)
-        } else {
-            (seg.first_seq(), [0u8; 32])
+        // Rotation can leave the last file empty. Its predecessor still
+        // supplies the hash for the next append after a restart.
+        let mut last = entries.last().map(|e| (e.seq, e.hash));
+        if last.is_none() && segments.len() > 1 {
+            let prev = segment::read_entries_from_path(&segments[segments.len() - 2])?;
+            last = prev.last().map(|e| (e.seq, e.hash));
+        }
+        let (next_seq, last_hash) = match last {
+            Some((seq, hash)) => (
+                seq.checked_add(1)
+                    .ok_or_else(|| io::Error::other("WAL sequence exhausted"))?,
+                hash,
+            ),
+            None => (seg.first_seq(), [0u8; 32]),
         };
 
         Ok(Self {
@@ -69,16 +79,23 @@ impl WalWriter {
 
     /// Append a mutation to the WAL.
     pub fn append(&self, kind: WalEntryKind) -> io::Result<WalEntry> {
-        let seq = self.next_seq.fetch_add(1, Ordering::SeqCst);
+        // Sequence assignment, hash chaining, writing and rotation are one
+        // critical section. A concurrent caller cannot publish a later seq first.
+        let mut seg = self
+            .current_segment
+            .lock()
+            .map_err(|e| io::Error::other(format!("WAL segment lock poisoned: {e}")))?;
+        let seq = self.next_seq.load(Ordering::SeqCst);
+        let next = seq
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("WAL sequence exhausted"))?;
         let timestamp = Timestamp::now();
 
-        let prev_hash = {
-            let guard = self
-                .last_hash
-                .lock()
-                .map_err(|e| io::Error::other(format!("WAL last_hash lock poisoned: {e}")))?;
-            *guard
-        };
+        let mut last_hash = self
+            .last_hash
+            .lock()
+            .map_err(|e| io::Error::other(format!("WAL last_hash lock poisoned: {e}")))?;
+        let prev_hash = *last_hash;
 
         let hash = WalEntry::compute_hash(seq, &timestamp, &kind, &prev_hash);
 
@@ -90,29 +107,12 @@ impl WalWriter {
             hash,
         };
 
-        {
-            let mut seg = self
-                .current_segment
-                .lock()
-                .map_err(|e| io::Error::other(format!("WAL segment lock poisoned: {e}")))?;
-            seg.append(&entry)?;
-            seg.sync()?;
-
-            // Rotate if needed
-            if seg.size() >= self.max_segment_size {
-                let new_seq = self.next_seq.load(Ordering::SeqCst);
-                let new_seg = WalSegment::create(&self.dir, new_seq)?;
-                *seg = new_seg;
-            }
-        }
-
-        // Update last_hash
-        {
-            let mut guard = self
-                .last_hash
-                .lock()
-                .map_err(|e| io::Error::other(format!("WAL last_hash lock poisoned: {e}")))?;
-            *guard = entry.hash;
+        seg.append(&entry)?;
+        seg.sync()?;
+        self.next_seq.store(next, Ordering::SeqCst);
+        *last_hash = entry.hash;
+        if seg.size() >= self.max_segment_size {
+            *seg = WalSegment::create(&self.dir, next)?;
         }
 
         Ok(entry)
@@ -207,6 +207,46 @@ pub struct WalStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_rotation_keeps_physical_order_and_hash_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = WalWriter::open(dir.path()).unwrap();
+        writer.max_segment_size = 1000;
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..8 {
+                        writer.append(WalEntryKind::Noop).unwrap();
+                    }
+                });
+            }
+        });
+        let mut seq = 0;
+        let mut hash = [0; 32];
+        for path in segment::list_segments(dir.path()).unwrap() {
+            assert_eq!(segment::parse_segment_seq(&path), Some(seq));
+            for entry in segment::read_entries_from_path(&path).unwrap() {
+                assert_eq!(entry.seq, seq);
+                assert_eq!(entry.prev_hash, hash);
+                seq += 1;
+                hash = entry.hash;
+            }
+        }
+        assert_eq!(seq, 32);
+    }
+
+    #[test]
+    fn rotation_preserves_hash_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = WalWriter::open(dir.path()).unwrap();
+        writer.max_segment_size = 1;
+        let first = writer.append(WalEntryKind::Noop).unwrap();
+        drop(writer);
+        let writer = WalWriter::open(dir.path()).unwrap();
+        let second = writer.append(WalEntryKind::Noop).unwrap();
+        assert_eq!(second.prev_hash, first.hash);
+    }
 
     #[test]
     fn test_writer_append_and_seq() {

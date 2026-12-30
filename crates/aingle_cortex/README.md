@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ApiliumCode/aingle/main/assets/aingle.svg" alt="AIngle" width="280"/>
+  <img src="https://raw.githubusercontent.com/ApiliumCode/aingle/main/assets/aingle.svg" alt="AIngle" width="112" height="112"/>
 </p>
 
 <p align="center">
@@ -25,4 +25,5 @@ supports REST and SPARQL. Enable the `graphql` feature for GraphQL.
   [follow it in Spanish](../../docs/tutorials/es/getting-started.md).
 - [Build the server from the locked workspace](../../README.md#getting-started).
 - [Configure signed revisions and optional witnesses](WITNESSES.md).
+- [Pair a Studio writer with a synchronous standby](STUDIO-HA.md).
 - [Check release availability](../../CHANGELOG.md) before choosing a distribution.
