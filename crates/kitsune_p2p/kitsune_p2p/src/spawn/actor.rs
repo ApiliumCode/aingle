@@ -22,8 +22,7 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The bootstrap service is much more thoroughly documented in the default service implementation.
-/// See https://github.com/AIngleLab/bootstrap
+/// Optional legacy HTTP discovery for explicitly configured Kitsune peers.
 mod bootstrap;
 mod discover;
 mod space;

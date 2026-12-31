@@ -132,7 +132,9 @@ fn conductors_local_gossip(num_committers: usize, num_conductors: usize, new_con
 #[ignore = "Don't want network tests running on ci"]
 fn conductors_boot_gossip(num_committers: usize, num_conductors: usize, new_conductors: usize) {
     let mut network = KitsuneP2pConfig::default();
-    network.bootstrap_service = Some(url2::url2!("https://bootstrap-staging.ai.host"));
+    let endpoint = std::env::var("AINGLE_TEST_BOOTSTRAP")
+        .expect("set AINGLE_TEST_BOOTSTRAP to a disposable Kitsune directory");
+    network.bootstrap_service = Some(url2::url2!("{}", endpoint));
     network.transport_pool = vec![kitsune_p2p::TransportConfig::Quic {
         bind_to: None,
         override_host: None,
@@ -248,7 +250,9 @@ fn conductors_remote_boot_gossip(
         override_port: None,
         override_host: None,
     };
-    network.bootstrap_service = Some(url2::url2!("https://bootstrap-staging.ai.host/"));
+    let endpoint = std::env::var("AINGLE_TEST_BOOTSTRAP")
+        .expect("set AINGLE_TEST_BOOTSTRAP to a disposable Kitsune directory");
+    network.bootstrap_service = Some(url2::url2!("{}", endpoint));
     let proxy_config = aingle_p2p::kitsune_p2p::ProxyConfig::RemoteProxyClient{
         proxy_url: url2::url2!("kitsune-proxy://CIW6PxKxsPPlcuvUCbMcKwUpaMSmB7kLD8xyyj4mqcw/kitsune-quic/h/proxy.aingle.ai/p/5778/--"),
     };

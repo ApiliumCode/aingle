@@ -41,10 +41,10 @@ async fn do_api<I: serde::Serialize, O: serde::de::DeserializeOwned>(
     op: &str,
     input: I,
 ) -> crate::types::actor::KitsuneP2pResult<Option<O>> {
-    let mut body_data = Vec::new();
-    kitsune_p2p_types::codec::rmp_encode(&mut body_data, &input)?;
     match url {
         Some(url) => {
+            let mut body_data = Vec::new();
+            kitsune_p2p_types::codec::rmp_encode(&mut body_data, &input)?;
             let res = CLIENT
                 .post(url.as_str())
                 .body(body_data)
@@ -110,6 +110,9 @@ pub async fn now(url: Option<Url2>) -> crate::types::actor::KitsuneP2pResult<u64
 /// Calculates the offset on the first call and caches it in the cell above.
 /// Only calls `now` once then keeps the offset for the static lifetime.
 pub async fn now_once(url: Option<Url2>) -> crate::types::actor::KitsuneP2pResult<u64> {
+    if url.is_none() {
+        return local_now();
+    }
     match NOW_OFFSET_MILLIS.get() {
         Some(offset) => Ok(u64::try_from(i64::try_from(local_now()?)? + offset)?),
         None => {
@@ -176,12 +179,32 @@ mod tests {
     use std::convert::TryInto;
     use std::sync::Arc;
 
-    // TODO - FIXME - davidb
-    // I'm disabling all these tests that depend on outside systems
-    // we need local testing to prove these out in a ci environment.
+    fn test_service() -> Url2 {
+        let endpoint = std::env::var("AINGLE_TEST_BOOTSTRAP")
+            .expect("set AINGLE_TEST_BOOTSTRAP to a disposable Kitsune directory");
+        url2::url2!("{}", endpoint)
+    }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "flaky"]
+    async fn bootstrap_disabled_uses_local_time_and_returns_no_peers() {
+        let before = local_now().unwrap();
+        let now = now_once(None).await.unwrap();
+        assert!((before..=local_now().unwrap()).contains(&now));
+        put(None, fixt!(AgentInfoSigned)).await.unwrap();
+        let peers = random(
+            None,
+            RandomQuery {
+                space: Arc::new(fixt!(KitsuneSpace)),
+                limit: 1.into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(peers.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires an explicit AINGLE_TEST_BOOTSTRAP service"]
     async fn test_bootstrap() {
         let keypair = SigningKey::from_bytes(&rand::random());
         let space = fixt!(KitsuneSpace);
@@ -210,24 +233,18 @@ mod tests {
         .unwrap();
 
         // Simply hitting the endpoint should be OK.
-        super::put(
-            Some(url2::url2!("{}", crate::config::BOOTSTRAP_SERVICE_DEV)),
-            agent_info_signed,
-        )
-        .await
-        .unwrap();
+        super::put(Some(test_service()), agent_info_signed)
+            .await
+            .unwrap();
 
         // We should get back an error if we don't have a good signature.
-        assert!(super::put(
-            Some(url2::url2!("{}", crate::config::BOOTSTRAP_SERVICE_DEV)),
-            fixt!(AgentInfoSigned)
-        )
-        .await
-        .is_err());
+        assert!(super::put(Some(test_service()), fixt!(AgentInfoSigned))
+            .await
+            .is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "flaky"]
+    #[ignore = "requires an explicit AINGLE_TEST_BOOTSTRAP service"]
     async fn test_now() {
         let local_now = std::time::SystemTime::now();
         let local_millis: u64 = local_now
@@ -238,39 +255,24 @@ mod tests {
             .unwrap();
 
         // We should be able to get a milliseconds timestamp back.
-        let remote_now: u64 = super::now(Some(url2::url2!(
-            "{}",
-            crate::config::BOOTSTRAP_SERVICE_DEV
-        )))
-        .await
-        .unwrap();
+        let remote_now: u64 = super::now(Some(test_service())).await.unwrap();
         let threshold = 5000;
 
         assert!((remote_now - local_millis) < threshold);
 
         // Now once should return some number and the remote server offset should be set in the
         // NOW_OFFSET_MILLIS once cell.
-        let _: u64 = super::now_once(Some(url2::url2!(
-            "{}",
-            crate::config::BOOTSTRAP_SERVICE_DEV
-        )))
-        .await
-        .unwrap();
+        let _: u64 = super::now_once(Some(test_service())).await.unwrap();
         assert!(super::NOW_OFFSET_MILLIS.get().is_some());
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "flaky"]
+    #[ignore = "requires an explicit AINGLE_TEST_BOOTSTRAP service"]
     // Fixturator seed: 17591570467001263546
     // thread 'spawn::actor::bootstrap::tests::test_random' panicked at 'dispatch dropped without returning error', /rustc/d3fb005a39e62501b8b0b356166e515ae24e2e54/src/libstd/macros.rs:13:23
     async fn test_random() {
         let space = fixt!(KitsuneSpace, Unpredictable);
-        let now = super::now(Some(url2::url2!(
-            "{}",
-            crate::config::BOOTSTRAP_SERVICE_DEV
-        )))
-        .await
-        .unwrap();
+        let now = super::now(Some(test_service())).await.unwrap();
 
         let alice = SigningKey::from_bytes(&rand::random());
         let bob = SigningKey::from_bytes(&rand::random());
@@ -295,18 +297,15 @@ mod tests {
             .await
             .unwrap();
 
-            super::put(
-                Some(url2::url2!("{}", crate::config::BOOTSTRAP_SERVICE_DEV)),
-                agent_info_signed.clone(),
-            )
-            .await
-            .unwrap();
+            super::put(Some(test_service()), agent_info_signed.clone())
+                .await
+                .unwrap();
 
             expected.push(agent_info_signed);
         }
 
         let mut random = super::random(
-            Some(url2::url2!("{}", crate::config::BOOTSTRAP_SERVICE_DEV)),
+            Some(test_service()),
             super::RandomQuery {
                 space: Arc::new(space.clone()),
                 ..Default::default()
@@ -322,7 +321,7 @@ mod tests {
         assert!(random == expected);
 
         let random_single = super::random(
-            Some(url2::url2!("{}", crate::config::BOOTSTRAP_SERVICE_DEV)),
+            Some(test_service()),
             super::RandomQuery {
                 space: Arc::new(space.clone()),
                 limit: 1.into(),

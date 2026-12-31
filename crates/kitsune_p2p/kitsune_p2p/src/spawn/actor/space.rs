@@ -103,7 +103,7 @@ impl SpaceInternalHandler for Space {
         let agent_list: Vec<Arc<KitsuneAgent>> = self.local_joined_agents.iter().cloned().collect();
         let bound_url = self.this_addr.clone();
         let evt_sender = self.evt_sender.clone();
-        let bootstrap_service = self.config.bootstrap_service.clone();
+        let bootstrap_service = self.config.configured_bootstrap().cloned();
         let expires_after = self.config.tuning_params.agent_info_expires_after_ms as u64;
         Ok(async move {
             let urls = vec![bound_url.into()];
@@ -468,11 +468,10 @@ impl Space {
             }
         });
 
-        if let NetworkType::QuicBootstrap = &config.network_type {
-            // spawn the periodic bootstrap pull
+        if let Some(service) = config.configured_bootstrap().cloned() {
+            // Never spawn a directory poller without an explicit HTTP service.
             let i_s_c = i_s.clone();
             let evt_s_c = evt_sender.clone();
-            let bootstrap_service = config.bootstrap_service.clone();
             let space_c = space.clone();
             tokio::task::spawn(async move {
                 const START_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
@@ -487,7 +486,7 @@ impl Space {
                     }
 
                     match super::bootstrap::random(
-                        bootstrap_service.clone(),
+                        Some(service.clone()),
                         kitsune_p2p_types::bootstrap::RandomQuery {
                             space: space_c.clone(),
                             limit: 8.into(),

@@ -62,6 +62,20 @@ Use the same group flag on Studio's `serve.py --editable` command to run an inte
 
 The default build includes the `witness-internet` feature. Networking stays off unless explicitly enrolled. The transport carries only the signed witness protocol. The graph API, account registry, signing seeds and Studio port stay private. The group still has 2–9 writers and the same threshold of distinct other signers. Members can run without Studio.
 
+### Moving off the legacy HTTP directory
+
+Córtex does not contact the historical Cloudflare Worker. For a new group, exchange
+a verified public bundle and at least one reachable invitation as described below.
+Keep a second independent contact for recovery. A fresh node with no addresses
+cannot discover an isolated private network. Keep the existing DAG and signing
+keys when upgrading a member.
+
+Kitsune clients use a separate signed MessagePack protocol. An HTTP directory URL
+cannot be replaced with a libp2p address. Preserve an explicitly configured,
+compatible service for those clients until they migrate. Do not remove signed
+fields or rewrite stored history. General Córtex QUIC peers use their own peer
+addresses and optional LAN mDNS. Raft cluster initialization is independent.
+
 ### Provision and bootstrap
 
 1. On each host run the enrollment request with `--internet`. This creates a separate random libp2p identity in `group/network.key` and includes its public key in the signed TLS request. Use a private working directory and restrict its ACL. Back up the entire directory. Never share the signing or transport secrets.

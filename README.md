@@ -453,9 +453,10 @@ cargo doc --workspace --no-deps --open
 
 | Component | Purpose |
 |-----------|---------|
-| `aingle` | Main conductor and runtime |
+| `aingle_cortex` | Graph API and [libp2p witness groups](crates/aingle_cortex/WITNESSES.md#internet-groups-with-libp2p) |
+| `aingle` | Legacy conductor, built separately |
 | `aingle_minimal` | Ultra-light IoT node (<1MB) |
-| `kitsune_p2p` | P2P networking (QUIC) |
+| `kitsune_p2p` | Legacy conductor networking with optional operator-configured HTTP discovery |
 | `aingle_sqlite` | Persistent storage |
 
 ### Intelligence

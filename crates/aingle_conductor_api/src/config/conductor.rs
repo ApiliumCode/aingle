@@ -162,7 +162,7 @@ mod tests {
           port: 1234
 
     network:
-      bootstrap_service: https://bootstrap-staging.ai.host
+      bootstrap_service: https://directory.example.org
       transport_pool:
         - type: proxy
           sub_transport:
@@ -187,7 +187,7 @@ mod tests {
         let result: ConductorConfigResult<ConductorConfig> = config_from_yaml(yaml);
         use aingle_p2p::kitsune_p2p::*;
         let mut network_config = KitsuneP2pConfig::default();
-        network_config.bootstrap_service = Some(url2::url2!("https://bootstrap-staging.ai.host"));
+        network_config.bootstrap_service = Some(url2::url2!("https://directory.example.org"));
         network_config.transport_pool.push(TransportConfig::Proxy {
             sub_transport: Box::new(TransportConfig::Quic {
                 bind_to: Some(url2::url2!("kitsune-quic://0.0.0.0:0")),

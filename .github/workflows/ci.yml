@@ -275,6 +275,15 @@ jobs:
       - name: Test the contract runtime
         run: cargo test --locked -p aingle_contracts --lib
 
+      - name: Keep legacy discovery and standalone Wasmer out of the default Córtex build
+        run: |
+          cargo tree --locked -p aingle_cortex --prefix none --edges normal,build > "$RUNNER_TEMP/cortex-tree"
+          grep -q '^libp2p v' "$RUNNER_TEMP/cortex-tree"
+          if grep -E '^(kitsune_bootstrap|kitsune_p2p|aingle_wasmer_host|wasmer) v' "$RUNNER_TEMP/cortex-tree"; then
+            echo "::error::Unexpected legacy runtime dependency in Córtex"
+            exit 1
+          fi
+
       - name: Test UTC wire compatibility and signed history
         run: |
           cargo test --locked -p aingle_time --features graphql

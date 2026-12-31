@@ -6,12 +6,12 @@ use kitsune_p2p_types::tx2::tx2_utils::*;
 use kitsune_p2p_types::*;
 use url2::Url2;
 
-/// TODO - FIXME - aingle bootstrap should not be encoded in kitsune
-/// The default production bootstrap service url.
+/// Historical address retained for source compatibility. Never used by default.
+#[deprecated(note = "configure an operator-owned Kitsune service explicitly")]
 pub const BOOTSTRAP_SERVICE_DEFAULT: &str = "https://bootstrap-staging.ai.host";
 
-/// TODO - FIXME - aingle bootstrap should not be encoded in kitsune
-/// The default development bootstrap service url.
+/// Historical address retained for source compatibility. Never used by default.
+#[deprecated(note = "configure an operator-owned Kitsune service explicitly")]
 pub const BOOTSTRAP_SERVICE_DEV: &str = "https://bootstrap-dev.aihost.workers.dev";
 
 pub(crate) enum KitsuneP2pTx2Backend {
@@ -30,7 +30,7 @@ pub(crate) struct KitsuneP2pTx2Config {
 pub struct KitsuneP2pConfig {
     /// list of sub-transports to be included in this pool
     pub transport_pool: Vec<TransportConfig>,
-    /// The service used for peers to discover each before they are peers.
+    /// Optional legacy HTTP directory. Omit to keep discovery independent of hosted services.
     pub bootstrap_service: Option<Url2>,
     /// Network tuning parameters. These are managed loosely,
     /// as they are subject to change. If you specify a tuning parameter
@@ -61,6 +61,13 @@ fn cnv_bind_to(bind_to: &Option<url2::Url2>) -> TxUrl {
 }
 
 impl KitsuneP2pConfig {
+    pub(crate) fn configured_bootstrap(&self) -> Option<&Url2> {
+        match self.network_type {
+            NetworkType::QuicBootstrap => self.bootstrap_service.as_ref(),
+            NetworkType::QuicMdns => None,
+        }
+    }
+
     /// tx2 is currently designed to use exactly one proxy wrapped transport
     /// so, convert a bunch of the options from the previous transport
     /// paradigm into that pattern.
@@ -175,4 +182,21 @@ pub enum NetworkType {
     QuicBootstrap,
     /// Via MDNS to the LAN
     QuicMdns,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_requires_an_explicit_service_and_network_mode() {
+        let mut config = KitsuneP2pConfig::default();
+        assert!(config.configured_bootstrap().is_none());
+        let service = url2::url2!("http://127.0.0.1:8787");
+        config.bootstrap_service = Some(service.clone());
+        assert_eq!(config.configured_bootstrap(), Some(&service));
+        config.network_type = NetworkType::QuicMdns;
+        assert!(config.configured_bootstrap().is_none());
+        assert_eq!(config.bootstrap_service, Some(service));
+    }
 }

@@ -340,7 +340,7 @@ aingle/crates/
 | argon2min | github.com/ApiliumCode/argon2min | Publicado |
 | observability | github.com/ApiliumCode/observability | Publicado |
 | aingle-wasmer | github.com/ApiliumCode/aingle-wasmer | Activo |
-| bootstrap-aingle | github.com/ApiliumCode/bootstrap-aingle | Activo |
+| bootstrap-aingle | github.com/ApiliumCode/bootstrap-aingle | Compatibilidad histórica. Córtex utiliza [libp2p para sus testigos](../crates/aingle_cortex/WITNESSES.md#internet-groups-with-libp2p). |
 | ainglenix | github.com/ApiliumCode/ainglenix | Activo |
 
 ---
