@@ -393,6 +393,8 @@ mod tests {
             assert!(matches!(verify_token("invalid"), Err(Error::AuthError(_))));
             return;
         }
+        // Test-only re-exec of this Cargo test binary to isolate the process-wide JWT key.
+        // nosemgrep: rust.lang.security.current-exe.current-exe
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "auth::jwt::tests::jwt_unconfigured"])
             .env_remove("AINGLE_JWT_SECRET")

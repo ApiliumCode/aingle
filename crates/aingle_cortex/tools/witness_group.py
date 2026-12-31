@@ -76,7 +76,7 @@ def request(home, public_key=None, internet=False):
     if path.exists():
         tls = serialization.load_pem_private_key(path.read_bytes(), password=None)
     else:
-        tls = ec.generate_private_key(ec.SECP256R1())
+        tls = ec.generate_private_key(ec.SECP384R1())
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as file:
             file.write(
@@ -90,7 +90,8 @@ def request(home, public_key=None, internet=False):
             "urn:aingle:libp2p:" + network_key(folder, True)
         )
         builder = builder.add_extension(x509.SubjectAlternativeName([uri]), False)
-    csr = builder.sign(tls, hashes.SHA256())
+    digest = hashes.SHA384() if tls.key_size == 384 else hashes.SHA256()
+    csr = builder.sign(tls, digest)
     out = folder / (own + ".csr")
     out.write_bytes(csr.public_bytes(PEM))
     return out
@@ -115,8 +116,8 @@ def issue(requests, output, threshold, discovery_port=49137):
         )
         check(
             isinstance(pub, ec.EllipticCurvePublicKey)
-            and isinstance(pub.curve, ec.SECP256R1),
-            "Expected a P-256 TLS request",
+            and isinstance(pub.curve, (ec.SECP256R1, ec.SECP384R1)),
+            "Expected a P-384 or legacy P-256 TLS request",
         )
         check(all(pub != other for other in entries.values()), "Duplicate TLS key")
         entries[key] = pub
@@ -143,7 +144,7 @@ def issue(requests, output, threshold, discovery_port=49137):
     )
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     now = datetime.datetime.now(datetime.UTC)
-    ca = ec.generate_private_key(ec.SECP256R1())
+    ca = ec.generate_private_key(ec.SECP384R1())
     issuer = name("Cortex witness group")
 
     def builder(subject, pub, is_ca):
@@ -161,7 +162,7 @@ def issue(requests, output, threshold, discovery_port=49137):
             )
         )
 
-    root = builder(issuer, ca.public_key(), True).sign(ca, hashes.SHA256())
+    root = builder(issuer, ca.public_key(), True).sign(ca, hashes.SHA384())
     (output / "ca.pem").write_bytes(root.public_bytes(PEM))
     for own, pub in entries.items():
         leaf = (
@@ -173,7 +174,7 @@ def issue(requests, output, threshold, discovery_port=49137):
                 ),
                 False,
             )
-            .sign(ca, hashes.SHA256())
+            .sign(ca, hashes.SHA384())
         )
         (output / (own + ".pem")).write_bytes(leaf.public_bytes(PEM))
     policy = {

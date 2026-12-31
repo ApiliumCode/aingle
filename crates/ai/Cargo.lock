@@ -178,6 +178,7 @@ dependencies = [
  "rpassword",
  "serde",
  "serde_bytes",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "zeroize",

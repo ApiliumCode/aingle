@@ -763,6 +763,8 @@ mod tests {
             std::process::exit(77);
         }
         let dir = tempfile::tempdir().unwrap();
+        // Test-only re-exec of this Cargo test binary to simulate abrupt Raft termination.
+        // nosemgrep: rust.lang.security.current-exe.current-exe
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",

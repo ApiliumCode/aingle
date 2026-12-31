@@ -181,19 +181,10 @@ mod tests {
     #[test]
     #[cfg(feature = "rocksdb")]
     fn test_create_rocksdb_storage() {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-        let unique_id = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let temp_dir = std::env::temp_dir().join(format!(
-            "aingle_factory_test_{}_{}",
-            std::process::id(),
-            unique_id
-        ));
-
+        let temp_dir = tempfile::tempdir().unwrap();
         let config = StorageConfig {
             backend: StorageBackendType::Rocksdb,
-            db_path: temp_dir.to_string_lossy().to_string(),
+            db_path: temp_dir.path().to_str().unwrap().to_owned(),
             ..Default::default()
         };
 

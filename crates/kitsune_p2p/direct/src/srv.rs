@@ -397,6 +397,24 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    #[test]
+    fn control_uri_only_accepts_loopback_addresses() {
+        use crate::handle_ws::control_uri;
+        for addr in ["127.0.0.1:9000", "[::1]:9000"] {
+            assert_eq!(
+                control_uri(addr.parse().unwrap())
+                    .unwrap()
+                    .authority()
+                    .unwrap()
+                    .as_str(),
+                addr
+            );
+        }
+        for addr in ["0.0.0.0:9000", "192.0.2.1:9000", "[::]:9000"] {
+            assert!(control_uri(addr.parse().unwrap()).is_err());
+        }
+    }
+
     #[tokio::test]
     async fn loopback_http_and_websocket_share_the_listener() {
         let (srv, mut events) = new_srv(Default::default(), 0).await.unwrap();
@@ -427,9 +445,10 @@ mod tests {
         assert!(response.starts_with(b"HTTP/1.1 200"));
         assert!(response.ends_with(b"pong"));
 
-        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
-            .await
-            .unwrap();
+        let (mut socket, _) =
+            tokio_tungstenite::connect_async(crate::handle_ws::control_uri(addr).unwrap())
+                .await
+                .unwrap();
         let Some(KdSrvEvt::WebsocketConnected { con }) = events.next().await else {
             panic!("expected a WebSocket connection");
         };

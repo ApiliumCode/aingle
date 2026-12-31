@@ -30,6 +30,15 @@
 
 Ultra-lightweight AIngle node for IoT devices with **< 1MB RAM** footprint. Supports ESP32, Raspberry Pi, and desktop platforms.
 
+## WebRTC signaling
+
+The optional signaling server listens on `127.0.0.1:19080` by default.
+For remote peers, terminate TLS at a reverse proxy that supports WebSocket
+upgrades and configure clients with a `wss://` endpoint. Keep the unencrypted
+listener private. Plain WebSocket clients are accepted only for loopback
+destinations. An existing remote plaintext deployment needs a TLS endpoint
+before upgrading its clients.
+
 ## Features
 
 | Feature | Description | Use Case |

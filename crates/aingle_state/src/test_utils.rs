@@ -139,7 +139,7 @@ impl TestEnv {
         Ok(())
     }
 
-    /// Dump db into `/tmp/test_dbs`.
+    /// Save a diagnostic backup and print its unique path.
     pub fn dump_tmp(&self) {
         dump_tmp(&self.env);
     }
@@ -151,32 +151,21 @@ impl TestEnv {
         }
     }
 }
-// /// Dump db into `/tmp/test_dbs`.
-// pub fn dump_tmp(env: &EnvWrite) {
-//     let mut tmp = std::env::temp_dir();
-//     tmp.push("test_dbs");
-//     std::fs::create_dir(&tmp).ok();
-//     tmp.push("backup.sqlite");
-//     std::fs::write(&tmp, b"").unwrap();
-//     env.conn()
-//         .unwrap()
-//         .transaction_with_behavior(aingle_sqlite::rusqlite::TransactionBehavior::Exclusive)
-//         .unwrap()
-//         .backup(DatabaseName::Main, tmp, None)
-//         .unwrap();
-// }
-/// Dump db into `/tmp/test_dbs`.
+
+/// Retain a private diagnostic backup for inspection after the test.
 pub fn dump_tmp(env: &EnvWrite) {
-    let mut tmp = std::env::temp_dir();
-    tmp.push("test_dbs");
-    std::fs::create_dir(&tmp).ok();
-    tmp.push("backup.sqlite");
-    std::fs::write(&tmp, b"").unwrap();
+    // VACUUM INTO accepts an existing empty file. Create it exclusively before use.
+    let backup = tempfile::Builder::new()
+        .prefix("aingle-backup-")
+        .suffix(".sqlite")
+        .tempfile()
+        .unwrap();
     env.conn()
         .unwrap()
-        .execute("VACUUM main into ?", [tmp.to_string_lossy()])
-        // .backup(DatabaseName::Main, tmp, None)
+        .execute("VACUUM main into ?", [backup.path().to_str().unwrap()])
         .unwrap();
+    let (_, path) = backup.keep().unwrap();
+    eprintln!("Database backup: {}", path.display());
 }
 
 #[derive(Clone)]

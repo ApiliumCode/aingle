@@ -25,6 +25,8 @@ Use the default DAG-enabled binary and a separate working directory per member. 
 
 ### Enroll once
 
+New groups use P-384 for the offline CA and new TLS keys. Existing P-256 TLS keys can be renewed without replacing node identities. Upgrade the issuing helper before enrolling new members. DAG signing keys and libp2p identities are independent of this TLS change.
+
 The offline helper in `crates/aingle_cortex/tools/witness_group.py` needs Python 3.11+ and `cryptography` (tested with 51.0.1). Run these examples from the engine repository. On each host use the private directory that contains its existing `node.key` and `graph.sled`. The helper uses the public signing key from Studio's local checkpoint. On a headless Córtex installation add `--public-key` with that node's independently verified 64-character public key from its startup log. The helper never reads the signing seed.
 
 ```sh

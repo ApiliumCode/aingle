@@ -5,6 +5,18 @@ use super::*;
 use sodoken::{random::randombytes_buf, secretstream, sign};
 use tempfile::tempdir;
 
+#[test]
+fn cli_requires_two_paths_and_explicit_plaintext_opt_in() {
+    let args = Args::try_parse_from(["migrate", "old dir", "new dir"]).unwrap();
+    assert!(!args.windows_plaintext);
+    assert_eq!(args.old_dir, Path::new("old dir"));
+    assert_eq!(args.new_dir, Path::new("new dir"));
+    let plain = Args::try_parse_from(["migrate", "--windows-plaintext", "old", "new"]).unwrap();
+    assert!(plain.windows_plaintext);
+    assert!(Args::try_parse_from(["migrate", "--windows-plaintext", "old"]).is_err());
+    assert!(Args::try_parse_from(["migrate", "--plaintext", "old", "new"]).is_err());
+}
+
 fn random_pass() -> SharedLockedArray {
     let mut pass = LockedArray::new(32).unwrap();
     randombytes_buf(&mut pass.lock()).unwrap();

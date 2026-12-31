@@ -355,10 +355,7 @@ fn start_server(dag: DagView) -> Result<(), Box<dyn std::error::Error>> {
         "  - API:       http://{}:{}/api/dag",
         config.host, config.port
     );
-    println!(
-        "  - WebSocket: ws://{}:{}/ws/updates",
-        config.host, config.port
-    );
+    println!("  - WebSocket: /ws/updates (WSS via HTTPS)");
 
     // Create runtime and start server
     let rt = tokio::runtime::Runtime::new()?;

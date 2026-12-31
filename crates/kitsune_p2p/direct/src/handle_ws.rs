@@ -26,16 +26,24 @@ pub async fn new_handle_ws(
     connect_control(ws_addr, key).await
 }
 
+/// Never resolve a hostname or send a control handshake off the loopback interface.
+pub(crate) fn control_uri(addr: std::net::SocketAddr) -> KdResult<tungstenite::http::Uri> {
+    if !addr.ip().is_loopback() {
+        return Err("control sockets require loopback".into());
+    }
+    tungstenite::http::Uri::builder()
+        .scheme("ws")
+        .authority(addr.to_string())
+        .path_and_query("/")
+        .build()
+        .map_err(KdError::other)
+}
+
 pub(crate) async fn connect_control(
     ws_addr: std::net::SocketAddr,
     key: ring::hmac::Key,
 ) -> KdResult<(KdHnd, KdHndEvtStream)> {
-    if !ws_addr.ip().is_loopback() {
-        return Err("control sockets require loopback".into());
-    }
-    let url = format!("ws://{}", ws_addr);
-
-    let (mut ws_stream, _) = tokio_tungstenite::connect_async(&url)
+    let (mut ws_stream, _) = tokio_tungstenite::connect_async(control_uri(ws_addr)?)
         .await
         .map_err(KdError::other)?;
 

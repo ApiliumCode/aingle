@@ -1,6 +1,7 @@
 // Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+use clap::Parser;
 use crossterm::ExecutableCommand;
 use futures::stream::{BoxStream, StreamExt};
 use kitsune_p2p_proxy::tx2::*;
@@ -77,23 +78,22 @@ fn spawn_evt() -> (tokio::sync::mpsc::Sender<Evt>, BoxStream<'static, Evt>) {
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
-    let parse_args = || {
-        let args = std::env::args().collect::<Vec<_>>();
-        if args.len() != 3 {
-            return Err(());
-        }
-        let username = args.get(1).unwrap().to_string();
-        let proxy_url = ProxyUrl::from(args.get(2).unwrap());
-        Ok((username, proxy_url))
-    };
-
-    let (username, proxy_url) = match parse_args() {
-        Err(_) => {
-            eprintln!("usage: cli-chat username proxy-url");
-            std::process::exit(127);
-        }
-        Ok(r) => r,
-    };
+    #[derive(Parser)]
+    struct Args {
+        username: String,
+        proxy_url: String,
+    }
+    let Args {
+        username,
+        proxy_url,
+    } = Args::try_parse().unwrap_or_else(|_| {
+        eprintln!("usage: cli-chat username proxy-url");
+        std::process::exit(127);
+    });
+    let proxy_url = ProxyUrl::from_full(&proxy_url).unwrap_or_else(|_| {
+        eprintln!("invalid proxy URL");
+        std::process::exit(127);
+    });
 
     println!("[cli-chat: start]");
 

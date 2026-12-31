@@ -147,6 +147,8 @@ fn background_task(tx: mpsc::Sender<()>) {
         return;
     };
     let run_loop = CFRunLoop::get_current();
+    // SAFETY: CoreFoundation exports this immutable mode as a process-lifetime extern static.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     run_loop.add_source(&source, unsafe { kCFRunLoopCommonModes });
     CFRunLoop::run_current();
 }
