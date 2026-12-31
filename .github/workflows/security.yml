@@ -134,12 +134,26 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Scan for secrets
+      - name: Scan changes for secrets
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
         uses: trufflesecurity/trufflehog@de08ba546b29b41af0a67d8eb5e2e85f60182a3c # main
         with:
           # Let the action select before/after for pushes and the actual PR base/head.
           path: ./
           version: "3.101.0"
+          extra_args: --no-verification
+
+      - name: Check full history for secrets
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -eo pipefail
+          python3 scripts/test_secret_history.py
+          # Exit on scanner errors. The filter handles findings, including the retired test key.
+          docker run --rm --network none --cap-drop ALL -v "$GITHUB_WORKSPACE:/repo:ro" \
+            ghcr.io/trufflesecurity/trufflehog@sha256:690ced359cf0dbb746e191ec3e418e0624aeb7af919944128137ce5220e0bdbf \
+            git file:///repo --branch "$GITHUB_SHA" --no-update --no-verification --json \
+            | python3 scripts/check_secret_history.py
 
   # Manual audit attestations are separate from the mandatory source check.
   # Never manufacture a baseline of exemptions on a runner.
