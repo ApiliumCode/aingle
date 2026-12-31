@@ -411,10 +411,19 @@ jobs:
             ${{ runner.os }}-cargo-bench-
 
       - name: Run aingle_minimal benchmarks
-        run: cargo bench -p aingle_minimal --features "sqlite,coap" -- --noplot
+        id: node_bench
+        run: cargo bench --locked -p aingle_minimal --features "sqlite,coap" --bench node_bench -- --noplot
         continue-on-error: true
 
+      - name: Report benchmark failure
+        if: steps.node_bench.outcome == 'failure'
+        run: |
+          echo "::warning::node_bench failed. Check the benchmark logs."
+          echo "## Benchmark failed" >> "$GITHUB_STEP_SUMMARY"
+          echo "Incomplete results for aingle_minimal. See the run logs." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Benchmark Summary
+        if: steps.node_bench.outcome == 'success'
         run: |
           echo "## Benchmark Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
