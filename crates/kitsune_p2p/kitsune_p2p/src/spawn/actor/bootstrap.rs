@@ -258,7 +258,7 @@ mod tests {
         let remote_now: u64 = super::now(Some(test_service())).await.unwrap();
         let threshold = 5000;
 
-        assert!((remote_now - local_millis) < threshold);
+        assert!(remote_now.abs_diff(local_millis) < threshold);
 
         // Now once should return some number and the remote server offset should be set in the
         // NOW_OFFSET_MILLIS once cell.
