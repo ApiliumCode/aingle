@@ -70,11 +70,11 @@ Keep a second independent contact for recovery. A fresh node with no addresses
 cannot discover an isolated private network. Keep the existing DAG and signing
 keys when upgrading a member.
 
-Kitsune clients use a separate signed MessagePack protocol. An HTTP directory URL
-cannot be replaced with a libp2p address. Preserve an explicitly configured,
-compatible service for those clients until they migrate. Do not remove signed
-fields or rewrite stored history. General Córtex QUIC peers use their own peer
-addresses and optional LAN mDNS. Raft cluster initialization is independent.
+The retired Kitsune HTTP service used signed MessagePack records. Its URLs and
+credentials cannot authorize a libp2p member. Enroll each node with its own
+transport key. Never reinterpret or rewrite a signed record. General Córtex QUIC
+peers use their own peer addresses and optional LAN mDNS. Raft cluster
+initialization is independent.
 
 ### Provision and bootstrap
 

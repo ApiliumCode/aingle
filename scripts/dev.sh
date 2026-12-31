@@ -99,7 +99,7 @@ cmd_test() {
 
 cmd_run() {
     log_info "Starting AIngle node..."
-    cargo run --bin aingle
+    cargo run --locked -p aingle_cortex --bin aingle-cortex
 }
 
 cmd_run_iot() {
@@ -107,7 +107,7 @@ cmd_run_iot() {
     AINGLE_PUBLISH_INTERVAL_MS=0 \
     AINGLE_GOSSIP_LOOP_ITERATION_DELAY_MS=100 \
     RUST_LOG=info \
-    cargo run --bin aingle
+    cargo run --locked -p aingle_minimal --bin aingle-minimal
 }
 
 cmd_run_minimal() {
