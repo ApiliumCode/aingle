@@ -27,6 +27,8 @@ const CF_SEQUENCES: &str = "sequences";
 pub struct RocksStorage {
     db: Arc<DB>,
     config: StorageConfig,
+    // Drop the database before removing its directory, especially on Windows.
+    temp_dir: Option<tempfile::TempDir>,
 }
 
 impl RocksStorage {
@@ -69,32 +71,31 @@ impl RocksStorage {
         Ok(Self {
             db: Arc::new(db),
             config,
+            temp_dir: None,
         })
     }
 
     /// Open in-memory storage (for testing)
     /// Each call creates a unique temporary directory
     pub fn memory() -> Result<Self> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-        // Use a unique directory for each instance
-        let unique_id = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let temp_dir = std::env::temp_dir().join(format!(
-            "aingle_rocks_test_{}_{}_{}",
-            std::process::id(),
-            unique_id,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.prefix("aingle-rocks-").tempdir()?;
         let config = StorageConfig {
-            db_path: temp_dir.to_string_lossy().to_string(),
+            db_path: dir
+                .path()
+                .to_str()
+                .ok_or_else(|| Error::storage("Temporary directory is not valid UTF-8"))?
+                .to_owned(),
             ..StorageConfig::default()
         };
-        Self::open(config)
+        let mut storage = Self::open(config)?;
+        storage.temp_dir = Some(dir);
+        Ok(storage)
     }
 
     /// Get column family handle
@@ -507,6 +508,10 @@ mod tests {
         let storage = RocksStorage::memory().unwrap();
         let stats = storage.stats().unwrap();
         assert_eq!(stats.action_count, 0);
+        let path = storage.config.db_path.clone();
+        assert!(Path::new(&path).is_dir());
+        drop(storage);
+        assert!(!Path::new(&path).exists());
     }
 
     #[test]

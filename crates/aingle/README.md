@@ -1,30 +1,16 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/ApiliumCode/aingle/main/assets/aingle.svg" alt="AIngle" width="112" height="112"/>
-</p>
+# Wasmer 7 guest ABI
 
-<p align="center">
-  <strong>The Semantic Infrastructure for Intelligent Applications</strong>
-</p>
+This independent Cargo workspace keeps the [host adapter](vendor/aingle_wasmer_host/)
+and its guest compatibility tests. There is no conductor executable or network
+service here. The product workspace has a separate lockfile and toolchain.
 
-<p align="center">
-  <em>Enabling enterprises to build secure, scalable, and intelligent distributed systems</em>
-</p>
+The [ABI tests](vendor/aingle_wasmer_host/tests/guest_abi.rs) use inline Wasm
+fixtures to check both allocator prefixes, indirect host calls, fresh stores,
+MessagePack round trips and invalid guest results. Linux also checks instruction
+budgets through the native compiler. The Windows V8 backend lacks this middleware.
+The default module cache keeps compiled code in memory and does not apply an
+instruction budget.
 
-<p align="center">
-  <a href="https://github.com/ApiliumCode/aingle/actions/workflows/ci.yml"><img src="https://github.com/ApiliumCode/aingle/actions/workflows/ci.yml/badge.svg" alt="Build Status"></a>
-  <a href="../../LICENSE-APACHE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache-2.0"></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.70%2B-orange.svg" alt="Rust"></a>
-</p>
-
-<p align="center">
-  <a href="#enterprise-solutions">Solutions</a> •
-  <a href="#key-capabilities">Capabilities</a> •
-  <a href="#getting-started">Get Started</a> •
-  <a href="https://apilium.com">Website</a>
-</p>
-
----
-
-# AIngle
-
-This crate is the main conductor and runtime for the AIngle framework, orchestrating the various components and providing the core execution environment for distributed intelligent applications.
+See [dependencies and verification](vendor/README.md) for the pinned versions,
+licenses and commands. The [Wasmer 6 host](https://github.com/ApiliumCode/aingle-wasmer)
+is maintained separately.

@@ -6,7 +6,7 @@
     <title>AIngle DAG Visualization</title>
     <link rel="icon" type="image/x-icon" href="/assets/favicon.ico">
     <link rel="icon" type="image/svg+xml" href="/assets/aingle-tab.svg">
-    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js" integrity="sha384-CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i" crossorigin="anonymous"></script>
     <style>
         * {
             margin: 0;
@@ -580,7 +580,8 @@
 
         // WebSocket connection
         function connectWebSocket() {
-            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const local = ['127.0.0.1', '[::1]', 'localhost'].includes(window.location.hostname);
+            const protocol = local && window.location.protocol === 'http:' ? 'ws:' : 'wss:';
             const wsUrl = `${protocol}//${window.location.host}/ws/updates`;
             
             ws = new WebSocket(wsUrl);

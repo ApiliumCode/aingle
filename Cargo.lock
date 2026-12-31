@@ -142,6 +142,7 @@ dependencies = [
  "blake3",
  "bytemuck",
  "clap",
+ "clap_lex",
  "core-foundation 0.9.4",
  "curve25519-dalek",
  "dashmap 6.1.0",
@@ -301,6 +302,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smol",
+ "tempfile",
  "tiny_http",
  "uuid",
  "webrtc",
@@ -868,11 +870,14 @@ dependencies = [
  "atomic-waker",
  "futures-core",
  "futures-io",
+ "futures-rustls",
  "futures-task",
  "futures-util",
  "log",
  "pin-project-lite",
+ "rustls-pki-types",
  "tungstenite 0.30.0",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -3460,6 +3465,7 @@ dependencies = [
  "rand 0.9.5",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -7254,6 +7260,8 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.10.5",
+ "rustls",
+ "rustls-pki-types",
  "sha1 0.11.0",
  "thiserror 2.0.18",
 ]

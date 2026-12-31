@@ -275,6 +275,15 @@ jobs:
       - name: Test the contract runtime
         run: cargo test --locked -p aingle_contracts --lib
 
+      - name: Keep legacy discovery and standalone Wasmer out of the default Córtex build
+        run: |
+          cargo tree --locked -p aingle_cortex --prefix none --edges normal,build > "$RUNNER_TEMP/cortex-tree"
+          grep -q '^libp2p v' "$RUNNER_TEMP/cortex-tree"
+          if grep -E '^(kitsune_bootstrap|kitsune_p2p|aingle_wasmer_host|wasmer) v' "$RUNNER_TEMP/cortex-tree"; then
+            echo "::error::Unexpected legacy runtime dependency in Córtex"
+            exit 1
+          fi
+
       - name: Test UTC wire compatibility and signed history
         run: |
           cargo test --locked -p aingle_time --features graphql
@@ -512,6 +521,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libsodium-dev libssl-dev pkg-config perl
+      - name: Check that the retired conductor and peer directory stay out of all workspaces
+        run: |
+          python3 scripts/check_retired_runtime.py
+          cargo test --locked --manifest-path crates/aingle_sqlite/Cargo.toml --lib
       - name: Verify the Lair conversion and service binaries
         run: |
           cargo build --locked --manifest-path tools/lair_migrate/Cargo.toml --workspace --bins
@@ -520,12 +533,12 @@ jobs:
         run: |
           cargo test --locked --manifest-path crates/aingle_keystore/Cargo.toml
           cargo test --locked --manifest-path crates/ai/Cargo.toml --lib
-      - name: Check loopback control authentication
-        run: cargo test --locked --manifest-path crates/kitsune_p2p/direct/Cargo.toml --lib -- --test-threads=1
+          cargo build --locked --manifest-path crates/ai/Cargo.toml --bin ai
+          python3 scripts/check_retired_runtime.py "$CARGO_TARGET_DIR/debug/ai"
       - name: Verify the standalone compliance example pins
         run: cargo metadata --format-version 1 --manifest-path examples/semantic_compliance/Cargo.toml --locked > /dev/null
       - name: Exercise the native Wasmer host
-        run: cargo +1.99.0 test --locked --manifest-path crates/aingle/Cargo.toml -p aingle_wasmer_host --lib
+        run: cargo +1.99.0 test --locked --manifest-path crates/aingle/Cargo.toml -p aingle_wasmer_host --tests
 
   # All required checks must pass
   ci-success:

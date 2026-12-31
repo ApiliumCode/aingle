@@ -89,6 +89,8 @@ impl Writer {
 async fn shared_links_require_one_immutable_operator_approval() {
     // Configure the real Studio writer without changing any parallel test's environment.
     if std::env::var_os("AINGLE_TEST_APPROVAL").is_none() {
+        // Test-only re-exec of this Cargo test binary to isolate the Studio writer environment.
+        // nosemgrep: rust.lang.security.current-exe.current-exe
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",

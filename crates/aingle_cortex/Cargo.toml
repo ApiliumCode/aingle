@@ -44,6 +44,7 @@ name = "aingle-cortex"
 path = "src/main.rs"
 
 [dependencies]
+clap_lex = "1"
 # Core AIngle crates
 aingle_graph = { version = "0.11.4", path = "../aingle_graph", features = ["sled-backend"] }
 aingle_logic = { version = "0.11.1", path = "../aingle_logic" }

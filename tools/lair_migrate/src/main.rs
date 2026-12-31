@@ -6,6 +6,7 @@
 
 use aingle_keystore::{keystore_actor::NETWORK_TLS_TAG, legacy_box::LegacyBoxKeys};
 use anyhow::{bail, ensure, Context, Result};
+use clap::Parser;
 use lair_keystore::in_proc_keystore::InProcKeystore;
 use lair_keystore_api::{
     dependencies::sodoken::{self, LockedArray, SizedLockedArray},
@@ -15,7 +16,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::{Read, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
 
@@ -343,21 +344,23 @@ fn prompt(label: &str) -> Result<SharedLockedArray> {
     Ok(Arc::new(Mutex::new(locked)))
 }
 
+#[derive(Parser)]
+struct Args {
+    #[arg(long)]
+    windows_plaintext: bool,
+    old_dir: PathBuf,
+    new_dir: PathBuf,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (format, source, target) = match args.as_slice() {
-        [source, target] => (
-            SourceFormat::Encrypted,
-            Path::new(source),
-            Path::new(target),
-        ),
-        [flag, source, target] if flag == "--windows-plaintext" => (
-            SourceFormat::WindowsPlaintext,
-            Path::new(source),
-            Path::new(target),
-        ),
-        _ => bail!("usage: aingle-lair-migrate [--windows-plaintext] OLD_DIR NEW_DIR"),
+    let args = Args::parse();
+    let source = args.old_dir.as_path();
+    let target = args.new_dir.as_path();
+    let format = if args.windows_plaintext {
+        SourceFormat::WindowsPlaintext
+    } else {
+        SourceFormat::Encrypted
     };
     ensure!(
         source.join("db_key").is_file() && source.join("store.sqlite").is_file(),

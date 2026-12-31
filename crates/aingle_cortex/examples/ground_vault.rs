@@ -14,24 +14,22 @@
 use aingle_cortex::service::ground::ground;
 use aingle_cortex::service::ingest::{ingest_path, list_sources};
 use aingle_cortex::AppState;
+use clap::Parser;
+
+#[derive(Parser)]
+struct Args {
+    /// Workspace to ingest. Never read a default directory implicitly.
+    workspace_dir: String,
+    /// Optional neural embedder model (requires neural-embeddings).
+    model_dir: Option<String>,
+}
 
 #[tokio::main]
 async fn main() {
-    // Required: no default. A hardcoded fallback path only ever matches the
-    // machine it was written on, and silently ingests whatever happens to live
-    // there on every other one.
-    let Some(vault) = std::env::args().nth(1) else {
-        eprintln!(
-            "usage: cargo run -p aingle_cortex --example ground_vault -- \
-             <workspace-dir> [model-dir]"
-        );
-        std::process::exit(2);
-    };
-
-    // Optional arg 2: a neural-embedder model dir. When given (and built with
-    // --features neural-embeddings), grounding uses the real 384-dim model
-    // instead of the default HashEmbedder.
-    let model_dir = std::env::args().nth(2);
+    let Args {
+        workspace_dir: vault,
+        model_dir,
+    } = Args::parse();
     let state = match model_dir.as_deref() {
         Some(dir) => {
             let emb = aingle_cortex::embedder::build_embedder(Some(dir));

@@ -307,12 +307,8 @@ mod tests {
 
     #[test]
     fn test_audit_log_file_backed_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("audit_test_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("audit.jsonl");
-
-        // Clean up any leftover file
-        let _ = std::fs::remove_file(&path);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
 
         // Record entries to a file-backed log
         {
@@ -331,10 +327,6 @@ mod tests {
             assert_eq!(results.len(), 1);
             assert_eq!(results[0].action, "create");
         }
-
-        // Clean up
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_dir(&dir);
     }
 
     #[test]

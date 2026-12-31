@@ -25,6 +25,8 @@ Use the default DAG-enabled binary and a separate working directory per member. 
 
 ### Enroll once
 
+New groups use P-384 for the offline CA and new TLS keys. Existing P-256 TLS keys can be renewed without replacing node identities. Upgrade the issuing helper before enrolling new members. DAG signing keys and libp2p identities are independent of this TLS change.
+
 The offline helper in `crates/aingle_cortex/tools/witness_group.py` needs Python 3.11+ and `cryptography` (tested with 51.0.1). Run these examples from the engine repository. On each host use the private directory that contains its existing `node.key` and `graph.sled`. The helper uses the public signing key from Studio's local checkpoint. On a headless Córtex installation add `--public-key` with that node's independently verified 64-character public key from its startup log. The helper never reads the signing seed.
 
 ```sh
@@ -59,6 +61,20 @@ Use the same group flag on Studio's `serve.py --editable` command to run an inte
 ## Internet groups with libp2p
 
 The default build includes the `witness-internet` feature. Networking stays off unless explicitly enrolled. The transport carries only the signed witness protocol. The graph API, account registry, signing seeds and Studio port stay private. The group still has 2–9 writers and the same threshold of distinct other signers. Members can run without Studio.
+
+### Moving off the legacy HTTP directory
+
+Córtex does not contact the historical Cloudflare Worker. For a new group, exchange
+a verified public bundle and at least one reachable invitation as described below.
+Keep a second independent contact for recovery. A fresh node with no addresses
+cannot discover an isolated private network. Keep the existing DAG and signing
+keys when upgrading a member.
+
+The retired Kitsune HTTP service used signed MessagePack records. Its URLs and
+credentials cannot authorize a libp2p member. Enroll each node with its own
+transport key. Never reinterpret or rewrite a signed record. General Córtex QUIC
+peers use their own peer addresses and optional LAN mDNS. Raft cluster
+initialization is independent.
 
 ### Provision and bootstrap
 

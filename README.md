@@ -369,8 +369,8 @@ certificates. QUIC identities are configured separately.
 ├────────────────────────────────────────────────────────────────────────┤
 │                         NETWORK LAYER                                   │
 │   ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌───────────┐ │
-│   │ Kitsune P2P  │  │    CoAP      │  │   Gossip     │  │   mDNS    │ │
-│   │   (QUIC)     │  │   (IoT)      │  │ (Optimized)  │  │ Discovery │ │
+│   │    libp2p    │  │    CoAP      │  │   Gossip     │  │   mDNS    │ │
+│   │  (witnesses) │  │   (IoT)      │  │ (Optimized)  │  │ Discovery │ │
 │   └──────────────┘  └──────────────┘  └──────────────┘  └───────────┘ │
 └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -449,13 +449,20 @@ cargo doc --workspace --no-deps --open
 
 ## Platform Components
 
+Córtex runs independently of the retired 0.6 conductor, sandbox and HTTP
+peer directory. Use [witness enrollment](crates/aingle_cortex/WITNESSES.md)
+for signed receipts over libp2p. Direct QUIC peers and Raft initialization
+have their own settings. The [bundle CLI](crates/ai/README.md) retains
+local `app` and `saf` operations. No graph migration is needed for Córtex.
+
 ### Core
 
 | Component | Purpose |
 |-----------|---------|
-| `aingle` | Main conductor and runtime |
+| `aingle_cortex` | Graph API and [libp2p witness groups](crates/aingle_cortex/WITNESSES.md#internet-groups-with-libp2p) |
+| `crates/aingle` | Standalone Wasmer adapter for guest ABI tests |
 | `aingle_minimal` | Ultra-light IoT node (<1MB) |
-| `kitsune_p2p` | P2P networking (QUIC) |
+| `aingle_quic` | Mutual TLS for direct QUIC peers |
 | `aingle_sqlite` | Persistent storage |
 
 ### Intelligence

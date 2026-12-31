@@ -102,7 +102,7 @@ async fn main() -> anyhow::Result<()> {
     println!("🌐 Servidor de visualización:");
     println!("   Web UI:    http://{}:{}/", viz_config.host, viz_config.port);
     println!("   API:       http://{}:{}/api/dag", viz_config.host, viz_config.port);
-    println!("   WebSocket: ws://{}:{}/ws/updates\n", viz_config.host, viz_config.port);
+    println!("   WebSocket: /ws/updates (WSS via HTTPS)\n");
 
     // 4. Crear y ejecutar servidor
     let server = VizServer::new(viz_config);

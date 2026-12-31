@@ -61,8 +61,16 @@ fn ha_crash_after_replica_flush_recovers_exact_action() {
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    // Test-only re-exec of this Cargo test binary to simulate a crash with live DB handles.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
     let result = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("ha_crash_after_replica_flush_recovers_exact_action")
+        .args([
+            "--exact",
+            &format!(
+                "{}::ha_crash_after_replica_flush_recovers_exact_action",
+                module_path!().split_once("::").unwrap().1
+            ),
+        ])
         .env(CHILD, root)
         .status()
         .unwrap();
