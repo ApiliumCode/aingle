@@ -156,6 +156,17 @@ impl<'a> Run<'a> {
                                 continue;
                             }
                             if let Iri(parent) = self.steps[j].statement.object {
+                                // OWL 2 RL scm-eqc2 / scm-eqp2. The existing
+                                // transitivity join already found both premises.
+                                // Skip reflexive pairs and ordinary type facts.
+                                if parent == s && s != o && p != RDF_TYPE {
+                                    let (predicate, rule) = if p == SUBPROPERTY {
+                                        (EQUIVALENT_PROPERTY, "owl:equivalentProperty")
+                                    } else {
+                                        (EQUIVALENT_CLASS, "owl:equivalentClass")
+                                    };
+                                    self.emit(S::edge(s, predicate, o), rule, &[i, j])?;
+                                }
                                 let rule = if p == SUBPROPERTY {
                                     "rdfs:subPropertyOf"
                                 } else {
@@ -348,6 +359,45 @@ mod tests {
                 .collect::<HashSet<_>>()
                 .len()
         );
+    }
+
+    #[test]
+    fn mutual_inclusion_proves_equivalence_only_for_distinct_named_terms() {
+        for (inclusion, equivalent, rule) in [
+            (SUBCLASS, EQUIVALENT_CLASS, "owl:equivalentClass"),
+            (SUBPROPERTY, EQUIVALENT_PROPERTY, "owl:equivalentProperty"),
+        ] {
+            let facts = [
+                S::edge("a", inclusion, "b"),
+                S::edge("b", inclusion, "a"),
+                S::edge("b", inclusion, "c"),
+                S {
+                    subject: "c",
+                    predicate: inclusion,
+                    object: Term::Literal("b"),
+                },
+                S::edge("d", RDF_TYPE, "a"),
+                S::edge("a", inclusion, "d"),
+            ];
+            let closure = RuleEngine::new().entail(&facts).unwrap();
+            assert!(!closure.truncated);
+            let forward = find(&closure, S::edge("a", equivalent, "b"));
+            assert_eq!(forward.rule, rule);
+            assert_eq!(forward.depth, 1);
+            assert_eq!(forward.premises, [0, 1]);
+            assert_eq!(
+                find(&closure, S::edge("b", equivalent, "a")).premises,
+                [1, 0]
+            );
+            assert_eq!(
+                closure
+                    .steps
+                    .iter()
+                    .filter(|s| s.statement.predicate == equivalent)
+                    .count(),
+                2
+            );
+        }
     }
 
     #[test]

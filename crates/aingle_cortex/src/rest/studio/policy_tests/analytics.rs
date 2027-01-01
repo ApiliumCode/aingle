@@ -137,6 +137,106 @@ async fn analytics_is_authenticated_revision_pinned_and_evidence_preserving() {
 }
 
 #[tokio::test]
+async fn directed_analytics_respect_revision_filters_parallel_arcs_and_loops() {
+    let w = Writer::new();
+    let app = router(w.state.clone(), "test".into(), false);
+    let path = "studio/temporal";
+    let back = edge("urn:b", "urn:p", "urn:a");
+    let id = temporal::identity(&back).unwrap();
+    let mut literal = edge("urn:c", "urn:p", "urn:d");
+    literal.object = json!("urn:d");
+    let first = write(
+        &w,
+        vec![
+            back,
+            edge("urn:a", "urn:p", "urn:b"),
+            edge("urn:a", "urn:q", "urn:b"),
+            edge("urn:b", "urn:p", "urn:c"),
+            edge("urn:c", "urn:p", "urn:c"),
+            edge("urn:d", "urn:p", "urn:c"),
+            edge("urn:c", "urn:hidden", "urn:d"),
+            literal,
+        ],
+        &[],
+    )
+    .await;
+    let head = write(&w, vec![], &[&id]).await;
+    let components = json!({"algorithm":"strong_components","limit":2});
+    let query = request(&head, &first, components.clone());
+    let (status, groups) = studio_api(&app, path, Some(&query)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(groups["target"], first);
+    assert_eq!(groups["mode"], "strong");
+    assert_eq!(groups["total"], 3);
+    assert_eq!(groups["truncated"], true);
+    assert_eq!(groups["assertions"], 6);
+    assert_eq!(groups["edges"], 5);
+    assert_eq!(
+        groups["components"],
+        json!([
+            {"representative":"urn:a","vertices":2,"edges":2,"members":["urn:a","urn:b"],"membersTruncated":false},
+            {"representative":"urn:c","vertices":1,"edges":1,"members":["urn:c"],"membersTruncated":false}
+        ])
+    );
+    let now = request(&head, &head, components);
+    assert_eq!(studio_api(&app, path, Some(&now)).await.1["total"], 4);
+    let degree = request(&head, &first, json!({"algorithm":"degree","limit":1}));
+    let (status, ranked) = studio_api(&app, path, Some(&degree)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ranked["direction"], "total");
+    assert_eq!(ranked["truncated"], true);
+    assert_eq!(
+        ranked["ranks"],
+        json!([
+            {"node":"urn:c","inDegree":3,"outDegree":1,"totalDegree":4,"score":4}
+        ])
+    );
+    for (direction, expected) in [
+        (
+            "in",
+            json!([["urn:c", 3], ["urn:a", 1], ["urn:b", 1], ["urn:d", 0]]),
+        ),
+        (
+            "out",
+            json!([["urn:b", 2], ["urn:a", 1], ["urn:c", 1], ["urn:d", 1]]),
+        ),
+    ] {
+        let query = request(
+            &head,
+            &first,
+            json!({"algorithm":"degree","direction":direction}),
+        );
+        let (_, report) = studio_api(&app, path, Some(&query)).await;
+        assert_eq!(report["truncated"], false);
+        assert_eq!(report["direction"], direction);
+        let rows: Vec<_> = report["ranks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| json!([r["node"], r["score"]]))
+            .collect();
+        assert_eq!(json!(rows), expected);
+    }
+    let query = request(
+        &head,
+        &head,
+        json!({"algorithm":"degree","direction":"out","limit":1}),
+    );
+    let ranked = studio_api(&app, path, Some(&query)).await.1;
+    assert_eq!(ranked["ranks"][0]["node"], "urn:a");
+    assert_eq!(
+        w.state
+            .graph
+            .read()
+            .await
+            .dag_store()
+            .unwrap()
+            .action_count(),
+        3
+    );
+}
+
+#[tokio::test]
 async fn analytics_rejects_bad_limits_and_unverified_ancestry() {
     let w = Writer::new();
     let app = router(w.state.clone(), "test".into(), false);
@@ -146,12 +246,24 @@ async fn analytics_rejects_bad_limits_and_unverified_ancestry() {
         json!({"algorithm":"pagerank","iterations":0}),
         json!({"algorithm":"pagerank","iterations":101}),
         json!({"algorithm":"components","limit":129}),
+        json!({"algorithm":"strong_components","limit":0}),
+        json!({"algorithm":"degree","limit":129}),
         json!({"algorithm":"shortest_path","source":"urn:a","destination":"urn:b","max_hops":65}),
     ] {
         let q = request(&head, &head, bad);
         assert_eq!(
             studio_api(&app, path, Some(&q)).await.0,
             StatusCode::BAD_REQUEST
+        );
+    }
+    for malformed in [
+        json!({"algorithm":"degree","direction":"both"}),
+        json!({"algorithm":"strong_components","iterations":5}),
+    ] {
+        let q = request(&head, &head, malformed);
+        assert_eq!(
+            studio_api(&app, path, Some(&q)).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
         );
     }
     let mut q = request(&head, &"0".repeat(64), json!({"algorithm":"components"}));

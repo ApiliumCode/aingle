@@ -4,13 +4,23 @@
 //! Graph analytics over a single verified revision.
 use super::*;
 use aingle_graph::analytics::{
-    Network, Path as SearchPath, DAMPING, MAX_EDGES, MAX_HOPS, MAX_ITERATIONS, MAX_VERTICES,
+    Component, Network, Path as SearchPath, DAMPING, MAX_EDGES, MAX_HOPS, MAX_ITERATIONS,
+    MAX_VERTICES,
 };
 
 const MAX_SCAN: usize = 20_000_000;
 const MAX_TERM: usize = 1024;
 const MAX_TERM_BYTES: usize = 128 * 1024 * 1024;
 const MAX_RESULTS: usize = 128;
+
+#[derive(Clone, Copy, Default, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Direction {
+    In,
+    Out,
+    #[default]
+    Total,
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "algorithm", rename_all = "snake_case", deny_unknown_fields)]
@@ -20,6 +30,14 @@ pub(crate) enum Analysis {
         limit: Option<usize>,
     },
     Components {
+        limit: Option<usize>,
+    },
+    StrongComponents {
+        limit: Option<usize>,
+    },
+    Degree {
+        #[serde(default)]
+        direction: Direction,
         limit: Option<usize>,
     },
     Communities {
@@ -68,7 +86,9 @@ impl Analysis {
                     return Err(invalid());
                 }
             }
-            Self::Components { limit: n } => {
+            Self::Components { limit: n }
+            | Self::StrongComponents { limit: n }
+            | Self::Degree { limit: n, .. } => {
                 limit(*n)?;
             }
             Self::ShortestPath {
@@ -93,6 +113,44 @@ fn overflow() -> Error {
         "Analytics projection exceeds its budget. Narrow the predicate selection or revision."
             .into(),
     )
+}
+
+fn group_rows(
+    names: &[&str],
+    mut parts: Vec<Component>,
+    membership: Option<&[u32]>,
+    limit: usize,
+) -> Vec<Value> {
+    let order = |c: &Component| (std::cmp::Reverse(c.vertices), c.representative);
+    if parts.len() > limit {
+        parts.select_nth_unstable_by_key(limit, order);
+        parts.truncate(limit);
+    }
+    parts.sort_unstable_by_key(order);
+    let mut rows = parts.iter().map(|c| json!({
+        "representative":names[c.representative as usize],"vertices":c.vertices,"edges":c.edges
+    })).collect::<Vec<_>>();
+    if let Some(membership) = membership {
+        // Show bounded lexical member samples for returned groups.
+        let positions: HashMap<_, _> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.representative, i))
+            .collect();
+        let mut samples = vec![Vec::new(); parts.len()];
+        for (id, group) in membership.iter().enumerate() {
+            if let Some(&i) = positions.get(group) {
+                if samples[i].len() < 4 {
+                    samples[i].push(names[id]);
+                }
+            }
+        }
+        for (i, sample) in samples.into_iter().enumerate() {
+            rows[i]["membersTruncated"] = json!(parts[i].vertices > sample.len());
+            rows[i]["members"] = json!(sample);
+        }
+    }
+    rows
 }
 
 // The index is held immutably throughout projection and calculation. IDs are
@@ -183,53 +241,63 @@ impl Index {
                 json!({"algorithm":"pagerank","damping":DAMPING,"iterations":iterations,"residual":rank.residual,
                        "truncated":graph.vertices()>limit,"ranks":rows})
             }
-            Analysis::Components { limit: raw } | Analysis::Communities { limit: raw, .. } => {
+            Analysis::Degree {
+                direction,
+                limit: raw,
+            } => {
                 let limit = limit(raw)?;
-                let (mut parts, run) = if let Analysis::Communities { iterations, .. } = analysis {
-                    let detected = graph
-                        .communities(iterations.unwrap_or(20))
-                        .map_err(|_| overflow())?;
-                    (
-                        detected.groups,
-                        Some((detected.iterations, detected.converged, detected.membership)),
-                    )
-                } else {
-                    (graph.weak_components(), None)
+                let degrees = graph.directed_degrees();
+                let score = |id: u32| {
+                    let d = degrees[id as usize];
+                    match direction {
+                        Direction::In => d.incoming,
+                        Direction::Out => d.outgoing,
+                        Direction::Total => d.incoming + d.outgoing,
+                    }
                 };
+                let order = |&id: &u32| (std::cmp::Reverse(score(id)), id);
+                let mut top: Vec<_> = (0..graph.vertices() as u32).collect();
+                if top.len() > limit {
+                    top.select_nth_unstable_by_key(limit, order);
+                    top.truncate(limit);
+                }
+                top.sort_unstable_by_key(order);
+                let rows = top
+                    .into_iter()
+                    .map(|id| {
+                        let d = degrees[id as usize];
+                        json!({"node":names[id as usize],"score":score(id),"inDegree":d.incoming,
+                        "outDegree":d.outgoing,"totalDegree":d.incoming + d.outgoing})
+                    })
+                    .collect::<Vec<_>>();
+                json!({"algorithm":"degree","direction":direction,"truncated":graph.vertices()>limit,"ranks":rows})
+            }
+            Analysis::Components { limit: raw } => {
+                let limit = limit(raw)?;
+                let parts = graph.weak_components();
                 let total = parts.len();
-                let order = |c: &aingle_graph::analytics::Component| {
-                    (std::cmp::Reverse(c.vertices), c.representative)
-                };
-                if total > limit {
-                    parts.select_nth_unstable_by_key(limit, order);
-                    parts.truncate(limit);
-                }
-                parts.sort_unstable_by_key(order);
-                let mut rows = parts.iter().map(|c| json!({"representative":names[c.representative as usize],"vertices":c.vertices,"edges":c.edges})).collect::<Vec<_>>();
-                if let Some((iterations, converged, membership)) = run {
-                    // Show bounded lexical member samples for returned groups.
-                    let positions: HashMap<_, _> = parts
-                        .iter()
-                        .enumerate()
-                        .map(|(i, c)| (c.representative, i))
-                        .collect();
-                    let mut samples = vec![Vec::new(); parts.len()];
-                    for (id, group) in membership.iter().enumerate() {
-                        if let Some(&i) = positions.get(group) {
-                            if samples[i].len() < 4 {
-                                samples[i].push(names[id]);
-                            }
-                        }
-                    }
-                    for (i, sample) in samples.into_iter().enumerate() {
-                        rows[i]["membersTruncated"] = json!(parts[i].vertices > sample.len());
-                        rows[i]["members"] = json!(sample);
-                    }
-                    json!({"algorithm":"communities","mode":"label_propagation","total":total,"truncated":total>limit,
-                           "iterations":iterations,"converged":converged,"communities":rows})
-                } else {
-                    json!({"algorithm":"components","mode":"weak","total":total,"truncated":total>limit,"components":rows})
-                }
+                let rows = group_rows(&names, parts, None, limit);
+                json!({"algorithm":"components","mode":"weak","total":total,"truncated":total>limit,"components":rows})
+            }
+            Analysis::StrongComponents { limit: raw } => {
+                let limit = limit(raw)?;
+                let parts = graph.strong_components();
+                let total = parts.groups.len();
+                let rows = group_rows(&names, parts.groups, Some(&parts.membership), limit);
+                json!({"algorithm":"strong_components","mode":"strong","total":total,"truncated":total>limit,"components":rows})
+            }
+            Analysis::Communities {
+                iterations,
+                limit: raw,
+            } => {
+                let limit = limit(raw)?;
+                let detected = graph
+                    .communities(iterations.unwrap_or(20))
+                    .map_err(|_| overflow())?;
+                let total = detected.groups.len();
+                let rows = group_rows(&names, detected.groups, Some(&detected.membership), limit);
+                json!({"algorithm":"communities","mode":"label_propagation","total":total,"truncated":total>limit,
+                    "iterations":detected.iterations,"converged":detected.converged,"communities":rows})
             }
             Analysis::ShortestPath {
                 source,
