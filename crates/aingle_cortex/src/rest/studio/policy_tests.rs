@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::fs;
 
 mod analytics;
+mod collection;
 mod grants;
 mod ha_tests;
 mod reasoning;

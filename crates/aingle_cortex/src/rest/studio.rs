@@ -30,6 +30,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod collection;
 mod events;
 pub(crate) mod ha;
 mod policy;
@@ -81,6 +82,10 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
         }
         routes = routes
             .route("/api/v1/studio/ha", get(ha::status))
+            .route(
+                "/api/v1/studio/collection/plan",
+                post(collection::plan).layer(axum::Extension(collection::Cache::default())),
+            )
             .route(
                 "/api/v1/studio/temporal",
                 post(temporal::query).layer(axum::Extension(cache)),
