@@ -253,6 +253,16 @@ async fn commit_with_files(
         graph.commit_revision(&action, &key.verifying_key())?
     }
     .to_hex();
+    if let Some(policy) = &permissions {
+        // Only identify an authorized revision after signature verification
+        // and commit. Operators can match its signer through the signed DAG.
+        tracing::info!(
+            target: "aingle_cortex::studio_policy",
+            revision = %hash,
+            policy_blake3 = %policy.fingerprint,
+            "Studio revision committed"
+        );
+    }
     if let Some(group) = &state.witness_group {
         group.wake.notify_one();
     }
