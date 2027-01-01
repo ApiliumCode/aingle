@@ -64,10 +64,13 @@ def worker():
         state, _ = json.loads((log / "raft_studio.json").read_bytes())
         slot = int(state["checkpoint"]["slot"])
         projection = (log / f"raft_studio_snapshot_{slot}.json").read_bytes()
-        journal = json.loads(projection)["journal"]
+        image = json.loads(projection)
+        journal = image["journal"]
         if journal["applied"]["index"] != reply["index"]:
             raise RuntimeError("checkpoint index changed")
         return dict(reply, projection=hashlib.sha256(projection).hexdigest(),
+                    projection_bytes=len(projection),
+                    binding_sha256=hashlib.sha256(image["binding"].encode()).hexdigest(),
                     identity=hashlib.sha256((log / "identity").read_bytes()).hexdigest(),
                     generation=(state.get("base") or {}).get("generation", 0),
                     records=[r["hash"] for r in journal["records"]], live=len(journal["live"]),
@@ -318,7 +321,10 @@ def exercise(args, addresses, binary, records, session_type=Session):
     run = secrets.token_hex(12)
     owners = {i: secrets.token_hex(32) for i in ids}
     fence = secrets.token_hex(32)
-    binding = secrets.token_hex(32)
+    catalog = getattr(args, "catalog", None)
+    # Bind every authenticated voter and each reservation to the externally
+    # pinned catalog artifact. Project ID and credentials remain per-run.
+    binding = catalog["manifest_sha256"] if catalog else secrets.token_hex(32)
     nodes = {}
     rapid = getattr(args, "rapid_rejoin", False)
     report = dict(format="aingle-studio-raft-lab-v3" if rapid else "aingle-studio-raft-lab-v2",
@@ -326,6 +332,9 @@ def exercise(args, addresses, binary, records, session_type=Session):
                   topology="loopback" if local else session_type.topology,
                   outage="power-cycle" if args.power_cycle else "process-kill",
                   hosts={}, auth={}, records=records, phases=[])
+    if catalog:
+        require(rapid, "catalog runs require per-voter DAG verification")
+        report.update(format="aingle-studio-raft-lab-v4", catalog=catalog)
 
     def connect(i, resume=False):
         alias = addresses[i-1][0]
@@ -540,11 +549,15 @@ def check_signatures(records, openssl):
                            check=True, timeout=20)
 
 
-def verify(report, records):
+def verify(report, records, catalog=None):
     """Check observable invariants again without contacting any host."""
-    require(report["format"] in ("aingle-studio-raft-lab-v2", "aingle-studio-raft-lab-v3"),
-            "unknown report format")
-    rapid = report["format"] == "aingle-studio-raft-lab-v3"
+    if catalog:
+        require(report["format"] == "aingle-studio-raft-lab-v4" and report["catalog"] == catalog,
+                "wrong catalog evidence or manifest")
+    else:
+        require(report["format"] in ("aingle-studio-raft-lab-v2", "aingle-studio-raft-lab-v3")
+                and "catalog" not in report, "unknown format or missing --catalog-manifest")
+    rapid = report["format"] != "aingle-studio-raft-lab-v2"
     require(report["records"] == records, "fixture mismatch")
     check_auth(report)
     group = {"1", "2", "3"}
@@ -564,6 +577,12 @@ def verify(report, records):
     else:
         require(report["topology"] == "loopback", "unknown topology")
     phases = {x["stage"]: x for x in report["phases"]}
+    if catalog:
+        binding = hashlib.sha256(catalog["manifest_sha256"].encode()).hexdigest()
+        for phase in report["phases"]:
+            for snap in phase.get("checkpoints", {}).values():
+                require(snap["binding_sha256"] == binding and 0 < snap["projection_bytes"] <= 256*1024**2-32,
+                        "wrong manifest binding or oversized transfer")
     base = phases["baseline"]
     a, c = str(base["leader"]), str(base["voter"])
     require(a != c and c == str(phases["voter-offline"]["voter"]), "wrong failed voter")
@@ -608,7 +627,8 @@ def verify(report, records):
             require(snap["identity"] == before[i]["identity"] and snap["epoch"] == 1,
                     f"identity or epoch changed at {stage}")
             require(snap["records"] == [r["hash"] for r in records[:count]]
-                    and snap["live"] == count - 1, f"wrong graph at {stage}")
+                    and snap["live"] == (count - 1) * (catalog["parts"] if catalog else 1),
+                    f"wrong graph at {stage}")
             require(snap["reservation"] == (pending["reservation"] if count == 2 else None),
                     f"reservation changed at {stage}")
             if count == 2:
@@ -632,10 +652,10 @@ def verify(report, records):
             and original["startup"] == [f"Studio voter {a} recovered at committed index {index}"],
             "former leader failed to recover the new majority's checkpoint")
     if rapid:
-        verify_rapid(phases, records)
+        verify_rapid(phases, records, catalog["replicated_entries"] if catalog else 2)
 
 
-def verify_rapid(phases, records):
+def verify_rapid(phases, records, live_entries):
     previous = phases["converged"]
     joined, pair, final = (phases[k] for k in ("rapid-rejoined", "rapid-majority", "rapid-converged"))
     group = {"1", "2", "3"}
@@ -665,7 +685,7 @@ def verify_rapid(phases, records):
             require(snap["index"] == target["index"] and snap["projection"] == target["projection"]
                     and snap["identity"] == before[i]["identity"] and snap["epoch"] == 1
                     and snap["generation"] == before[i]["generation"] + int(installed)
-                    and snap["records"] == [r["hash"] for r in records] and snap["live"] == 2
+                    and snap["records"] == [r["hash"] for r in records] and snap["live"] == live_entries
                     and snap["reservation"] is None, "rapid-rejoin projection or identity changed")
             if installed:
                 index = first["index"] if i == old else live["index"]
@@ -674,8 +694,8 @@ def verify_rapid(phases, records):
                         "wrong rapid-rejoin checkpoint")
 
 
-def save_report(directory, report, records):
-    verify(report, records)
+def save_report(directory, report, records, catalog=None):
+    verify(report, records, catalog)
     target = directory / "report.json"
     emit(target, report)
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
@@ -699,9 +719,22 @@ def main():
     parser.add_argument("--power-cycle", action="store_true", help="wait for external power-off/on marks")
     parser.add_argument("--rapid-rejoin", action="store_true",
                         help="also restart a killed leader immediately, before the next election")
+    parser.add_argument("--catalog-manifest", type=Path,
+                        help="public catalog manifest from raft_catalog.py (implies --rapid-rejoin)")
+    parser.add_argument("--catalog-sha256", help="expected SHA-256 of that exact manifest file")
     args = parser.parse_args()
-    fixture = Path(__file__).resolve().parents[1] / "crates/aingle_raft/lab-records.json"
-    records = json.loads(fixture.read_bytes())
+    args.catalog = None
+    if args.catalog_manifest:
+        from raft_catalog import load_manifest
+        records, args.catalog = load_manifest(args.catalog_manifest)
+        if args.catalog_sha256 is not None:
+            require(args.catalog_sha256 == args.catalog["manifest_sha256"], "unexpected catalog digest")
+        args.rapid_rejoin = True
+    else:
+        if args.catalog_sha256 is not None:
+            parser.error("--catalog-sha256 requires --catalog-manifest")
+        fixture = Path(__file__).resolve().parents[1] / "crates/aingle_raft/lab-records.json"
+        records = json.loads(fixture.read_bytes())
     if args.verify:
         payload = (args.verify / "report.json").read_bytes()
         digest = hashlib.sha256(payload).hexdigest()
@@ -709,8 +742,9 @@ def main():
                 "report checksum mismatch")
         report = json.loads(payload)
         if args.rapid_rejoin:
-            require(report["format"] == "aingle-studio-raft-lab-v3", "missing rapid-rejoin evidence")
-        verify(report, records)
+            require(report["format"] in ("aingle-studio-raft-lab-v3", "aingle-studio-raft-lab-v4"),
+                    "missing rapid-rejoin evidence")
+        verify(report, records, args.catalog)
         check_signatures(report["records"], args.openssl)
         print(f"Verified {digest} ({report['topology']}, {report['outage']})")
         return
@@ -734,7 +768,7 @@ def main():
         require(all(len(set(col)) == 3 for col in zip(*addresses)), "need distinct hosts and addresses")
     args.out.mkdir(mode=0o700, parents=True, exist_ok=False)
     report = exercise(args, addresses, binary, records)
-    save_report(args.out, report, records)
+    save_report(args.out, report, records, args.catalog)
 
 
 if __name__ == "__main__":
