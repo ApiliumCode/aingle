@@ -40,6 +40,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/indexes/{digest}/sparql", post(native::select))
         .route(
+            "/api/v1/indexes/{digest}/shard-lookup",
+            post(native::shard_lookup).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
             "/api/v1/indexes/{digest}/shard-counts",
             post(native::shard_counts).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
         )

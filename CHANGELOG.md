@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] - 0.18
 
+- Route signed RDF subject lookups to their owning partitions and verify the full response offline with [separate read credentials](crates/aingle_cortex/examples/shard_build/README.md).
+- Exercise voter recovery, writer failover and automatic rejoin over mutual TLS on three Linux hosts or an isolated container network.
+
 - Let a returning enrolled Studio voter verify its state against both live peers and recover only when behind. See [recovery modes](crates/aingle_raft/STUDIO_RECOVERY.md).
 - Rank inbound and outbound links, locate strongly connected groups and explain mutual class and property equivalence on a pinned revision.
 - Restrict signed edits by destination, apply explicit denials across roles and log the policy digest for committed revisions. See [writer policy v2](docs/studio-policy.md).
