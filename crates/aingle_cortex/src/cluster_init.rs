@@ -592,6 +592,10 @@ pub async fn ensure_dag_ready(state: &mut crate::state::AppState, db_path: Optio
         graph
             .require_user_revisions(&signer.verifying_key())
             .expect("Studio could not seal and verify the revision store");
+        if let Some(path) = db_path.filter(|p| *p != ":memory:") {
+            state.studio_temporal =
+                crate::rest::studio::temporal::Index::persistent(std::path::Path::new(path));
+        }
         if let Some(path) = standby {
             let replica = crate::rest::studio::ha::Standby::open(
                 &mut graph,

@@ -56,6 +56,46 @@ snapshot digest and does not provide an independent signature per row.
 A signed workspace action and an optional witness receipt for its descendant
 head are separate pieces of evidence. A historical view is never a restore.
 
+### Persistent pages for the current writer head
+
+A sealed Studio writer with a persistent database uses the same `frame` request
+for direct pages and outgoing facts by subject. Pin both fields to the sole
+current tip. The caller still checks the signer, revision and signed facts.
+
+```json
+{"op":"frame","base":"<head>","target":"<head>","offset":0,"limit":64,"subject":"urn:team:a"}
+```
+
+Omit `subject` to page through all live facts. When this is the first temporal
+operation, Córtex looks for `studio-pages-v1` inside the writer database
+directory. A missing file or an authenticated header for an older tip triggers
+normal temporal replay and atomic replacement of the file. The writer keeps
+the full index after a rebuild so later edits can use incremental replay.
+It does not rewrite the entire file on each edit. A historical query, write
+preview or authorization lookup uses the full temporal index, which releases
+any loaded page snapshot. Restore processes never open this cache.
+
+The writer signs a domain-separated digest of the signer and header. The
+header binds the tip, ordinal, count, size estimate and shape count to BLAKE3
+digests of both the page data and the stored action log. On a hit Córtex
+checks the signature before allocating the body, checks the persisted signer,
+seal and tip, scans the serialized journal and verifies the entire page data
+before serving any row. Each page checks the current tip and counts under the
+graph read lock. The writer retrieves each requested triple from Sled, checks
+its content ID and predicate length and returns the signed insertion origin.
+The startup history and materialized-set checks and the independent
+`studio/verified-tip` and `studio/recovery` checks still run in full.
+
+The file uses 192 bytes plus 104 bytes per live fact, up to 10 million facts.
+It contains IDs, insertion hashes, predicate lengths, hashed subjects and
+positions. Keep it private alongside the database. A hit holds the verified
+body in memory and finds subject ranges by binary search. Reopening still
+reads the entire file and journal once. The loaded bytes remain immutable
+until the head changes or a full replay takes over. A corrupt file fails the
+cold page read. Stop the writer, remove only `studio-pages-v1`, then reopen
+to regenerate it from the verified DAG. A failure to verify the DAG or the
+materialized graph requires investigation of the underlying storage.
+
 ## Agent memory and decision impact
 
 Send either request to the same private `POST /api/v1/studio/temporal` endpoint.
