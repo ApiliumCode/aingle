@@ -308,6 +308,9 @@ jobs:
         run: |
           cargo test --locked -p aingle_raft --features dag --lib
           cargo test --locked -p aingle_cortex --test studio_raft_recovery
+          cargo build --locked -p aingle_cortex --bin aingle-cortex
+          python3 scripts/studio-raft-lab.py --local "${CARGO_TARGET_DIR:-target}/debug/aingle-cortex" --rapid-rejoin --out "$RUNNER_TEMP/raft-rejoin"
+          python3 scripts/studio-raft-lab.py --verify "$RUNNER_TEMP/raft-rejoin" --rapid-rejoin
           cargo test --locked -p aingle_cortex --lib rest::raft_rpc
           cargo test --locked -p aingle_cortex --test raft_tls --test cluster_integration_test
 

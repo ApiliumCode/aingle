@@ -51,6 +51,7 @@ type Reply<T> = Result<T, StatusCode>;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 const MAX_COMMAND: usize = 32 * 1024 * 1024;
 const MAX_APPEND: usize = 2 * MAX_COMMAND + 65536;
+const ELECTION_MAX_MS: u64 = 1600;
 
 // Keep the original JSON booleans. In particular, true must continue to
 // require a strictly newer checkpoint, even on a repeated restart.
@@ -347,6 +348,20 @@ async fn maintain(journal: Arc<StudioStateMachine>) {
     }
 }
 
+// Local, authenticated maintenance only. Never provide a stale checkpoint
+// as a substitute for missing quorum or a linearizable leader read.
+async fn verify(State(v): State<Voter>, _: Bytes) -> Reply<impl IntoResponse> {
+    let receipt = v
+        .journal
+        .verify_checkpoint()
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(receipt),
+    ))
+}
+
 // Keep the marker secret local. Only its digest crosses the Raft transport or
 // reaches the WAL. Public head fields alone must never release a reservation.
 fn authorize_command(body: &[u8], headers: &axum::http::HeaderMap) -> Reply<()> {
@@ -506,8 +521,19 @@ async fn catch_up(
         .collect();
     // Concurrent writes may move one source ahead. Never combine attestations
     // across attempts, even if an earlier response verified individually.
-    for attempt in 0..4 {
+    // A supervisor can restart the old leader before the surviving pair has
+    // held its election. Four fast 503 responses used to exhaust all retries
+    // before even one full election timeout. Extend only the availability
+    // window in auto mode. Never retry more than four mismatched witnesses.
+    let until = tokio::time::Instant::now() + Duration::from_millis(6 * ELECTION_MAX_MS);
+    let mut mismatches = 0;
+    for attempt in 0..32 {
         if attempt != 0 {
+            if attempt >= 4
+                && (cfg.online_catch_up != CatchUp::Auto || tokio::time::Instant::now() >= until)
+            {
+                break;
+            }
             // Avoid repeatedly sampling at the same phase of a periodic
             // writer or the 250 ms heartbeat.
             tokio::time::sleep(Duration::from_millis(rand::random_range(260..=540))).await;
@@ -523,7 +549,13 @@ async fn catch_up(
         };
         let verified = match transfer.verify(nonce, image, &witness) {
             Ok(verified) => verified,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                mismatches += 1;
+                if mismatches >= 4 {
+                    break;
+                }
+                continue;
+            }
             Err(e) => return Err(e.into()),
         };
         return match cfg.online_catch_up {
@@ -537,10 +569,11 @@ async fn catch_up(
 
 fn protect(router: Router, header: &'static str, key: String, tls: bool) -> Router {
     router.layer(from_fn(move |req: Request, next: Next| {
-        let authenticated = req
-            .headers()
-            .get(header)
+        let mut credentials = req.headers().get_all(header).iter();
+        let authenticated = credentials
+            .next()
             .is_some_and(|h| bool::from(h.as_bytes().ct_eq(key.as_bytes())))
+            && credentials.next().is_none()
             && (!tls
                 || req
                     .extensions()
@@ -708,7 +741,7 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
         Arc::new(openraft::Config {
             heartbeat_interval: 250,
             election_timeout_min: 900,
-            election_timeout_max: 1600,
+            election_timeout_max: ELECTION_MAX_MS,
             max_payload_entries: 1,
             // Local checkpoints accelerate replay. Keep the complete signed history.
             snapshot_policy: SnapshotPolicy::Never,
@@ -735,6 +768,10 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
         .route("/api/v1/studio/raft/record/{ordinal}", get(record))
         .route("/api/v1/studio/raft/records/{first}", get(records))
         .route("/api/v1/studio/raft/checkpoint", post(checkpoint))
+        .route(
+            "/api/v1/studio/raft/verify",
+            post(verify).layer(DefaultBodyLimit::max(0)),
+        )
         .route("/api/v1/studio/raft/command", post(command))
         .layer(DefaultBodyLimit::max(MAX_COMMAND))
         .with_state(v.clone());

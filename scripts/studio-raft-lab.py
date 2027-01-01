@@ -55,6 +55,8 @@ def worker():
     def status():
         if child is None or child.poll() is not None:
             # Do not echo arbitrary logs or config values through the controller.
+            if child is not None and b"matching authenticated responses from both live voters" in (root / "stderr").read_bytes():
+                raise RuntimeError("voter exhausted authenticated catch-up attempts")
             raise RuntimeError("voter process exited")
 
     def snapshot(reply):
@@ -150,7 +152,7 @@ def worker():
         if msg.get("proof"):
             headers["x-aingle-reservation-proof"] = msg["proof"]
         path = msg["path"]
-        method = "POST" if path in ("checkpoint", "command") else "GET"
+        method = "POST" if path in ("checkpoint", "command", "verify") else "GET"
         try:
             with socket_close(http.client.HTTPConnection("127.0.0.1", config["api_port"], timeout=15)) as api:
                 api.request(method, "/api/v1/studio/raft/" + path,
@@ -318,7 +320,9 @@ def exercise(args, addresses, binary, records, session_type=Session):
     fence = secrets.token_hex(32)
     binding = secrets.token_hex(32)
     nodes = {}
-    report = dict(format="aingle-studio-raft-lab-v2", run=run, started=now(),
+    rapid = getattr(args, "rapid_rejoin", False)
+    report = dict(format="aingle-studio-raft-lab-v3" if rapid else "aingle-studio-raft-lab-v2",
+                  run=run, started=now(),
                   topology="loopback" if local else session_type.topology,
                   outage="power-cycle" if args.power_cycle else "process-kill",
                   hosts={}, auth={}, records=records, phases=[])
@@ -336,7 +340,7 @@ def exercise(args, addresses, binary, records, session_type=Session):
         item = dict(stage=stage, at=now(), **data)
         report["phases"].append(item)
         emit(out / "control.json", dict(run=run, **item))
-        summary = {k: v for k, v in item.items() if k != "checkpoints"}
+        summary = {k: v for k, v in item.items() if k not in ("checkpoints", "audits")}
         if "checkpoints" in item:
             summary["index"] = {k: v["index"] for k, v in item["checkpoints"].items()}
         print(json.dumps(summary), flush=True)
@@ -386,6 +390,18 @@ def exercise(args, addresses, binary, records, session_type=Session):
         nodes[i].ask("start", mode="auto")
         images = converge(ids, head)
         return images, round((time.monotonic() - start) * 1000)
+
+    def audit(group):
+        def verify_voters():
+            receipts = {}
+            for i in group:
+                status, result = api(i, "verify")
+                if status in (0, 503):
+                    return
+                require(status == 200, f"voter {i} verification status {status}")
+                receipts[str(i)] = result
+            return receipts
+        return wait_for(verify_voters, "native verification of every published checkpoint")
 
     try:
         for i in ids:
@@ -457,6 +473,35 @@ def exercise(args, addresses, binary, records, session_type=Session):
         # the new majority and its committed release before joining elections.
         final, ms = restart(a)
         phase("converged", leader=new_leader, former_leader=a, elapsed_ms=ms, checkpoints=final)
+        if rapid:
+            # Simulate a process supervisor: do not wait for an election, probe
+            # another voter, write a marker, or retry a failed child startup.
+            stopped = new_leader
+            status = nodes[stopped].ask("kill")
+            start = time.monotonic()
+            nodes[stopped].ask("start", mode="auto")
+            launch = round((time.monotonic() - start) * 1000)
+            elected, elected_head = leader([i for i in ids if i != stopped])
+            require(elected_head == head, "head changed during immediate restart")
+            joined = converge(ids, head)
+            phase("rapid-rejoined", leader=elected, former_leader=stopped, kill_status=status,
+                  launch_ms=launch, elapsed_ms=round((time.monotonic()-start)*1000),
+                  checkpoints=joined, audits=audit(ids))
+            # Force every subsequent commit to involve the just-returned voter.
+            third = next(i for i in ids if i not in (elected, stopped))
+            status = nodes[third].ask("kill")
+            marker = secrets.token_bytes(32)
+            reservation = hashlib.sha256(marker).hexdigest()
+            held = commit(elected, head, "reserve", owner=fence, reservation=reservation)
+            released = commit(elected, held, "publish", owner=fence, reservation=reservation,
+                              record=None, proof=base64.b64encode(marker).decode())
+            require(released == head and api(elected, "records/1") == [200, records],
+                    "fence or signed history changed after restart")
+            phase("rapid-majority", leader=elected, offline=third, kill_status=status,
+                  checkpoints=converge([elected, stopped], head), audits=audit([elected, stopped]))
+            final, ms = restart(third)
+            phase("rapid-converged", leader=elected, returned=third, elapsed_ms=ms,
+                  checkpoints=final, audits=audit(ids))
     finally:
         failures = []
         for i, session in nodes.items():
@@ -497,7 +542,9 @@ def check_signatures(records, openssl):
 
 def verify(report, records):
     """Check observable invariants again without contacting any host."""
-    require(report["format"] == "aingle-studio-raft-lab-v2", "unknown report format")
+    require(report["format"] in ("aingle-studio-raft-lab-v2", "aingle-studio-raft-lab-v3"),
+            "unknown report format")
+    rapid = report["format"] == "aingle-studio-raft-lab-v3"
     require(report["records"] == records, "fixture mismatch")
     check_auth(report)
     group = {"1", "2", "3"}
@@ -522,6 +569,8 @@ def verify(report, records):
     require(a != c and c == str(phases["voter-offline"]["voter"]), "wrong failed voter")
     expected = ["baseline", "voter-offline", "quorum-write", "recovered",
                 "already-current", "failover-write", "converged"]
+    if rapid:
+        expected.extend(["rapid-rejoined", "rapid-majority", "rapid-converged"])
     if report["outage"] == "power-cycle":
         expected.insert(1, "await-down")
         expected.insert(4, "await-up")
@@ -582,6 +631,47 @@ def verify(report, records):
             and original["restored_index"] == index == original["index"]
             and original["startup"] == [f"Studio voter {a} recovered at committed index {index}"],
             "former leader failed to recover the new majority's checkpoint")
+    if rapid:
+        verify_rapid(phases, records)
+
+
+def verify_rapid(phases, records):
+    previous = phases["converged"]
+    joined, pair, final = (phases[k] for k in ("rapid-rejoined", "rapid-majority", "rapid-converged"))
+    group = {"1", "2", "3"}
+    old, leader, third = str(previous["leader"]), str(joined["leader"]), str(pair["offline"])
+    require({old, leader, third} == group and joined["former_leader"] == previous["leader"]
+            and pair["leader"] == final["leader"] == joined["leader"] and str(final["returned"]) == third
+            and joined["kill_status"] != 0 and pair["kill_status"] != 0
+            and 0 <= joined["launch_ms"] <= joined["elapsed_ms"], "missing immediate restart")
+    before = previous["checkpoints"]
+    first = joined["checkpoints"][old]
+    live = pair["checkpoints"][leader]
+    require(first["index"] > before[old]["index"] and live["index"] >= first["index"]+2,
+            "missing new term or reservation round trip")
+    require(pair["audits"][leader] == final["audits"][leader],
+            "verified checkpoint changed during the last rejoin")
+    for phase, members, target in [(joined, group, first), (pair, group-{third}, live), (final, group, live)]:
+        require(set(phase["checkpoints"]) == set(phase["audits"]) == members, "wrong rapid-rejoin quorum")
+        fingerprints = {receipt["projection_blake3"] for receipt in phase["audits"].values()}
+        require(len(fingerprints) == 1 and re.fullmatch(r"[a-f0-9]{64}", next(iter(fingerprints))),
+                "mismatched verified project digests")
+        for i, snap in phase["checkpoints"].items():
+            receipt = phase["audits"][i]
+            require(receipt["index"] == snap["index"] and receipt["live"] == snap["live"]
+                    and receipt["actions"] == len(records) and receipt["tip"] == records[-1]["hash"]
+                    and receipt["signer"] == records[0]["signer"], "invalid verified DAG receipt")
+            installed = i == old or (i == third and phase is final)
+            require(snap["index"] == target["index"] and snap["projection"] == target["projection"]
+                    and snap["identity"] == before[i]["identity"] and snap["epoch"] == 1
+                    and snap["generation"] == before[i]["generation"] + int(installed)
+                    and snap["records"] == [r["hash"] for r in records] and snap["live"] == 2
+                    and snap["reservation"] is None, "rapid-rejoin projection or identity changed")
+            if installed:
+                index = first["index"] if i == old else live["index"]
+                require(snap["restored_index"] == index
+                        and snap["startup"] == [f"Studio voter {i} recovered at committed index {index}"],
+                        "wrong rapid-rejoin checkpoint")
 
 
 def save_report(directory, report, records):
@@ -607,6 +697,8 @@ def main():
     parser.add_argument("--raft-port", type=int, default=17440)
     parser.add_argument("--api-port", type=int, default=17441)
     parser.add_argument("--power-cycle", action="store_true", help="wait for external power-off/on marks")
+    parser.add_argument("--rapid-rejoin", action="store_true",
+                        help="also restart a killed leader immediately, before the next election")
     args = parser.parse_args()
     fixture = Path(__file__).resolve().parents[1] / "crates/aingle_raft/lab-records.json"
     records = json.loads(fixture.read_bytes())
@@ -616,6 +708,8 @@ def main():
         require((args.verify / "report.sha256").read_text().strip() == digest + "  report.json",
                 "report checksum mismatch")
         report = json.loads(payload)
+        if args.rapid_rejoin:
+            require(report["format"] == "aingle-studio-raft-lab-v3", "missing rapid-rejoin evidence")
         verify(report, records)
         check_signatures(report["records"], args.openssl)
         print(f"Verified {digest} ({report['topology']}, {report['outage']})")

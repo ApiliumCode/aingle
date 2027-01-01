@@ -272,6 +272,48 @@ async fn recovery(online: Option<Value>) {
         .await
         .unwrap();
         assert_eq!(restored["restored_index"], index);
+        let audit_url = format!("http://{}/api/v1/studio/raft/verify", ports[3 + c]);
+        let header = "x-aingle-studio-token";
+        for req in [
+            client.post(&audit_url),
+            client.post(&audit_url).header(header, "2".repeat(64)),
+            client
+                .post(&audit_url)
+                .header(header, &token)
+                .header(header, &token),
+        ] {
+            assert_eq!(
+                req.send().await.unwrap().status(),
+                reqwest::StatusCode::FORBIDDEN
+            );
+        }
+        assert_eq!(
+            client
+                .post(&audit_url)
+                .header(header, &token)
+                .body("{}")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let verified = client
+            .post(&audit_url)
+            .header(header, &token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(verified["tip"], head["tip"]);
+        assert_eq!(verified["index"], index);
+        assert_eq!(verified["signer"], signer);
+        assert_eq!(verified["actions"], 2);
+        assert_eq!(verified["live"], 1);
         if mode == "auto" {
             processes[c].kill().await.unwrap();
             let log = dir.join(format!("data{c}")).join("log");

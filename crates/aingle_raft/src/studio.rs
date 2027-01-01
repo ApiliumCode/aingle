@@ -955,6 +955,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_audit_requires_current_authenticated_checkpoint_and_valid_live_dag() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        let mut sm = durable(&log).await.unwrap();
+        assert!(sm.verify_checkpoint().await.is_err());
+        let last = revision(&genesis(), 1, true);
+        commit(&mut log, &mut sm, None).await;
+        commit(&mut log, &mut sm, Some(init(&last, 2))).await;
+        sm.checkpoint().await.unwrap();
+        commit(
+            &mut log,
+            &mut sm,
+            Some(json!({"op":"import","record":record(&last)})),
+        )
+        .await;
+        assert!(sm.verify_checkpoint().await.is_err(), "stale checkpoint");
+        sm.checkpoint().await.unwrap();
+        let verified = sm.verify_checkpoint().await.unwrap();
+        assert_eq!(verified["tip"], last.compute_hash().to_hex());
+        assert_eq!(verified["index"], 2);
+        assert_eq!(verified["actions"], 2);
+        assert_eq!(verified["live"], 1);
+        assert_eq!(verified["signer"], node().public_key_hex());
+        let guard = sm.persistence.as_ref().unwrap().publishing.lock().await;
+        assert_eq!(
+            sm.verify_checkpoint().await.unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(guard);
+        let path = dir.path().join("raft_studio_snapshot_0.json");
+        let original = std::fs::read(&path).unwrap();
+        assert_eq!(
+            verified["projection_blake3"],
+            blake3::hash(&original).to_hex().as_str()
+        );
+        std::fs::write(&path, &original[..original.len() - 1]).unwrap();
+        assert!(sm.verify_checkpoint().await.is_err());
+        std::fs::write(&path, original).unwrap();
+        assert_eq!(verified, sm.verify_checkpoint().await.unwrap());
+        sm.journal.write().await.live.clear();
+        assert!(
+            sm.verify_checkpoint().await.is_err(),
+            "divergent in-memory state"
+        );
+        // Even a freshly authenticated file cannot make invalid replay valid.
+        sm.build_snapshot().await.unwrap();
+        assert!(sm.verify_checkpoint().await.is_err(), "forged live set");
+    }
+
+    #[tokio::test]
     async fn checkpoints_reject_identity_changes_wrong_keys_stale_data_and_forgery() {
         use std::fs;
         let dir = tempfile::tempdir().unwrap();

@@ -86,10 +86,15 @@ catch up automatically from a leader that retains the needed log suffix.
   size cannot be transferred using this procedure.
 - A transfer needs a brief interval in which the sources capture the same
   committed index. Writes can proceed while the leader confirms its quorum
-  and while the image travels. Four attempts use separate challenges, a
+  and while the image travels. Each attempt uses a new challenge, a
   randomized 260–540 ms delay between attempts and a 60-second request
-  timeout. Transport errors, HTTP 503 and a nonmatching witness can trigger
-  retries. A bad witness cannot be distinguished from concurrent writes.
+  timeout. Strict mode makes up to four attempts. In `"auto"` mode a
+  supervisor can restart a failed leader immediately, while the two survivors
+  are still electing its successor. After four attempts the voter may schedule
+  retries for transport errors or HTTP 503 within a 9.6-second window measured
+  from the first request, up to 32 attempts in total. The final delay and
+  request can finish after the window. Four nonmatching witnesses stop either
+  mode. A bad witness cannot be distinguished from concurrent writes.
   Every retry discards both responses. A malformed or unauthenticated image,
   an oversized response or a failed validation stops startup. Sustained writes
   or an election can prevent agreement. Retry when load subsides. There is
@@ -100,6 +105,33 @@ catch up automatically from a leader that retains the needed log suffix.
   retrying. Never delete or reset the voter directory to force a transfer.
 - A lost voter still requires permanent fencing and the existing stopped-group
   replacement procedure. Generic Raft snapshot upload remains disabled.
+
+## Verify the published DAG of one voter
+
+After `POST /api/v1/studio/raft/checkpoint`, send an empty
+`POST /api/v1/studio/raft/verify` to that voter's **loopback API** with
+exactly one `x-aingle-studio-token` header. The cluster secret is not an API
+credential. Missing, duplicate or wrong tokens receive HTTP 403. A nonempty
+body receives HTTP 413. The response is marked `Cache-Control: no-store`.
+
+The verifier authenticates the checkpoint file with the local checkpoint key,
+compares the BLAKE3 digest of its complete typed projection with the applied
+state, replays the deterministic genesis, parent links, action hashes,
+signatures, user proofs and live triples, and rechecks the local committed and
+applied log IDs. It returns `index`, `tip`, `signer`, `actions`, `live` and
+`projection_blake3`. Compare the expected signer and DAG head with trusted
+state. Compare digests across voters at the same Raft index. A successful
+response verifies a local checkpoint. It does not confirm a quorum, grant
+leadership, attest to later commits or replace full WAL recovery at startup.
+Use the leader's `GET /api/v1/studio/raft/head` for a linearizable head read.
+
+Verification runs on a blocking worker, holding the single publication permit
+until replay finishes, even if the client disconnects. It reads one full
+checkpoint, clones the local projection and rebuilds the live set. Allow memory
+for those structures. A busy voter, stale, missing or corrupt checkpoint, empty
+DAG or concurrent commit gives HTTP 503. On a busy or advancing voter, wait for
+a quiet interval, checkpoint and retry. Investigate persistent failures before
+restarting. The verifier never repairs or replaces a file.
 
 Run the real loopback drills with
 `cargo test -j 2 -p aingle_cortex --test studio_raft_recovery live_quorum`.
@@ -170,6 +202,29 @@ For a local rehearsal, use
 `python3 scripts/studio-raft-lab.py --local /path/to/aingle-cortex --out ./raft-local`.
 It uses three processes on loopback with mutual TLS and ephemeral ports.
 The report labels this topology separately.
+
+### Immediate supervisor restart
+
+Add `--rapid-rejoin` to the local or three-host invocation to continue the
+standard drill with a second leader failure. Use a binary with the verification
+endpoint on all three voters. For example, from the repository root run
+
+```sh
+python3 scripts/studio-raft-lab.py --local /path/to/aingle-cortex --rapid-rejoin --out ./raft-rapid
+python3 scripts/studio-raft-lab.py --verify ./raft-rapid --rapid-rejoin
+```
+
+The controller kills the current leader and starts it once in `"auto"` mode
+before polling for a new leader. It checks full checkpoint agreement and
+native DAG verification, then stops the third voter. The new leader and
+recovered process must commit a reservation and a proof-authorized cancellation
+without changing the signed history. The third voter then rejoins automatically.
+Each of these three phases records verification on every participating voter.
+Version 3 reports require all eight audit results, matching projection digests,
+preserved voter identities, fresh WAL generations on the returning voters and a
+later committed index. Version 2 reports from the original drill remain
+verifiable without the additional flag. Timings include controller calls and
+polling. Process supervision still belongs to the host.
 
 ### Reading the evidence
 
