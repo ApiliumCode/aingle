@@ -48,15 +48,39 @@ async fn maintenance(op: &str, paths: [&Path; 3], success: bool) {
 
 #[tokio::test]
 async fn compact_replace_and_elect_with_pending_reservation() {
-    recovery(false).await;
+    recovery(None).await;
 }
 
 #[tokio::test]
 async fn live_quorum_transfers_signed_history_then_replicates_and_fails_over() {
-    recovery(true).await;
+    recovery(Some(json!(true))).await;
 }
 
-async fn recovery(online: bool) {
+#[tokio::test]
+async fn live_quorum_auto_installs_once_then_preserves_the_current_wal() {
+    recovery(Some(json!("auto"))).await;
+}
+
+async fn rejected_start(path: &Path, flag: &str, message: &str) {
+    let output = timeout(
+        Duration::from_secs(20),
+        Command::new(BIN)
+            .arg(flag)
+            .arg(path)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("startup should have failed closed")
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains(message),
+        "{stderr}"
+    );
+}
+
+async fn recovery(online: Option<Value>) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
     let token = "1".repeat(64);
@@ -138,7 +162,7 @@ async fn recovery(online: bool) {
             .await
             .ok()
     };
-    if online {
+    if online.is_some() {
         // Establish a real, committed local membership before going offline.
         timeout(Duration::from_secs(20), async {
             while checkpoint_status(c).await.is_none() {
@@ -210,11 +234,29 @@ async fn recovery(online: bool) {
             .unwrap();
     }
     assert_eq!(head["reservation"], reservation);
-    if online {
+    if let Some(mode) = online {
         let index = checkpoint_status(a).await.unwrap()["index"].clone();
         let original = fs::read_to_string(&configs[c]).unwrap();
         let mut settings: Value = serde_json::from_str(&original).unwrap();
-        settings["online_catch_up"] = json!(true);
+        settings["online_catch_up"] = mode.clone();
+        if mode == "auto" {
+            let missing = dir.join("lost-voter");
+            let mut lost = settings.clone();
+            lost["wal_dir"] = json!(missing);
+            private(&configs[c], &lost.to_string());
+            rejected_start(
+                &configs[c],
+                "--studio-raft-init",
+                "requires an existing Studio voter",
+            )
+            .await;
+            rejected_start(&configs[c], "--studio-raft", "original data directory").await;
+            assert!(!missing.exists());
+            let mut other = settings.clone();
+            other["binding"] = json!("4".repeat(64));
+            private(&configs[c], &other.to_string());
+            rejected_start(&configs[c], "--studio-raft", "mismatched voter state").await;
+        }
         private(&configs[c], &settings.to_string());
         processes[c] = launch(c, false);
         assert_eq!(leader(vec![a]).await.2, head);
@@ -230,6 +272,38 @@ async fn recovery(online: bool) {
         .await
         .unwrap();
         assert_eq!(restored["restored_index"], index);
+        if mode == "auto" {
+            processes[c].kill().await.unwrap();
+            let log = dir.join(format!("data{c}")).join("log");
+            let manifest = log.join("raft_studio.json");
+            let before = fs::read(&manifest).unwrap();
+            assert!(log.join("raft-generation-1").is_dir());
+            let mut strict = settings.clone();
+            strict["online_catch_up"] = json!(true);
+            private(&configs[c], &strict.to_string());
+            rejected_start(
+                &configs[c],
+                "--studio-raft",
+                "expected a newer Studio image",
+            )
+            .await;
+            private(&configs[c], &settings.to_string());
+            processes[c] = launch(c, false);
+            timeout(Duration::from_secs(20), async {
+                loop {
+                    assert!(processes[c].try_wait().unwrap().is_none());
+                    if let Some(result) = checkpoint_status(c).await {
+                        assert_eq!(result, restored);
+                        break;
+                    }
+                    sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(fs::read(manifest).unwrap(), before);
+            assert!(!log.join("raft-generation-2").exists());
+        }
         private(&configs[c], &original);
         // A rejected claim still appends a committed no-op. Check replication
         // from the original leader across the freshly installed boundary.
@@ -349,6 +423,12 @@ async fn recovery(online: bool) {
         assert_eq!(leader(vec![a, c]).await.2, released);
         for i in [a, c] {
             processes[i].kill().await.unwrap();
+        }
+        if mode == "auto" {
+            // Even a previously current voter must not start alone without
+            // fresh evidence from the live pair.
+            private(&configs[c], &settings.to_string());
+            rejected_start(&configs[c], "--studio-raft", "both live voters").await;
         }
         return;
     }
