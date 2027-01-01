@@ -7,6 +7,22 @@ with a current-term commit and working Raft connectivity. They keep serving
 reads and writes. The returning voter stays out of elections until it has
 verified its local state or durably published a newer image.
 
+## Preparing a private partition standby
+
+The token-protected loopback API exposes `GET /api/v1/studio/raft/mirror/head`
+and `GET /api/v1/studio/raft/mirror/records/{first}/{last}` on all voters.
+The head is wrapped in `applied`. The inclusive, one-based range returns up
+to 128 applied actions per page. These local reads can lag a majority.
+They provide input for a private projection only. Never serve a client,
+sign an edit or decide the outcome of a reservation from these responses.
+
+The Studio supervisor checks the project, signer, binding and signed parent
+chain, then compares the projection with a fresh majority-confirmed claim.
+The authenticated loopback child started with `AINGLE_STUDIO_WARM_PARTITION=1`
+accepts signed increments until its one-way promotion. Keep the child token
+private. Only the supervisor holds the authority to request promotion and
+must keep checking its epoch for the lifetime of the listener.
+
 ## Choosing a startup mode
 
 | `online_catch_up` | Behavior before participating in elections |

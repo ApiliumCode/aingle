@@ -101,6 +101,9 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
             .route("/api/v1/studio/check/action", post(recovery::check))
             .route("/api/v1/studio/verified-tip", get(verified_tip))
             .route("/api/v1/studio/check", post(check));
+        if std::env::var_os("AINGLE_STUDIO_WARM_PARTITION").is_some() {
+            routes = recovery::warm_routes(routes);
+        }
     }
     routes
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))

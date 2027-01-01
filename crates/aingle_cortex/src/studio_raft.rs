@@ -314,9 +314,32 @@ async fn records(State(v): State<Voter>, Param(first): Param<u64>) -> Reply<impl
         return Err(StatusCode::BAD_REQUEST);
     }
     v.confirm().await?;
+    local_records(&v, first, 128).await
+}
+
+// Loopback-only prefetch for an inert private projection. The state machine
+// contains applied entries, never uncommitted WAL records. This prefix may
+// lag behind a majority and MUST NOT be used to serve reads or claim a term.
+async fn mirror_head(State(v): State<Voter>) -> Json<Value> {
+    Json(serde_json::json!({ "applied": v.journal.head().await }))
+}
+
+async fn mirror_records(
+    State(v): State<Voter>,
+    Param((first, last)): Param<(u64, u64)>,
+) -> Reply<impl IntoResponse> {
+    if first == 0 || last < first {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    // Never return actions beyond the tip sampled by the standby, even
+    // when the next commit has already landed while the page was in flight.
+    local_records(&v, first, ((last - first).min(127) + 1) as usize).await
+}
+
+async fn local_records(v: &Voter, first: u64, limit: usize) -> Reply<impl IntoResponse> {
     let body = v
         .journal
-        .records(first, 128, MAX_COMMAND + 2)
+        .records(first, limit, MAX_COMMAND + 2)
         .await
         .map_err(|_| UNAVAILABLE)?;
     Ok((
@@ -767,6 +790,11 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
         .route("/api/v1/studio/raft/head", get(head))
         .route("/api/v1/studio/raft/record/{ordinal}", get(record))
         .route("/api/v1/studio/raft/records/{first}", get(records))
+        .route("/api/v1/studio/raft/mirror/head", get(mirror_head))
+        .route(
+            "/api/v1/studio/raft/mirror/records/{first}/{last}",
+            get(mirror_records),
+        )
         .route("/api/v1/studio/raft/checkpoint", post(checkpoint))
         .route(
             "/api/v1/studio/raft/verify",

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] - 0.18
 
+- Let private Studio standbys prefetch the local applied journal and verify signed increments before promotion. Authoritative Raft reads still require a majority.
+
 - Route signed RDF subject lookups to their owning partitions and verify the full response offline with [separate read credentials](crates/aingle_cortex/examples/shard_build/README.md).
 - Exercise voter recovery, writer failover and automatic rejoin over mutual TLS on three Linux hosts or an isolated container network.
 
