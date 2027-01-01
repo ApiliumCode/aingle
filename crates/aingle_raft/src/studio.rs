@@ -523,6 +523,34 @@ mod tests {
         dag.get(&dag.init_or_migrate(0).unwrap()).unwrap().unwrap()
     }
 
+    #[test]
+    fn lab_records_match_their_hashes_and_individual_signatures() {
+        let records: Vec<Arc<Record>> =
+            serde_json::from_str(include_str!("../lab-records.json")).unwrap();
+        assert_eq!(records.len(), 3);
+        let signer = node().public_key_hex();
+        let mut replay = Journal::default();
+        for (i, record) in records.iter().enumerate() {
+            assert_eq!(record.action.compute_hash().to_hex(), record.hash);
+            let key = record.verify_hash(&signer).unwrap();
+            if i == 0 {
+                assert!(record.action.is_genesis());
+                assert!(record.action.signature.is_none());
+                assert_eq!(record.hash, genesis().compute_hash().to_hex());
+                replay.records.push(record.clone());
+                replay.user_required = true;
+            } else {
+                assert!(key.verify(&record.action).unwrap());
+                let proof = UserProof::verify_action(&record.action, &key)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(proof.account, "lab-user");
+                replay.append(record.clone(), &signer).unwrap();
+            }
+        }
+        assert_eq!(replay.live.len(), 2);
+    }
+
     fn record(action: &DagAction) -> Value {
         json!({"format":"aingle-studio-action-v1","signer":node().public_key_hex(),
             "hash":action.compute_hash().to_hex(), "action":action})

@@ -109,3 +109,105 @@ stop the former leader, release with a proof, rejoin the former leader
 through ordinary WAL replication and restart the restored voter. The auto
 drill also checks a repeated startup without replacing the WAL, strict mode
 at equality, missing state, changed identity and unavailable peers.
+
+## Reproducible three-host drill
+
+Run `scripts/studio-raft-lab.py` from the repository root against **three
+disposable Linux hosts**. It starts its own processes in new directories,
+kills a follower, publishes a signed edit, recovers the follower, restarts
+it in auto mode, kills the original leader and publishes a second edit with
+the new quorum. It then recovers the former leader in auto mode from the
+new majority's later-term checkpoint. The two signed
+records in `crates/aingle_raft/lab-records.json` are public synthetic
+fixtures. Each contains a node signature and a proof from a fictitious user.
+Use these records only in a lab.
+
+Install the same Linux `aingle-cortex` binary with the `dag` feature at
+`/usr/local/bin/aingle-cortex` on all hosts, or pass `--remote-bin` with
+another absolute path. Provide Python 3.10 or later, distinct machine IDs,
+synchronized clocks and an unprivileged account with a writable persistent
+home directory. Allow TCP 17440 between the three voter IPs. The client API
+uses only 127.0.0.1:17441 on each host. Do not expose it or forward ports.
+Use `--raft-port` and `--api-port` to change those defaults.
+
+The controller needs Python 3.10 or later, OpenSSL 3 and OpenSSH with the
+three host keys already verified. Configure each SSH alias with its
+`HostName`, `User`, `IdentityFile` and `UserKnownHostsFile` in a dedicated
+SSH config. The controller disables agent use, forwarding and interactive
+prompts. The Raft addresses can differ from the SSH management addresses.
+The output directory must be new.
+
+```sh
+python3 scripts/studio-raft-lab.py --ssh-config ./lab.ssh \
+  --node lab1=10.4.0.11 --node lab2=10.4.0.12 --node lab3=10.4.0.13 \
+  --out ./raft-run
+python3 scripts/studio-raft-lab.py --verify ./raft-run
+```
+
+By default the interruption kills only the lab process. For a real reboot
+add `--power-cycle` and coordinate the following two pauses separately.
+The script makes no cloud API calls. Each pause times out after 15 minutes.
+
+1. When `raft-run/control.json` shows `"stage": "await-down"`, map `voter`
+   to the one-based order of the three `--node` arguments. Power off only
+   that machine. Once its stopped state is confirmed, create the empty file
+   `raft-run/down`. The script waits for the SSH session to end before it
+   issues the signed edit and leaves another reservation outstanding.
+2. Wait for `"stage": "await-up"`. Power the same host back on with the
+   original disk and addresses. Once SSH is ready, create `raft-run/up`.
+   The controller checks that the machine fingerprint and executable match
+   and that the boot ID changed. It starts the existing voter with
+   `"online_catch_up": "auto"`.
+
+The controller generates a temporary CA, separate leaf certificates and
+fresh credentials. It sends each host its own configuration over SSH.
+Normal completion stops the child processes and removes their private lab
+directories. After a lost session during a power cycle, check the interrupted
+host for `~/.aingle-raft-lab-<run>-<voter>` using the run ID in
+`control.json`. Treat any residual lab credentials as private.
+
+For a local rehearsal, use
+`python3 scripts/studio-raft-lab.py --local /path/to/aingle-cortex --out ./raft-local`.
+It uses three processes on loopback with mutual TLS and ephemeral ports.
+The report labels this topology separately.
+
+### Reading the evidence
+
+`report.json` records UTC phases, binary and certificate fingerprints,
+negative authorization checks, per-voter committed checkpoint indices,
+SHA-256 digests of the serialized projections, signed records and WAL
+generations. Recovery durations include startup and polling through
+checkpoint agreement. The drill requires matching projections from the live
+pair while the follower is absent, exact recovery of the pending reservation,
+no second generation on the equal restart, HTTP 403 for publication without
+the marker and agreement across all three voters after the final write.
+
+The offline `--verify` command checks `report.sha256`, the phase and quorum
+invariants, the public fixtures and the node's Ed25519 signatures over the
+record hashes. Córtex checks the action hashes and user proofs during the
+live run. To independently recompute all three fixture hashes and check
+the two node signatures, two user proofs and the unsigned deterministic
+genesis with the Rust engine, run
+`cargo test --locked -j 3 -p aingle_raft --features dag --lib lab_records`.
+Keep the printed report digest in an independent log to detect
+replacement of both files. The report relies on trusted hosts and controller.
+It cannot independently attest to a provider power event or prove an SLA.
+
+### Rehearse on an isolated Docker network
+
+Use Python 3.11+, OpenSSL, a local Docker daemon, a Linux amd64 Córtex build
+and a trusted local image with Python 3, libssl and libsodium. Set the image
+and binary paths explicitly. The image provides the runtime libraries only.
+The runner checks the hash of the supplied executable on each voter.
+
+```sh
+python scripts/studio-raft-containers.py --image "$STUDIO_IMAGE" \
+  --binary "$LINUX_CORTEX" --out ./container-drill
+python scripts/studio-raft-lab.py --verify ./container-drill
+```
+
+This adapter runs three unprivileged containers on a temporary internal
+bridge with no published ports. It stops individual processes, keeps their
+data on tmpfs across restarts and removes the labeled lab containers and
+bridge at the end. The report identifies the shared host topology. Use the
+three-host procedure for independent kernel, disk and power failure tests.
