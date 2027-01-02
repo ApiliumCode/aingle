@@ -24,7 +24,7 @@ curve25519-dalek = { version = "5.1", features = ["serde", "rand_core"] }
 tari_bulletproofs_plus = { version = "0.5.4", optional = true }
 
 # Hashing
-sha2 = "0.10"
+sha2 = "0.11"
 blake3 = "1.8"
 
 # Randomness
