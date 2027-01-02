@@ -33,11 +33,13 @@ def worker():
     """Runs on each host over a private stdio channel. Own only our child and lab directory."""
     import hashlib
     import http.client
+    import ipaddress
     import json
     import os
     from pathlib import Path
     import re
     import shutil
+    import socket
     import ssl
     import subprocess
     import sys
@@ -137,14 +139,24 @@ def worker():
             return child.returncode
         if op == "unauthorized":
             host, port = config["members"][config["node_id"] - 1].split(":")
+            host, port = str(ipaddress.IPv4Address(host)), int(port)
             ctx = ssl.create_default_context(cafile=config["tls_ca"])
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_3
             ctx.set_alpn_protocols(["http/1.1"])
-            with socket_close(http.client.HTTPSConnection(host, int(port), context=ctx, timeout=5)) as rpc:
-                rpc.connect()
-                cert = hashlib.sha256(rpc.sock.getpeercert(binary_form=True)).hexdigest()
-                version = rpc.sock.version()
-                rpc.request("POST", "/internal/raft/studio-image", b"{}")
-                denied = rpc.getresponse().status
+            # Collect the peer evidence on the same verified TLS channel as the
+            # deliberately unauthenticated request. Never follow a redirect.
+            with socket.create_connection((host, port), timeout=5) as raw:
+                with ctx.wrap_socket(raw, server_hostname=host) as rpc:
+                    cert = hashlib.sha256(rpc.getpeercert(binary_form=True)).hexdigest()
+                    version = rpc.version()
+                    rpc.sendall(
+                        b"POST /internal/raft/studio-image HTTP/1.1\r\n"
+                        + f"Host: {host}:{port}\r\n".encode("ascii")
+                        + b"Content-Length: 2\r\nConnection: close\r\n\r\n{}"
+                    )
+                    with http.client.HTTPResponse(rpc, method="POST") as response:
+                        response.begin()
+                        denied = response.status
             with socket_close(http.client.HTTPConnection("127.0.0.1", config["api_port"], timeout=5)) as api:
                 api.request("GET", "/api/v1/studio/raft/head")
                 return dict(tls=version, cert=cert, rpc=denied, api=api.getresponse().status)
@@ -214,15 +226,14 @@ class Session:
         return cmd
 
     def __init__(self, alias, ssh_config):
-        self.p = subprocess.Popen(self.command(alias, ssh_config), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  text=True, encoding="utf-8")
+        self.p = subprocess.Popen(self.command(alias, ssh_config), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.answers = queue.Queue()
         threading.Thread(target=self.read, daemon=True).start()
         source = inspect.getsource(worker) + "\nworker()"
         self.send("exec(" + ascii(source) + ")")
 
     def send(self, line):
-        self.p.stdin.write(line + "\n")
+        self.p.stdin.write((line + "\n").encode("utf-8"))
         self.p.stdin.flush()
 
     def read(self):
