@@ -25,7 +25,7 @@ struct Input {
     catalog: DagActionDto,
     signer: String,
     pin: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "bounded::<_, _, MAX_PARTS>")]
     advances: Vec<Advance>,
     #[serde(flatten)]
     op: Operation,
@@ -35,7 +35,45 @@ struct Input {
 #[serde(deny_unknown_fields)]
 struct Advance {
     slot: usize,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_ACTIONS>")]
     actions: Vec<DagActionDto>,
+}
+
+// Bound both levels while decoding. A byte limit alone allows many small
+// objects to expand into a large in-memory vector before signature checks.
+fn bounded<'de, D, T, const LIMIT: usize>(decoder: D) -> std::result::Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Items<T, const N: usize>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>, const N: usize> serde::de::Visitor<'de> for Items<T, N> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(fmt, "at most {N} collection entries")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> std::result::Result<Vec<T>, A::Error> {
+            let mut items = Vec::new();
+            while items.len() < N {
+                let Some(item) = seq.next_element()? else {
+                    return Ok(items);
+                };
+                items.push(item);
+            }
+            if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                return Err(serde::de::Error::invalid_length(N + 1, &self));
+            }
+            Ok(items)
+        }
+    }
+
+    decoder.deserialize_seq(Items::<T, LIMIT>(std::marker::PhantomData))
 }
 
 #[derive(Deserialize)]
@@ -377,7 +415,20 @@ impl View {
 }
 
 fn prepare(cache: &mut Option<(blake3::Hash, View)>, body: &[u8]) -> Result<(Plan, Operation)> {
-    let input: Input = serde_json::from_slice(body).map_err(|_| invalid())?;
+    if body.len() > MAX_STUDIO_BODY || body.trim_ascii_start().first() != Some(&b'{') {
+        return Err(invalid());
+    }
+    let Json(input) = Json::<Input>::from_bytes(body).map_err(|_| invalid())?;
+    // Reject oversized aggregate histories before hashing or touching the cache.
+    if input
+        .advances
+        .iter()
+        .map(|a| a.actions.len())
+        .sum::<usize>()
+        > MAX_ACTIONS
+    {
+        return Err(invalid());
+    }
     let key = digest(&(&input.signer, &input.pin, &input.catalog, &input.advances))?;
     if cache.as_ref().is_none_or(|(last, _)| *last != key) {
         *cache = Some((key, View::verified(&input)?));
@@ -436,7 +487,6 @@ pub(super) async fn plan(
         .and_then(|v| v.split(';').next())
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
         || content.next().is_some()
-        || body.trim_ascii_start().first() != Some(&b'{')
     {
         return Err(invalid());
     }
@@ -448,4 +498,56 @@ pub(super) async fn plan(
         check_origin(state, &plan.parts[0].part, id, origin).await?;
     }
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(plan)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn request() -> Value {
+        json!({
+            "catalog": {
+                "hash": "", "parents": [], "author": "", "seq": 0, "timestamp": "",
+                "payload_type": "", "payload_summary": "", "signed": false,
+                "signature_status": "unsigned"
+            },
+            "signer": "", "pin": "", "op": "read", "position": 1, "limit": 1
+        })
+    }
+
+    #[test]
+    fn bound_suffixes_and_actions_during_decode() {
+        let mut body = request();
+        let suffix = json!({"slot": 0, "actions": [body["catalog"].clone()]});
+        body["advances"] = json!(vec![suffix.clone(); MAX_PARTS]);
+        assert!(Json::<Input>::from_bytes(&serde_json::to_vec(&body).unwrap()).is_ok());
+        body["advances"].as_array_mut().unwrap().push(suffix);
+        assert!(Json::<Input>::from_bytes(&serde_json::to_vec(&body).unwrap()).is_err());
+        body["advances"] =
+            json!([{"slot": 0, "actions": vec![body["catalog"].clone(); MAX_ACTIONS]}]);
+        assert!(Json::<Input>::from_bytes(&serde_json::to_vec(&body).unwrap()).is_ok());
+        let action = body["catalog"].clone();
+        body["advances"][0]["actions"]
+            .as_array_mut()
+            .unwrap()
+            .push(action);
+        assert!(Json::<Input>::from_bytes(&serde_json::to_vec(&body).unwrap()).is_err());
+    }
+
+    #[test]
+    fn invalid_envelopes_never_populate_the_verified_cache() {
+        let valid_shape = request().to_string();
+        let mut cache = None;
+        for body in [
+            "[]".to_string(),
+            format!("{valid_shape}{{}}"),
+            valid_shape.replace("\"read\"", "\"unknown\""),
+            valid_shape.replace("\"position\":1", "\"position\":1,\"position\":2"),
+            valid_shape,
+        ] {
+            assert!(prepare(&mut cache, body.as_bytes()).is_err());
+            assert!(cache.is_none());
+        }
+    }
 }

@@ -39,6 +39,7 @@ mod registry;
 pub(crate) mod temporal;
 
 const MAX_CHANGE: usize = 50_000;
+const MAX_STUDIO_BODY: usize = 32 * 1024 * 1024;
 const MAX_EDITABLE_FACTS: usize = GraphDB::MAX_STUDIO_FACTS;
 
 fn invalid() -> Error {
@@ -106,7 +107,7 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
         }
     }
     routes
-        .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(MAX_STUDIO_BODY))
         .layer(middleware::from_fn(move |request: Request, next: Next| {
             let allowed = request
                 .headers()
