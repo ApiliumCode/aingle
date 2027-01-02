@@ -61,6 +61,50 @@ impl GraphDB {
     /// Maximum live rows in a Studio workspace. History is never pruned to fit.
     pub const MAX_STUDIO_FACTS: usize = 10_000_000;
 
+    /// Fingerprint the persisted, sealed Studio journal under the writer's
+    /// read lock. A signed derived index can compare this with the exact bytes
+    /// it replayed. This does not replace checking the history or live set.
+    pub fn studio_journal_digest(
+        &self,
+        key: &DagVerifyingKey,
+        tip: DagActionHash,
+    ) -> Result<[u8; 32]> {
+        let dag = self
+            .dag_store
+            .as_ref()
+            .ok_or_else(|| storage("Missing DAG"))?;
+        if !dag.compact
+            || dag.tips()? != [tip]
+            || dag.backend.get(TIPS_KEY)?.as_deref() != Some(&tip.0[..])
+            || dag
+                .backend
+                .get(crate::backends::REVISION_SIGNER)?
+                .as_deref()
+                != Some(&key.as_bytes()[..])
+            || dag.backend.get(b"_user_required")?.as_deref() != Some(&[1][..])
+        {
+            return Err(storage("Unexpected Studio revision seal or tip"));
+        }
+        let mut hasher = blake3::Hasher::new_derive_key("AIngle Studio sealed journal v1");
+        let mut count = 0;
+        // The compact writer uses Sled's ordered scan. Include both keys and
+        // values, with explicit record boundaries, one borrowed batch at a time.
+        dag.backend.visit_prefix(ACTION_PREFIX, &mut |k, v| {
+            if k.len() != ACTION_PREFIX.len() + 32 {
+                return Err(storage("Malformed Studio action key"));
+            }
+            hasher.update(k);
+            hasher.update(&(v.len() as u64).to_be_bytes());
+            hasher.update(v);
+            count += 1;
+            Ok(())
+        })?;
+        if count != dag.action_count() {
+            return Err(storage("Unexpected Studio action count"));
+        }
+        Ok(*hasher.finalize().as_bytes())
+    }
+
     /// Bounded compatibility listing on the private Studio transport.
     /// The temporal endpoint provides revision-pinned pages in signed order.
     pub fn studio_page(
@@ -463,6 +507,26 @@ mod tests {
                 result => return result.unwrap(),
             }
         }
+    }
+
+    #[test]
+    fn sealed_journal_digest_checks_persisted_bytes_even_with_cached_tips() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut graph = GraphDB::studio_writer(dir.path().to_str().unwrap()).unwrap();
+        let tip = graph.dag_store().unwrap().init_or_migrate(0).unwrap();
+        let key = DagSigningKey::generate().verifying_key();
+        assert!(graph.studio_journal_digest(&key, tip).is_err());
+        graph.require_user_revisions(&key).unwrap();
+        let before = graph.studio_journal_digest(&key, tip).unwrap();
+        let (db, _) = graph.store.revision_parts().unwrap();
+        let raw = db.open_tree("dag").unwrap();
+        raw.insert(action_key(&tip.0), b"altered").unwrap();
+        assert_ne!(before, graph.studio_journal_digest(&key, tip).unwrap());
+        raw.remove(action_key(&tip.0)).unwrap();
+        assert!(graph.studio_journal_digest(&key, tip).is_err());
+        raw.insert(TIPS_KEY, &[1u8; 32]).unwrap();
+        assert_eq!(graph.dag_store().unwrap().tips().unwrap(), [tip]);
+        assert!(graph.studio_journal_digest(&key, tip).is_err());
     }
 
     #[test]

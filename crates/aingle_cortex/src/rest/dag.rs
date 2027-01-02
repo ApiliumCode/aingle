@@ -48,7 +48,7 @@ pub struct DagTipsResponse {
     pub count: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct DagActionDto {
     pub hash: String,
@@ -107,7 +107,7 @@ pub struct DagActionDto {
 /// It publishes the signature, the key, and — critically — the literal inputs to
 /// the hash, because the hash preimage is a byte concatenation that cannot be
 /// recovered from a re-encoded view of the action.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct ActionVerificationDto {
     /// Identifier of the canonical hashing/signing scheme (`aingle-dag-action-v1`).
@@ -152,7 +152,7 @@ pub struct ActionVerificationDto {
 ///
 /// Every field is the literal value that went into the digest. See
 /// `ActionVerificationDto::procedure` for the concatenation order.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct CanonicalActionDto {
     /// Parent action hashes, lowercase hex, in the order they were hashed.

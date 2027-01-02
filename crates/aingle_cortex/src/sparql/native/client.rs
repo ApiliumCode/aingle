@@ -100,6 +100,12 @@ impl IndexClient {
             .header("x-aingle-index-token", self.token.clone())
     }
 
+    pub(super) fn shard_lookup(&self) -> reqwest::RequestBuilder {
+        self.client
+            .post(format!("{}/shard-lookup", self.url))
+            .header("x-aingle-index-token", self.token.clone())
+    }
+
     /// Stream a TSV response only if its registration matches the pinned receipt.
     pub async fn select(&self, query: &str) -> Result<Response, String> {
         let response = self

@@ -24,10 +24,14 @@ Replace the nested `analysis` object with one of these examples.
 | --- | --- |
 | `{"algorithm":"pagerank","iterations":20,"limit":20}` | Uniform initial scores and teleportation, damping 0.85, and uniform redistribution of dangling mass. Returns the highest `ranks` by score with lexical ties. `residual` is the L1 distance between the last two iterates. |
 | `{"algorithm":"components","limit":20}` | Weak connectivity ignores direction. Each entry in `components` gives the least lexical vertex as `representative`, vertex count and directed edge count. |
+| `{"algorithm":"strong_components","limit":20}` | Within each strong component, every vertex can reach every other by a directed path. The response has `mode: "strong"`. Each entry in `components` gives its least lexical `representative`, `vertices`, internal directed `edges`, up to four lexical `members` and `membersTruncated`. Singleton components count even without a self-link. |
+| `{"algorithm":"degree","direction":"in","limit":20}` | Select `in`, `out` or `total` (default). Each entry in `ranks` has `node`, `inDegree`, `outDegree`, `totalDegree` and the selected count as `score`. Results sort by descending score and then ascending node name, including zero scores when they fit. |
 | `{"algorithm":"communities","iterations":20,"limit":20}` | Sequential label propagation on unique undirected neighbors. Self-links do not vote. Vertices update in lexical order, preferring the current label on a tie, then the least tied label. Returns `communities` with their least lexical member, size and internal directed edge count. Each entry samples up to four lexical `members` and reports `membersTruncated`. `iterations` reports actual passes. `converged` requires a pass without a change. |
 | `{"algorithm":"shortest_path","source":"urn:a","destination":"urn:d","max_hops":16}` | Directed unweighted breadth-first search, with lexical vertex sequences breaking ties. `found` includes the hop `distance` and ordered `steps`. A known vertex reaches itself in zero hops. `depth_limit` means unvisited neighbors remained at the frontier. `unknown_vertex` and `unreachable` are distinct. |
 
-Groups sort by decreasing size, then by representative. Both group operations report `total`. Check `truncated` on rankings and group lists before interpreting the visible subset. Community assignments are heuristic and depend on graph structure and lexical order. The graph library also returns a representative per vertex.
+Groups sort by decreasing size, then by representative. All group operations report `total`. Check `truncated` on rankings and group lists before interpreting the visible subset. Community assignments are heuristic and depend on graph structure and lexical order. The graph library also returns a representative per vertex.
+
+For example, with arcs A → B, B → A and B → C, the weak component contains all three vertices. The strong components are {A, B} and {C}, with two and zero internal arcs. B still has an outgoing degree of two because the link to C counts for degree. A self-link contributes one to each direction and two to the total. Parallel assertions for the same ordered pair contribute only once per direction.
 
 Each step contains the RDF subject, predicate and node object, the fact `id` and insertion `origin`. Verify its signed action and subsequent liveness using the [Studio archive and history protocol](studio-projection.md). To compare two revisions, keep the same verified base and predicate selection and change only the target.
 
@@ -36,6 +40,8 @@ Each step contains the RDF subject, predicate and node object, the fact `id` and
 Use 1–16 distinct predicates. Node and predicate names must fit 1–1,024 UTF-8 bytes. Defaults are 20 results, 20 iterations and 16 hops. The accepted ranges are 1–128 results, 1–100 iterations and 1–64 hops. Invalid input or an unverified target fails the request.
 
 A projection accepts at most 20 million historical insertions through the selected revision, 10 million selected assertions, 2 million distinct vertices and 128 MiB of distinct vertex names. Iterative jobs require `(vertices + edges) × requested iterations ≤ 256,000,000`. An over-budget projection returns HTTP 422 without a partial answer. The writer serializes analytics with other temporal reads. Numerical work runs on a blocking worker, allowing ordinary signed edits to proceed.
+
+Strong components use an iterative Tarjan traversal. Both strong components and degree counts take linear time in the projected vertices and arcs, with auxiliary space linear in the vertices. Neither accepts `iterations`. Their `limit` bounds the returned rows, while the calculation uses the whole selected projection.
 
 ## Reproduce the graph benchmark
 

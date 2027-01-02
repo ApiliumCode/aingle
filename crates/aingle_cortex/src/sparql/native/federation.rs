@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, io};
 
 mod coordinator;
+pub(super) mod lookup;
 pub use coordinator::command;
 
 const MAX_WIDTH: usize = 16;

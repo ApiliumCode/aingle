@@ -22,7 +22,7 @@ pub(super) struct Persistence {
     pub(super) log: Arc<CortexLogStore>,
     key: [u8; 32],
     restored: Option<u64>,
-    publishing: tokio::sync::Mutex<()>,
+    pub(super) publishing: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -157,6 +157,74 @@ impl StudioStateMachine {
             .ok_or(io::ErrorKind::Unsupported)?;
         self.checkpoint_if_due(1).await?;
         Ok(p.log.checkpoint_index().await)
+    }
+
+    /// Authenticate a published local checkpoint and replay the signed DAG
+    /// against its live set. This observer never writes, waits for a new
+    /// checkpoint, runs a quorum read, or treats a follower as authoritative.
+    pub async fn verify_checkpoint(self: &Arc<Self>) -> io::Result<Value> {
+        let p = self
+            .persistence
+            .as_ref()
+            .ok_or(io::ErrorKind::Unsupported)?;
+        // Do not queue arbitrarily many full replays. The worker keeps this
+        // permit even when the requesting client disconnects mid-audit.
+        let guard = p
+            .publishing
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| io::ErrorKind::WouldBlock)?;
+        let sm = self.clone();
+        let (id, receipt) = spawn_blocking(move || {
+            let _guard = guard;
+            let p = sm.persistence.as_ref().ok_or(io::ErrorKind::Unsupported)?;
+            let (meta, bytes) = p
+                .log
+                .load_checkpoint(&p.key)?
+                .ok_or_else(|| invalid("missing Studio checkpoint"))?;
+            let journal = sm.journal.blocking_read().clone();
+            let id = journal
+                .applied
+                .ok_or_else(|| invalid("uninitialized Studio voter"))?;
+            if journal.records.is_empty()
+                || meta.last_log_id != Some(id)
+                || meta.last_membership != journal.membership
+            {
+                return Err(invalid("stale Studio checkpoint"));
+            }
+            let view = Projection {
+                version: 1,
+                project: sm.project.clone(),
+                signer: sm.signer.clone(),
+                binding: sm.binding.clone(),
+                journal,
+            };
+            // Authenticate stored bytes first, then compare the entire typed
+            // projection, including the owner's fence and any reservation.
+            let hash = blake3::hash(&bytes);
+            drop(bytes);
+            let mut observed = blake3::Hasher::new();
+            serde_json::to_writer(&mut observed, &view)?;
+            if observed.finalize() != hash {
+                return Err(invalid("Studio checkpoint differs from applied state"));
+            }
+            view.journal.validate_chain(&view.signer)?;
+            Ok((
+                id,
+                json!({
+                    "index":id.index, "signer":view.signer, "tip":view.journal.tip(),
+                    "actions":view.journal.records.len(), "live":view.journal.live.len(),
+                    "projection_blake3":hash.to_hex().as_str()
+                }),
+            ))
+        })
+        .await??;
+        if self.journal.read().await.applied != Some(id)
+            || p.log.clone().read_committed().await? != Some(id)
+        {
+            return Err(invalid("Studio voter advanced during verification"));
+        }
+        Ok(receipt)
     }
 
     /// The caller holds all voter directory locks and pins the same group

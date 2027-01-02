@@ -1,6 +1,6 @@
 [package]
 name = "aingle_graph"
-version = "0.11.4"
+version = "0.11.5"
 description = "Native GraphDB for AIngle - Semantic triple store with SPO indexes"
 license = "MPL-2.0"
 repository = "https://github.com/ApiliumCode/aingle"

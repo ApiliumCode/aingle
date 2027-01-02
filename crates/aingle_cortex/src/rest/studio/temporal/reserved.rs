@@ -15,7 +15,7 @@ impl Index {
         // Only a published, durable tip is supplied by the exclusive writer.
         // On first use after reopen, verify the entire chain from genesis.
         if let Err(error) = self.extend(graph, key, head) {
-            *self = Self::default();
+            self.reset();
             return Err(error);
         }
         Ok(())

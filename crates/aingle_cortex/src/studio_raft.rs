@@ -12,7 +12,8 @@ use aingle_raft::{
     log_store::CortexLogStore,
     network::{AppendReply, CortexNetworkFactory},
     studio::{
-        StateTransfer, StudioCommand, StudioStateMachine, TransferRequest, MAX_TRANSFER_BYTES,
+        StateTransfer, StudioCommand, StudioStateMachine, TransferOutcome, TransferRequest,
+        MAX_TRANSFER_BYTES,
     },
     CortexNode, CortexRequest, CortexTypeConfig,
 };
@@ -27,7 +28,9 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use openraft::{raft::ReadPolicy, EntryPayload, Membership, Raft, SnapshotPolicy};
+use openraft::{
+    raft::ReadPolicy, storage::RaftLogStorage, EntryPayload, Membership, Raft, SnapshotPolicy,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -48,6 +51,31 @@ type Reply<T> = Result<T, StatusCode>;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 const MAX_COMMAND: usize = 32 * 1024 * 1024;
 const MAX_APPEND: usize = 2 * MAX_COMMAND + 65536;
+const ELECTION_MAX_MS: u64 = 1600;
+
+// Keep the original JSON booleans. In particular, true must continue to
+// require a strictly newer checkpoint, even on a repeated restart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "Value")]
+enum CatchUp {
+    #[default]
+    Off,
+    Required,
+    Auto,
+}
+
+impl TryFrom<Value> for CatchUp {
+    type Error = &'static str;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value {
+            Value::Bool(false) => Ok(Self::Off),
+            Value::Bool(true) => Ok(Self::Required),
+            Value::String(s) if s == "auto" => Ok(Self::Auto),
+            _ => Err("online_catch_up must be false, true or \"auto\""),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,7 +90,7 @@ struct Settings {
     secret_file: PathBuf,
     wal_dir: PathBuf,
     #[serde(default)]
-    online_catch_up: bool,
+    online_catch_up: CatchUp,
     tls_ca: Option<String>,
     tls_cert: Option<String>,
     tls_key: Option<String>,
@@ -182,6 +210,20 @@ impl Settings {
         Ok(())
     }
 
+    fn check_identity(&self, auth: &str) -> Result<(), Failure> {
+        let wal = self.wal_dir.join("log");
+        let pin = wal.join("identity");
+        let identity = blake3::hash(format!("{}:{auth}", self.node_id).as_bytes()).to_hex();
+        if !wal.symlink_metadata()?.is_dir()
+            || !pin.symlink_metadata()?.is_file()
+            || fs::read(pin)? != identity.as_bytes()
+            || !wal.join("raft_studio.json").symlink_metadata()?.is_file()
+        {
+            return Err("Missing or mismatched voter state. Never re-enrol a lost voter".into());
+        }
+        Ok(())
+    }
+
     fn open(
         &self,
         enroll: bool,
@@ -197,7 +239,7 @@ impl Settings {
                 fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
             }
         }
-        if !dir.symlink_metadata()?.is_dir() {
+        if !dir.try_exists()? || !dir.symlink_metadata()?.is_dir() {
             return Err("The voter requires its original data directory".into());
         }
         let lock = File::options()
@@ -206,16 +248,14 @@ impl Settings {
             .write(true)
             .open(dir.join("voter.lock"))?;
         lock.try_lock()?;
-        let pin = dir.join("log").join("identity");
-        let identity = blake3::hash(format!("{}:{auth}", self.node_id).as_bytes()).to_hex();
         let wal = dir.join("log");
         if enroll {
             fs::create_dir(&wal)?;
             if !defer_pin {
                 self.publish_identity(auth)?;
             }
-        } else if fs::read(pin)? != identity.as_bytes() || !wal.join("raft_studio.json").is_file() {
-            return Err("Missing or mismatched voter state. Never re-enrol a lost voter".into());
+        } else {
+            self.check_identity(auth)?;
         }
         let store = Arc::new(CortexLogStore::open_studio(&wal)?);
         #[cfg(unix)]
@@ -274,9 +314,32 @@ async fn records(State(v): State<Voter>, Param(first): Param<u64>) -> Reply<impl
         return Err(StatusCode::BAD_REQUEST);
     }
     v.confirm().await?;
+    local_records(&v, first, 128).await
+}
+
+// Loopback-only prefetch for an inert private projection. The state machine
+// contains applied entries, never uncommitted WAL records. This prefix may
+// lag behind a majority and MUST NOT be used to serve reads or claim a term.
+async fn mirror_head(State(v): State<Voter>) -> Json<Value> {
+    Json(serde_json::json!({ "applied": v.journal.head().await }))
+}
+
+async fn mirror_records(
+    State(v): State<Voter>,
+    Param((first, last)): Param<(u64, u64)>,
+) -> Reply<impl IntoResponse> {
+    if first == 0 || last < first {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    // Never return actions beyond the tip sampled by the standby, even
+    // when the next commit has already landed while the page was in flight.
+    local_records(&v, first, ((last - first).min(127) + 1) as usize).await
+}
+
+async fn local_records(v: &Voter, first: u64, limit: usize) -> Reply<impl IntoResponse> {
     let body = v
         .journal
-        .records(first, 128, MAX_COMMAND + 2)
+        .records(first, limit, MAX_COMMAND + 2)
         .await
         .map_err(|_| UNAVAILABLE)?;
     Ok((
@@ -306,6 +369,20 @@ async fn maintain(journal: Arc<StudioStateMachine>) {
             eprintln!("Studio checkpoint unavailable. Retaining the previous recovery state.");
         }
     }
+}
+
+// Local, authenticated maintenance only. Never provide a stale checkpoint
+// as a substitute for missing quorum or a linearizable leader read.
+async fn verify(State(v): State<Voter>, _: Bytes) -> Reply<impl IntoResponse> {
+    let receipt = v
+        .journal
+        .verify_checkpoint()
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(receipt),
+    ))
 }
 
 // Keep the marker secret local. Only its digest crosses the Raft transport or
@@ -403,29 +480,39 @@ async fn fetch_image(
     url: &str,
     request: TransferRequest,
     limit: usize,
-) -> Option<Vec<u8>> {
-    let mut response = sender
+) -> Result<Option<Vec<u8>>, Failure> {
+    let Ok(mut response) = sender
         .post(url)
         .json(&request)
         .timeout(Duration::from_secs(60))
         .send()
         .await
-        .ok()?;
-    if response.status() != reqwest::StatusCode::OK
-        || response
-            .content_length()
-            .is_some_and(|len| len > limit as u64)
+    else {
+        return Ok(None);
+    };
+    if response.status() == UNAVAILABLE {
+        return Ok(None);
+    }
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(format!("Studio image request rejected ({})", response.status()).into());
+    }
+    if response
+        .content_length()
+        .is_some_and(|len| len > limit as u64)
     {
-        return None;
+        return Err("Oversized Studio transfer response".into());
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if chunk.len() > limit - bytes.len() {
-            return None;
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if chunk.len() <= limit - bytes.len() => {
+                bytes.extend_from_slice(&chunk)
+            }
+            Ok(Some(_)) => return Err("Oversized Studio transfer response".into()),
+            Ok(None) => return Ok(Some(bytes)),
+            Err(_) => return Ok(None),
         }
-        bytes.extend_from_slice(&chunk);
     }
-    Some(bytes)
 }
 
 async fn catch_up(
@@ -434,7 +521,7 @@ async fn catch_up(
     transfer: &StateTransfer,
     mut store: Arc<CortexLogStore>,
     mut journal: Arc<StudioStateMachine>,
-) -> Result<u64, Failure> {
+) -> Result<TransferOutcome, Failure> {
     // Replay the original committed suffix before comparing signed prefixes.
     // Keep the outer voter directory lock until the new generation is open.
     openraft::StorageHelper::new(&mut store, &mut journal)
@@ -457,33 +544,59 @@ async fn catch_up(
         .collect();
     // Concurrent writes may move one source ahead. Never combine attestations
     // across attempts, even if an earlier response verified individually.
-    for attempt in 0..4 {
+    // A supervisor can restart the old leader before the surviving pair has
+    // held its election. Four fast 503 responses used to exhaust all retries
+    // before even one full election timeout. Extend only the availability
+    // window in auto mode. Never retry more than four mismatched witnesses.
+    let until = tokio::time::Instant::now() + Duration::from_millis(6 * ELECTION_MAX_MS);
+    let mut mismatches = 0;
+    for attempt in 0..32 {
         if attempt != 0 {
+            if attempt >= 4
+                && (cfg.online_catch_up != CatchUp::Auto || tokio::time::Instant::now() >= until)
+            {
+                break;
+            }
             // Avoid repeatedly sampling at the same phase of a periodic
             // writer or the 250 ms heartbeat.
             tokio::time::sleep(Duration::from_millis(rand::random_range(260..=540))).await;
         }
         let nonce = rand::random();
         let [a, b] = transfer.requests(nonce);
-        let (Some(image), Some(witness)) = tokio::join!(
+        let (Some(image), Some(witness)) = tokio::try_join!(
             fetch_image(sender, &urls[0], a, MAX_TRANSFER_BYTES),
             fetch_image(sender, &urls[1], b, 32)
-        ) else {
+        )?
+        else {
             continue;
         };
-        if let Ok(verified) = transfer.verify(nonce, image, &witness) {
-            return Ok(verified.install(local).await?);
-        }
+        let verified = match transfer.verify(nonce, image, &witness) {
+            Ok(verified) => verified,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                mismatches += 1;
+                if mismatches >= 4 {
+                    break;
+                }
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        return match cfg.online_catch_up {
+            CatchUp::Auto => Ok(verified.reconcile(local).await?),
+            CatchUp::Required => Ok(TransferOutcome::Installed(verified.install(local).await?)),
+            CatchUp::Off => Err("Online catch-up disabled".into()),
+        };
     }
     Err("Studio catch-up requires matching authenticated responses from both live voters".into())
 }
 
 fn protect(router: Router, header: &'static str, key: String, tls: bool) -> Router {
     router.layer(from_fn(move |req: Request, next: Next| {
-        let authenticated = req
-            .headers()
-            .get(header)
+        let mut credentials = req.headers().get_all(header).iter();
+        let authenticated = credentials
+            .next()
             .is_some_and(|h| bool::from(h.as_bytes().ct_eq(key.as_bytes())))
+            && credentials.next().is_none()
             && (!tls
                 || req
                     .extensions()
@@ -593,7 +706,7 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
     let cfg: Settings = serde_json::from_slice(&fs::read(path)?)?;
     let peers = cfg.peers()?;
     let token = credential(&cfg.token_file)?;
-    if cfg.online_catch_up && enroll {
+    if cfg.online_catch_up != CatchUp::Off && enroll {
         return Err("Online catch-up requires an existing Studio voter".into());
     }
     let (transport, checkpoint_key, transfer) = cfg.transport(&token)?;
@@ -615,25 +728,43 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
         )
     };
     let mut journal = Arc::new(open_journal(&store).await?);
-    if cfg.online_catch_up {
-        let index = catch_up(&cfg, &sender, &transfer, store, journal).await?;
+    if cfg.online_catch_up != CatchUp::Off {
+        let outcome = catch_up(&cfg, &sender, &transfer, store, journal).await?;
+        cfg.check_identity(&auth)?;
         store = Arc::new(CortexLogStore::open_studio(&cfg.wal_dir.join("log"))?);
         store.validate_studio_membership(&membership).await?;
         journal = Arc::new(open_journal(&store).await?);
-        if journal.restored_index() != Some(index) {
-            return Err("Studio catch-up checkpoint did not reopen at the verified index".into());
+        match outcome {
+            TransferOutcome::Installed(index) => {
+                if journal.restored_index() != Some(index) {
+                    return Err(
+                        "Studio catch-up checkpoint did not reopen at the verified index".into(),
+                    );
+                }
+                eprintln!(
+                    "Studio voter {} recovered at committed index {index}",
+                    cfg.node_id
+                );
+            }
+            // The local checkpoint can be older than the verified commit.
+            // Normal Raft initialization replays its preserved WAL suffix.
+            TransferOutcome::Current(index) => {
+                if store.read_committed().await?.map(|id| id.index) != Some(index) {
+                    return Err("Studio WAL did not reopen at the verified commit".into());
+                }
+                eprintln!(
+                    "Studio voter {} already current at committed index {index}",
+                    cfg.node_id
+                );
+            }
         }
-        eprintln!(
-            "Studio voter {} recovered at committed index {index}",
-            cfg.node_id
-        );
     }
     let raft = Raft::new(
         cfg.node_id,
         Arc::new(openraft::Config {
             heartbeat_interval: 250,
             election_timeout_min: 900,
-            election_timeout_max: 1600,
+            election_timeout_max: ELECTION_MAX_MS,
             max_payload_entries: 1,
             // Local checkpoints accelerate replay. Keep the complete signed history.
             snapshot_policy: SnapshotPolicy::Never,
@@ -659,7 +790,16 @@ pub async fn serve(path: &Path, enroll: bool) -> Result<(), Failure> {
         .route("/api/v1/studio/raft/head", get(head))
         .route("/api/v1/studio/raft/record/{ordinal}", get(record))
         .route("/api/v1/studio/raft/records/{first}", get(records))
+        .route("/api/v1/studio/raft/mirror/head", get(mirror_head))
+        .route(
+            "/api/v1/studio/raft/mirror/records/{first}/{last}",
+            get(mirror_records),
+        )
         .route("/api/v1/studio/raft/checkpoint", post(checkpoint))
+        .route(
+            "/api/v1/studio/raft/verify",
+            post(verify).layer(DefaultBodyLimit::max(0)),
+        )
         .route("/api/v1/studio/raft/command", post(command))
         .layer(DefaultBodyLimit::max(MAX_COMMAND))
         .with_state(v.clone());
@@ -702,6 +842,30 @@ mod command_tests {
     use super::*;
     use axum::http::{HeaderMap, HeaderValue};
     use serde_json::json;
+
+    #[test]
+    fn catch_up_stays_opt_in_and_rejects_unknown_modes() {
+        assert_eq!(CatchUp::default(), CatchUp::Off);
+        for (setting, expected) in [
+            (json!(false), CatchUp::Off),
+            (json!(true), CatchUp::Required),
+            (json!("auto"), CatchUp::Auto),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<CatchUp>(setting).unwrap(),
+                expected
+            );
+        }
+        for bad in [
+            json!(null),
+            json!("true"),
+            json!("AUTO"),
+            json!(1),
+            json!({}),
+        ] {
+            assert!(serde_json::from_value::<CatchUp>(bad).is_err());
+        }
+    }
 
     fn command() -> Value {
         json!({

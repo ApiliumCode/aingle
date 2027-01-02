@@ -24,7 +24,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.iter().any(|a| {
         matches!(
             a.to_str(),
-            Some("--shard-revision" | "--shard-coordinator" | "--verify-shard-report")
+            Some(
+                "--shard-revision"
+                    | "--shard-coordinator"
+                    | "--verify-shard-report"
+                    | "--verify-shard-lookup"
+            )
         )
     }) {
         #[cfg(all(feature = "dag", feature = "sparql"))]
@@ -563,6 +568,8 @@ fn print_help() {
     println!("    --native-index DIR DIGEST  Signed read-only RDF projection (requires AINGLE_INDEX_TOKEN)");
     #[cfg(all(feature = "dag", feature = "sparql"))]
     println!("    --shard-revision CONFIG | --shard-coordinator CONFIG REVISION | --verify-shard-report CONFIG REVISION REPORT");
+    #[cfg(all(feature = "dag", feature = "sparql"))]
+    println!("    --verify-shard-lookup CONFIG REVISION QUERY REPORT");
     println!("    --rate-limit-rpm N   Per-client requests per minute (default: 100)");
     println!("    --flush-interval <S> Periodic flush interval in seconds (default: 300, 0=off)");
     println!("    --mcp                Serve MCP over stdio (requires --features mcp)");

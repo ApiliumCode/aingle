@@ -15,6 +15,8 @@ use futures::future::try_join_all;
 use std::{ffi::OsString, fs::File, io::Read, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, time::timeout};
 
+mod reads;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Member {
@@ -205,10 +207,31 @@ struct Coordinator {
     revision: String,
     clients: Vec<IndexClient>,
     token: blake3::Hash,
+    lookup_token: Option<blake3::Hash>,
     slots: Semaphore,
 }
 
 impl Coordinator {
+    fn authorize(
+        &self,
+        headers: &HeaderMap,
+        revision: &str,
+        token: blake3::Hash,
+    ) -> Result<(), StatusCode> {
+        let mut tokens = headers.get_all("x-aingle-shard-token").iter();
+        if tokens
+            .next()
+            .is_none_or(|v| blake3::hash(v.as_bytes()) != token)
+            || tokens.next().is_some()
+        {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        if revision != self.revision || headers.contains_key("x-aingle-revision") {
+            return Err(StatusCode::CONFLICT);
+        }
+        Ok(())
+    }
+
     async fn execute(&self, query: Query) -> Result<Report, String> {
         let mut report = Report {
             revision: self.revision.clone(),
@@ -248,17 +271,7 @@ async fn aggregate(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<impl IntoResponse, StatusCode> {
-    let mut tokens = headers.get_all("x-aingle-shard-token").iter();
-    if tokens
-        .next()
-        .is_none_or(|v| blake3::hash(v.as_bytes()) != state.token)
-        || tokens.next().is_some()
-    {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    if revision != state.revision || headers.contains_key("x-aingle-revision") {
-        return Err(StatusCode::CONFLICT);
-    }
+    state.authorize(&headers, &revision, state.token)?;
     let query = Query::parse(&headers, &body)?;
     let _permit = state
         .slots
@@ -280,11 +293,18 @@ fn token(name: &str) -> Result<String, String> {
 
 async fn serve(group: Group, revision: String) -> Result<(), Failure> {
     let secret = token("AINGLE_SHARD_TOKEN")?;
+    let lookup = std::env::var_os("AINGLE_SHARD_LOOKUP_TOKEN")
+        .map(|_| token("AINGLE_SHARD_LOOKUP_TOKEN"))
+        .transpose()?;
+    if lookup.as_ref() == Some(&secret) {
+        return Err("lookup and aggregate tokens must differ".into());
+    }
     let calls = group.members.iter().map(|m| {
         let secret = &secret;
+        let lookup = lookup.as_ref();
         async move {
             let bearer = token(&format!("AINGLE_SHARD_TOKEN_{}", m.slot))?;
-            if bearer == *secret {
+            if bearer == *secret || lookup == Some(&bearer) {
                 return Err("coordinator and worker tokens must differ".to_string());
             }
             let digest = blake3::Hash::from_hex(&m.digest).map_err(|_| "invalid digest")?;
@@ -299,10 +319,12 @@ async fn serve(group: Group, revision: String) -> Result<(), Failure> {
         revision,
         clients,
         token: blake3::hash(secret.as_bytes()),
+        lookup_token: lookup.map(|t| blake3::hash(t.as_bytes())),
         slots: Semaphore::new(2),
     });
     let router = Router::new()
         .route("/api/v1/shards/{revision}/aggregate", post(aggregate))
+        .route("/api/v1/shards/{revision}/lookup", post(reads::lookup))
         .layer(DefaultBodyLimit::max(MAX_QUERY_BYTES))
         .with_state(state);
     axum::serve(listener, router).await?;
@@ -325,6 +347,9 @@ pub async fn command(args: &[OsString]) -> Result<(), Failure> {
     let revision = group.revision()?;
     match (args[1].to_str(), args.len()) {
         (Some("--shard-revision"), 3) => println!("{revision}"),
+        (Some("--verify-shard-lookup"), 6) if args[3].to_str() == Some(&revision) => {
+            reads::verify(&group, &revision, &args[4], &args[5])?
+        }
         (Some("--shard-coordinator"), 4) if args[3].to_str() == Some(&revision) => {
             serve(group, revision).await?
         }

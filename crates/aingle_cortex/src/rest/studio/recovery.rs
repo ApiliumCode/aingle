@@ -127,12 +127,94 @@ pub(super) async fn restore(
     Ok(Json(record.hash))
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Report {
     pub(super) tip: String,
     signer: String,
     actions: usize,
     count: usize,
+}
+
+// Only the authenticated private partition child opts in. While passive,
+// exclude signing routes (including checkpoint signatures). Promotion and
+// suffix application serialize on the graph lock and the switch is one-way.
+type Active = Arc<std::sync::atomic::AtomicBool>;
+
+pub(super) fn warm_routes(routes: Router<AppState>) -> Router<AppState> {
+    let active = Active::default();
+    routes
+        .route("/api/v1/studio/standby/action", post(append))
+        .route("/api/v1/studio/standby/promote", post(promote))
+        .layer(Extension(active.clone()))
+        .layer(middleware::from_fn(move |request: Request, next: Next| {
+            let path = request.uri().path();
+            let allowed = active.load(std::sync::atomic::Ordering::Acquire)
+                || path.starts_with("/api/v1/dag/")
+                || matches!(
+                    path,
+                    "/api/v1/studio/recovery"
+                        | "/api/v1/studio/verified-tip"
+                        | "/api/v1/studio/temporal"
+                        | "/api/v1/studio/standby/action"
+                        | "/api/v1/studio/standby/promote"
+                );
+            async move {
+                if allowed {
+                    next.run(request).await
+                } else {
+                    StatusCode::FORBIDDEN.into_response()
+                }
+            }
+        }))
+}
+
+async fn append(
+    State(state): State<AppState>,
+    Extension(active): Extension<Active>,
+    Json(record): Json<Record>,
+) -> Result<Json<String>> {
+    let key = state.dag_verifying_key().ok_or_else(invalid)?;
+    let hash = record.verify(&key)?;
+    let mut graph = state.graph.write().await;
+    if active.load(std::sync::atomic::Ordering::Acquire)
+        || state.studio_standby.is_some()
+        || state.witness_group.is_some()
+        || state.dag_signing_key.is_none()
+        || record.action.is_genesis()
+        || graph
+            .commit_revision(&record.action, &key)
+            .map_err(|_| invalid())?
+            != hash
+    {
+        return Err(invalid());
+    }
+    Ok(Json(record.hash))
+}
+
+async fn promote(
+    State(state): State<AppState>,
+    Extension(active): Extension<Active>,
+    Json(expected): Json<Report>,
+) -> Result<Json<Report>> {
+    let key = state.dag_signing_key.as_ref().ok_or_else(invalid)?;
+    let graph = state.graph.read().await;
+    let dag = graph.dag_store().ok_or_else(invalid)?;
+    let tips = dag.tips()?;
+    // The sealed graph was fully verified on open. The only possible
+    // additions since then are atomic, signed commit_revision transactions.
+    if state.studio_standby.is_some()
+        || state.witness_group.is_some()
+        || tips.len() != 1
+        || tips[0].to_hex() != expected.tip
+        || key.public_key_hex() != expected.signer
+        || dag.action_count() != expected.actions
+        || graph.count() != expected.count
+        || active.swap(true, std::sync::atomic::Ordering::AcqRel)
+    {
+        return Err(invalid());
+    }
+    Ok(Json(expected))
 }
 
 pub(super) async fn report(State(state): State<AppState>) -> Result<Json<Report>> {
