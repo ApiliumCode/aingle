@@ -172,7 +172,7 @@ fi
             let commit = self.repo.find_commit(oid)?;
 
             // Extract decision references from commit message
-            let decision_ids = self.extract_decision_refs(commit.message().unwrap_or(""));
+            let decision_ids = Self::extract_decision_refs(commit.message().unwrap_or(""));
 
             let linked_commit = self.commit_to_linked(&commit, decision_ids)?;
             commits.push(linked_commit);
@@ -182,7 +182,7 @@ fi
     }
 
     /// Extract decision references from text (e.g., "ADR-001")
-    fn extract_decision_refs(&self, text: &str) -> Vec<String> {
+    fn extract_decision_refs(text: &str) -> Vec<String> {
         let re = regex::Regex::new(r"ADR-\d+").unwrap();
         re.find_iter(text)
             .map(|m| m.as_str().to_string())
@@ -264,7 +264,7 @@ fi
             let files_changed = self.get_changed_files(&commit)?;
 
             if files_changed.iter().any(|f| f.contains(file_path)) {
-                let decision_ids = self.extract_decision_refs(commit.message().unwrap_or(""));
+                let decision_ids = Self::extract_decision_refs(commit.message().unwrap_or(""));
                 let linked_commit = self.commit_to_linked(&commit, decision_ids)?;
                 commits.push(linked_commit);
             }
@@ -360,13 +360,8 @@ mod tests {
 
     #[test]
     fn test_extract_decision_refs() {
-        let git = GitIntegration {
-            repo: unsafe { std::mem::zeroed() }, // Mock
-            repo_path: PathBuf::new(),
-        };
-
         let text = "This commit implements ADR-001 and relates to ADR-042";
-        let refs = git.extract_decision_refs(text);
+        let refs = GitIntegration::extract_decision_refs(text);
 
         assert_eq!(refs.len(), 2);
         assert!(refs.contains(&"ADR-001".to_string()));

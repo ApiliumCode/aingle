@@ -23,11 +23,17 @@ fn invalid(msg: &str) -> io::Error {
 }
 fn map(path: impl AsRef<Path>) -> io::Result<Mmap> {
     let file = File::open(path)?;
-    if file.metadata()?.len() == 0 {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(invalid("expected a regular index file"));
+    }
+    if metadata.len() == 0 {
         return Err(invalid("empty index component"));
     }
     // SAFETY: the operator must keep the published directory immutable
     // for the lifetime of the mapping. The builder creates new files only.
+    // File-backed mappings require unsafe even for a read-only file.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe { Mmap::map(&file) }
 }
 struct Dictionary {

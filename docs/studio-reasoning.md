@@ -33,6 +33,8 @@ Use full IRIs in the graph. The compact names below identify rule labels in expl
 | `rdfs:` = `http://www.w3.org/2000/01/rdf-schema#` | `subClassOf` and `subPropertyOf` chain and propagate types and assertions. `domain` types a subject. `range` types a named object. |
 | `owl:` = `http://www.w3.org/2002/07/owl#` | `equivalentClass` and `equivalentProperty` give inclusions in both directions. `inverseOf`, `TransitiveProperty` and `SymmetricProperty` derive edges between named nodes. |
 
+For distinct named classes, inclusions in both directions also prove `owl:equivalentClass`. The same rule for mutual subproperties proves `owl:equivalentProperty`. These are the [OWL 2 RL schema rules](https://www.w3.org/TR/owl2-profiles/#Reasoning_in_OWL_2_RL_and_RDF_Graphs) `scm-eqc2` and `scm-eqp2`. Query the class or property itself to see both premises in the explanation. Either direction can follow from a chain within the depth and work limits. A type assertion or a literal cannot supply the reverse inclusion.
+
 This finite subset omits equality merging, existential witnesses and negation. The writer's [schema grants](studio-policy.md) apply to explicit declarations. An absent conclusion is no evidence of falsity.
 
 ## Bounds and coverage

@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 
 mod analytics;
 mod memory;
+mod pages;
 mod reasoning;
 mod reserved;
 
@@ -68,6 +69,8 @@ type Groups = BTreeMap<(Arc<str>, Arc<str>), Vec<(usize, usize)>>;
 
 #[derive(Default)]
 pub(crate) struct Index {
+    page_file: Option<PathBuf>,
+    snapshot: Option<pages::Snapshot>,
     hashes: Vec<String>,
     revisions: HashMap<String, usize>,
     seq: u64,
@@ -375,6 +378,9 @@ impl Index {
         key: &DagVerifyingKey,
         mut cursor: DagActionHash,
     ) -> Result<()> {
+        // A historical operation or an edit needs the complete journal.
+        // Release the compact head before allocating the full index.
+        self.snapshot = None;
         let dag = graph.dag_store().ok_or_else(invalid)?;
         let start = self.hashes.len();
         let mut suffix = Vec::new();
@@ -459,13 +465,7 @@ impl Index {
         offset: usize,
         limit: Option<usize>,
     ) -> Result<Value> {
-        if limit.is_none() && !offset.is_multiple_of(8) {
-            return Err(invalid());
-        }
-        let limit = limit.unwrap_or(8);
-        if !(1..=512).contains(&limit) {
-            return Err(invalid());
-        }
+        let limit = pages::limit(offset, limit)?;
         let empty = Ranks::default();
         let ranks = subject.map_or(&self.all, |s| self.subjects.get(s).unwrap_or(&empty));
         let total = ranks.prefix(ranks.slots.len(), rev);
@@ -477,13 +477,14 @@ impl Index {
                   "id":f.id.to_hex(),"origin":self.hashes[f.born]})
             })
             .collect::<Vec<_>>();
-        let summary = self.summaries[rev];
-        Ok(json!({
-            "target":self.hashes[rev],"ordinal":rev,"total":total,"offset":offset,
-            "next":(end<total).then_some(end),"rows":rows,"paged":true,
-            "maxEditableFacts":MAX_EDITABLE_FACTS, "archiveByAction":true,
-            "estimatedBytes":summary.bytes, "hasShapes":summary.shapes > 0
-        }))
+        Ok(pages::frame(
+            &self.hashes[rev],
+            rev,
+            total,
+            offset,
+            rows,
+            self.summaries[rev],
+        ))
     }
 
     // Resolve only the requested IDs and labels. Keep input order for the
@@ -780,16 +781,27 @@ pub(crate) async fn query(
     };
     let key = state.dag_verifying_key().ok_or_else(invalid)?;
     let mut index = cache.lock_owned().await;
-    let graph = state.graph.read().await;
+    let graph = state.graph.clone().read_owned().await;
     let tips = graph.dag_store().ok_or_else(invalid)?.tips()?;
     if tips.len() != 1 || tips[0].to_hex() != base {
         return Err(invalid());
     }
+    if index.page_file.is_some()
+        && index.hashes.is_empty()
+        && matches!(&input, Query::Frame { target, .. } if target == &base)
+    {
+        let signer = state.dag_signing_key.clone().ok_or_else(invalid)?;
+        let result =
+            tokio::task::spawn_blocking(move || index.head_frame(&graph, &signer, tips[0], input))
+                .await
+                .map_err(|_| Error::Internal("Studio page worker failed".into()))??;
+        return Ok(envelope(result, base, &key));
+    }
     if let Err(err) = index.extend(&graph, &key, tips[0]) {
-        *index = Index::default();
+        index.reset();
         return Err(err);
     }
-    let mut reply = match input {
+    let reply = match input {
         job @ (Query::Reason { .. } | Query::Analytics { .. }) => {
             // One projection per writer, including abandoned requests. Do
             // not hold the graph read lock over a long computation.
@@ -911,10 +923,14 @@ pub(crate) async fn query(
             )?
         }
     };
+    Ok(envelope(reply, base, &key))
+}
+
+fn envelope(mut reply: Value, base: String, key: &DagVerifyingKey) -> Json<Value> {
     reply["base"] = json!(base);
     reply["signer"] = json!(key.to_hex());
     reply["native"] = json!(true);
-    Ok(Json(reply))
+    Json(reply)
 }
 
 #[cfg(test)]

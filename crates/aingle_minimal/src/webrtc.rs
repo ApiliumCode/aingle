@@ -376,7 +376,6 @@ impl WebRtcServer {
                     urls: vec![turn.clone()],
                     username: self.config.turn_username.clone().unwrap_or_default(),
                     credential: self.config.turn_credential.clone().unwrap_or_default(),
-                    ..Default::default()
                 });
             }
 
@@ -623,7 +622,7 @@ impl WebRtcServer {
 /// Configuration for the WebSocket signaling server
 #[derive(Debug, Clone)]
 pub struct SignalingConfig {
-    /// Address to bind the signaling server
+    /// Cleartext listener. Bind to loopback behind a TLS proxy for remote peers.
     pub bind_addr: String,
     /// Maximum concurrent connections
     pub max_connections: usize,
@@ -636,7 +635,7 @@ pub struct SignalingConfig {
 impl Default for SignalingConfig {
     fn default() -> Self {
         Self {
-            bind_addr: "0.0.0.0:19080".to_string(),
+            bind_addr: "127.0.0.1:19080".to_string(),
             max_connections: 100,
             heartbeat_interval: Duration::from_secs(30),
             connection_timeout: Duration::from_secs(60),
@@ -997,7 +996,7 @@ pub struct SignalingClient {
 
 #[cfg(feature = "webrtc")]
 impl SignalingClient {
-    /// Create a new signaling client
+    /// Create a new signaling client. Remote servers must use WSS.
     pub fn new(server_url: &str, peer_id: &str) -> Self {
         Self {
             server_url: server_url.to_string(),
@@ -1008,15 +1007,46 @@ impl SignalingClient {
         }
     }
 
+    // Cleartext is limited to loopback. Resolve "localhost" locally rather
+    // than allowing a hosts-file override to redirect the signaling exchange.
+    fn validated_uri(url: &str) -> Result<async_tungstenite::tungstenite::http::Uri> {
+        use async_tungstenite::tungstenite::http::Uri;
+        let invalid = || Error::network("Use wss for signaling outside loopback".to_string());
+        let uri = url.parse::<Uri>().map_err(|_| invalid())?;
+        let host = uri.host().ok_or_else(invalid)?;
+        if uri.authority().is_some_and(|a| a.as_str().contains('@')) {
+            return Err(invalid());
+        }
+        match uri.scheme_str() {
+            Some("wss") => Ok(uri),
+            Some("ws") if host.eq_ignore_ascii_case("localhost") => {
+                let port = uri.port_u16().unwrap_or(80);
+                let mut parts = uri.into_parts();
+                parts.authority = Some(format!("127.0.0.1:{port}").parse().map_err(|_| invalid())?);
+                Uri::from_parts(parts).map_err(|_| invalid())
+            }
+            Some("ws")
+                if host
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback()) =>
+            {
+                Ok(uri)
+            }
+            _ => Err(invalid()),
+        }
+    }
+
     /// Connect to the signaling server
     pub async fn connect(&mut self) -> Result<()> {
         if self.connected {
             return Ok(());
         }
 
-        log::info!("Connecting to signaling server: {}", self.server_url);
+        let uri = Self::validated_uri(&self.server_url)?;
+        log::info!("Connecting to signaling server");
 
-        let (ws_stream, _) = async_tungstenite::smol::connect_async(&self.server_url)
+        let (ws_stream, _) = async_tungstenite::smol::connect_async(uri)
             .await
             .map_err(|e| Error::network(format!("Failed to connect to signaling server: {}", e)))?;
 
@@ -1123,11 +1153,36 @@ mod tests {
 
     #[cfg(feature = "webrtc")]
     #[test]
+    fn signaling_requires_tls_outside_loopback() {
+        let local = SignalingClient::validated_uri("ws://localhost:8800/signal?room=1").unwrap();
+        assert_eq!(local.host(), Some("127.0.0.1"));
+        assert_eq!(local.port_u16(), Some(8800));
+        assert_eq!(local.query(), Some("room=1"));
+        assert!(SignalingClient::validated_uri("wss://signal.example.org/ws").is_ok());
+        for (scheme, remote_allowed) in [("ws", false), ("wss", true), ("http", false)] {
+            for authority in [
+                "signal.example.org",
+                "192.0.2.1",
+                "[2001:db8::1]",
+                "user@localhost",
+            ] {
+                let url = format!("{scheme}://{authority}/signal");
+                assert_eq!(
+                    SignalingClient::validated_uri(&url).is_ok(),
+                    remote_allowed && !authority.contains('@'),
+                    "{url}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "webrtc")]
+    #[test]
     fn signaling_client_joins_and_receives_over_smol() {
         smol::block_on(smol::future::or(
             async {
                 let listener = smol::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let url = format!("ws://{}", listener.local_addr().unwrap());
+                let url = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
                 let server = smol::spawn(async move {
                     let (stream, _) = listener.accept().await.unwrap();
                     let mut ws = async_tungstenite::accept_async(stream).await.unwrap();
@@ -1239,7 +1294,7 @@ mod tests {
     #[test]
     fn test_signaling_config_default() {
         let config = SignalingConfig::default();
-        assert_eq!(config.bind_addr, "0.0.0.0:19080");
+        assert_eq!(config.bind_addr, "127.0.0.1:19080");
         assert_eq!(config.max_connections, 100);
         assert_eq!(config.heartbeat_interval, Duration::from_secs(30));
     }

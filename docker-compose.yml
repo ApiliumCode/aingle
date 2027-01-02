@@ -14,7 +14,7 @@ services:
     container_name: aingle-node
     restart: unless-stopped
     ports:
-      - "8888:8888"   # Admin API
+      - "127.0.0.1:8888:8888"   # Local admin API
       - "8889:8889"   # App API
       - "5353:5353/udp"  # mDNS
       - "5684:5684/udp"  # CoAP
@@ -48,7 +48,6 @@ services:
       - "3000:3000"   # Web UI
     environment:
       - RUST_LOG=info
-      - AINGLE_ADMIN_URL=ws://aingle:8888
     depends_on:
       - aingle
     networks:
@@ -71,7 +70,6 @@ services:
     environment:
       - RUST_LOG=info
       - CORTEX_PORT=19090
-      - AINGLE_ADMIN_URL=ws://aingle:8888
     depends_on:
       - aingle
     networks:

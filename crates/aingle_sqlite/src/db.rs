@@ -11,7 +11,6 @@ use ai_hash::SafHash;
 use aingle_zome_types::cell::CellId;
 use derive_more::Into;
 use futures::Future;
-use kitsune_p2p_types::bin_types::KitsuneSpace;
 use parking_lot::Mutex;
 use rusqlite::*;
 use shrinkwraprs::Shrinkwrap;
@@ -22,12 +21,6 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     task,
 };
-
-mod p2p_agent_store;
-pub use p2p_agent_store::*;
-
-mod p2p_metrics;
-pub use p2p_metrics::*;
 
 /// A read-only version of [DbWrite].
 /// This environment can only generate read-only transactions, never read-write.
@@ -175,10 +168,6 @@ pub enum DbKind {
     Conductor,
     /// Specifies the environment used to save wasm
     Wasm,
-    /// State of the p2p network (one per space).
-    P2pAgentStore(Arc<KitsuneSpace>),
-    /// Metrics for peers on p2p network (one per space).
-    P2pMetrics(Arc<KitsuneSpace>),
 }
 
 impl DbKind {
@@ -189,12 +178,6 @@ impl DbKind {
             DbKind::Cache(saf) => ["cache", &format!("cache-{}", saf)].iter().collect(),
             DbKind::Conductor => ["conductor", "conductor"].iter().collect(),
             DbKind::Wasm => ["wasm", "wasm"].iter().collect(),
-            DbKind::P2pAgentStore(space) => ["p2p", &format!("p2p_agent_store-{}", space)]
-                .iter()
-                .collect(),
-            DbKind::P2pMetrics(space) => {
-                ["p2p", &format!("p2p_metrics-{}", space)].iter().collect()
-            }
         };
         path.set_extension("sqlite3");
         path

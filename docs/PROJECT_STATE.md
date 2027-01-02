@@ -38,10 +38,9 @@
 | Componente | Archivo | LOC | Estado | Tests |
 |------------|---------|-----|--------|-------|
 | Minimal Node | `aingle_minimal/` | 5000+ | ✅ 100% | 45+ |
-| P2P Networking | `kitsune_p2p/` | 8000+ | ✅ 100% | 52+ |
+| P2P Networking | `aingle_quic/` y testigos libp2p de Córtex | — | Ver [configuración](../crates/aingle_cortex/WITNESSES.md) | — |
 | SQLite Storage | `aingle_sqlite/` | 3000+ | ✅ 100% | 38+ |
 | WebSocket | `aingle_websocket/` | 820 | ✅ 100% | 12+ |
-| State Management | `aingle_state/` | 1017 | ✅ 100% | 18+ |
 | Type Definitions | `aingle_types/` | 964 | ✅ 100% | 15+ |
 
 ### IoT Features (100% - Production Ready)
@@ -146,11 +145,9 @@
 ```
 aingle/crates/
 ├── Core
-│   ├── aingle/              # Main conductor
+│   ├── aingle/              # Adaptador Wasmer independiente
 │   ├── aingle_minimal/      # IoT node (CoAP, Gossip, SmartNode)
-│   ├── aingle_p2p/          # P2P networking
 │   ├── aingle_sqlite/       # Storage backend
-│   ├── aingle_state/        # State management
 │   ├── aingle_types/        # Type definitions
 │   └── aingle_websocket/    # WebSocket transport
 │
@@ -175,18 +172,11 @@ aingle/crates/
 │   ├── fixt/                # Testing framework
 │   └── test_utils/          # Test utilities
 │
-├── Networking (kitsune_p2p/)
-│   ├── kitsune_p2p/         # Main P2P
-│   ├── bootstrap/           # Bootstrap service
-│   ├── direct/              # Direct connections
-│   ├── mdns/                # mDNS discovery
-│   ├── proxy/               # Proxy service
-│   ├── quic/                # QUIC transport
-│   └── types/               # Network types
+├── Networking
+│   ├── aingle_quic/         # QUIC con TLS mutuo
+│   └── aingle_cortex/       # Testigos libp2p y federación
 │
 └── Utilities
-    ├── aingle_cascade/      # Cascade queries
-    ├── aingle_conductor_api/# Conductor API
     ├── aingle_keystore/     # Key management
     ├── aingle_util/         # General utilities
     ├── aingle_zome_types/   # Zome types
@@ -340,7 +330,7 @@ aingle/crates/
 | argon2min | github.com/ApiliumCode/argon2min | Publicado |
 | observability | github.com/ApiliumCode/observability | Publicado |
 | aingle-wasmer | github.com/ApiliumCode/aingle-wasmer | Activo |
-| bootstrap-aingle | github.com/ApiliumCode/bootstrap-aingle | Activo |
+| bootstrap-aingle | github.com/ApiliumCode/bootstrap-aingle | Retirado. Córtex utiliza [libp2p para sus testigos](../crates/aingle_cortex/WITNESSES.md#internet-groups-with-libp2p). |
 | ainglenix | github.com/ApiliumCode/ainglenix | Activo |
 
 ---

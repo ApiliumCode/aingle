@@ -541,12 +541,6 @@ mod tests {
     use crate::{KaneruAgent, Observation};
     use std::path::PathBuf;
 
-    fn temp_path(name: &str) -> PathBuf {
-        let mut path = std::env::temp_dir();
-        path.push(format!("kaneru_test_{}", name));
-        path
-    }
-
     #[test]
     fn test_save_and_load_kaneru_agent() {
         let mut agent = KaneruAgent::with_default_config();
@@ -557,7 +551,8 @@ mod tests {
             agent.step(obs);
         }
 
-        let path = temp_path("agent_save_load.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent_save_load.json");
 
         // Save
         agent.save_to_file(&path).unwrap();
@@ -569,9 +564,6 @@ mod tests {
             loaded_agent.get_statistics().total_steps,
             agent.get_statistics().total_steps
         );
-
-        // Cleanup
-        let _ = fs::remove_file(&path);
     }
 
     #[test]
@@ -579,16 +571,14 @@ mod tests {
         let agent = KaneruAgent::with_default_config();
 
         // Save with compact options
-        let path = temp_path("agent_compact.bin");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent_compact.bin");
         let options = PersistenceOptions::compact();
         agent.save_to_file_with_options(&path, &options).unwrap();
         assert!(path.exists());
 
         // Load with same options
         let _loaded = KaneruAgent::load_from_file_with_options(&path, &options).unwrap();
-
-        // Cleanup
-        let _ = fs::remove_file(&path);
     }
 
     #[test]
@@ -615,7 +605,8 @@ mod tests {
     fn test_learning_engine_persistence() {
         let engine = LearningEngine::new(LearningConfig::default());
 
-        let path = temp_path("learning_engine.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("learning_engine.json");
 
         // Save
         engine.save_to_file(&path).unwrap();
@@ -623,14 +614,12 @@ mod tests {
 
         // Load
         let _loaded_engine = LearningEngine::load_from_file(&path).unwrap();
-
-        // Cleanup
-        let _ = fs::remove_file(&path);
     }
 
     #[test]
     fn test_checkpoint_manager() {
-        let checkpoint_dir = temp_path("checkpoints");
+        let dir = tempfile::tempdir().unwrap();
+        let checkpoint_dir = dir.path().join("checkpoints");
         let mut manager = CheckpointManager::new(&checkpoint_dir, 3).with_interval(10);
 
         let agent = KaneruAgent::with_default_config();
@@ -645,14 +634,12 @@ mod tests {
         manager.save_checkpoint(&agent, 30).unwrap();
 
         assert!(checkpoint_dir.exists());
-
-        // Cleanup
-        let _ = fs::remove_dir_all(&checkpoint_dir);
     }
 
     #[test]
     fn test_checkpoint_cleanup() {
-        let checkpoint_dir = temp_path("checkpoints_cleanup");
+        let dir = tempfile::tempdir().unwrap();
+        let checkpoint_dir = dir.path().join("checkpoints_cleanup");
         let mut manager = CheckpointManager::new(&checkpoint_dir, 2).with_interval(1);
 
         let agent = KaneruAgent::with_default_config();
@@ -666,9 +653,6 @@ mod tests {
         // Should only have 2 checkpoints (max_checkpoints)
         let checkpoints = manager.list_checkpoints().unwrap();
         assert_eq!(checkpoints.len(), 2);
-
-        // Cleanup
-        let _ = fs::remove_dir_all(&checkpoint_dir);
     }
 
     #[test]

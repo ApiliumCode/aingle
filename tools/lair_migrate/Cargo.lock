@@ -53,6 +53,7 @@ version = "0.1.0"
 dependencies = [
  "aingle_keystore",
  "anyhow",
+ "clap",
  "dunce",
  "lair_keystore",
  "lair_keystore_api",
@@ -80,6 +81,7 @@ dependencies = [
  "rpassword",
  "serde",
  "serde_bytes",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "zeroize",

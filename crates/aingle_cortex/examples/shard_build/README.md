@@ -8,10 +8,12 @@ For `urn:p` and `urn:q`, a subject with two p values and three q values adds
 one matching subject and six solutions. Those totals are additive because
 each subject has one owner. Objects may appear on many workers.
 
-Only immutable, signed base indexes participate. The coordinator has a
-single read endpoint. There are no distributed writes, Studio overlays,
-cross-subject joins, global distinct-object counts or arbitrary SPARQL
-queries through this endpoint.
+Only immutable, signed base indexes participate. The coordinator also offers
+opt-in [subject lookups](#look-up-rdf-values-by-owner) with a separate token.
+Neither operation supports distributed writes, Studio overlays, cross-subject
+joins, global distinct-object counts or arbitrary SPARQL. A group revision
+pins a set of independently registered indexes. It provides no shared
+transaction boundary or guarantee that the sources refer to the same instant.
 
 ## Build and place the indexes
 
@@ -47,7 +49,8 @@ target/release/aingle-cortex --host 127.0.0.1 --port 19200 --db node-0/graph.sle
 
 Workers must bind on loopback. For remote hosts put each worker behind a
 trusted HTTPS proxy that forwards only the authenticated provenance GET
-and shard-counts POST paths. Plain HTTP is accepted only for loopback IPs.
+and shard-counts POST paths, plus shard-lookup POST if enabled below.
+Plain HTTP is accepted only for loopback IPs.
 The coordinator disables HTTP redirects and system proxies. Never expose
 the general node API through the shard proxy.
 
@@ -121,6 +124,58 @@ signed contribution at 8 KiB. Invalid requests, overflow, replayed or
 mismatched responses, timeouts and missing workers produce no partial totals.
 A lost worker must be restored with the pinned index and key or replaced
 under a newly approved group revision.
+
+## Look up RDF values by owner
+
+Set `AINGLE_INDEX_SHARD_LOOKUP=1` on each participating worker before mounting
+the index. Enable `POST /api/v1/indexes/DIGEST/shard-lookup` on its private
+proxy. Workers authenticate the same index credential they use for provenance.
+Keep that credential private to the coordinator. Set
+`AINGLE_SHARD_LOOKUP_TOKEN` on the coordinator to a new secret of 32–512
+visible ASCII characters. Startup rejects reuse of an index or aggregate
+token. The aggregate token alone cannot read rows.
+
+Save this request as `query.json`. Send its contents to
+`POST /api/v1/shards/REVISION/lookup` as `application/json` with the lookup
+secret in `x-aingle-shard-token`. Save the response as `lookup.json`.
+
+```json
+{
+  "subjects": ["urn:studio:plant", "urn:studio:station1"],
+  "predicates": ["urn:studio:contains", "urn:studio:reads"]
+}
+```
+
+The coordinator groups subjects by owner, sends one request per selected
+slot, and returns `parts` in ascending slot order. Within a part, each
+`rows` entry contains a requested `subject` and an array of `values` in
+predicate order. Every value list holds lexically sorted N-Triples terms.
+For example, `[[],["\"Temperature\""]]` means no containment link and one
+literal reading. An absent subject still gets a row of empty lists.
+Scope blank node labels to their partition. Treat saved reports as data
+with the same confidentiality requirements as the source indexes.
+
+```sh
+target/release/aingle-cortex --verify-shard-lookup group.json "$REVISION" query.json lookup.json
+```
+
+Verification reconstructs the owner list from the expected query. Each
+worker signs its local request and rows, a digest of the complete query,
+the group revision, a fresh shared nonce, the index digest and the signed
+registration hash. Verification checks the expected signer and registration
+for every required slot. Mixing two batches, omitting a slot or changing
+the query invalidates the report. Verification prints the checked response.
+An archived response attests only to the pinned indexes and can be verified
+again offline.
+
+Supply 1–16 distinct subject IRIs and 1–8 distinct predicate IRIs of at most
+512 UTF-8 bytes each, with a 16 KiB request limit. A batch uses up to four
+parallel worker requests within a single ten-second deadline. It shares
+the two-call coordinator limit with aggregates. Each owner may return up to
+256 objects and 32 KiB of object text, with a 64 KiB signed response limit.
+Overflow, invalid signatures and failures of required owners abort the
+entire batch. All workers must register at startup. After that, an offline
+worker has no effect on a lookup whose subjects all belong to other slots.
 
 ## Reproduce the local comparison
 

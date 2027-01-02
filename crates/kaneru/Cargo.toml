@@ -39,6 +39,7 @@ rand = { version = "0.9", default-features = false, features = ["std", "thread_r
 aingle_time = { version = "0.11.0", path = "../aingle_time" }
 
 [dev-dependencies]
+tempfile = "3"
 criterion = "0.5"
 
 [[bench]]

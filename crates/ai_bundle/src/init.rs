@@ -8,13 +8,18 @@ use aingle_types::prelude::{
     AppBundle, AppManifest, AppManifestCurrentBuilder, AppSlotManifest, SafBundle, SafManifest,
 };
 
-fn readline(prompt: Option<&str>) -> io::Result<Option<String>> {
+fn readline(prompt: Option<&str>, required: bool) -> io::Result<Option<String>> {
     let mut input = String::new();
     if let Some(prompt) = prompt {
         print!("{} ", prompt);
         io::stdout().flush()?;
     }
-    io::stdin().read_line(&mut input)?;
+    if io::stdin().read_line(&mut input)? == 0 && required {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "input closed while reading the bundle manifest",
+        ));
+    }
     let input = input.trim();
     Ok(if input.is_empty() {
         None
@@ -26,16 +31,16 @@ fn readline(prompt: Option<&str>) -> io::Result<Option<String>> {
 fn prompt_default<S: Into<String>>(prompt: &str, default: S) -> io::Result<String> {
     let default = default.into();
     let prompt = format!("{} ({})", prompt, default);
-    Ok(readline(Some(&prompt))?.unwrap_or(default))
+    Ok(readline(Some(&prompt), false)?.unwrap_or(default))
 }
 
 fn prompt_optional(prompt: &str) -> io::Result<Option<String>> {
-    readline(Some(prompt))
+    readline(Some(prompt), false)
 }
 
 fn prompt_required(prompt: &str) -> io::Result<String> {
     loop {
-        if let Some(line) = readline(Some(prompt))? {
+        if let Some(line) = readline(Some(prompt), true)? {
             return Ok(line);
         }
     }

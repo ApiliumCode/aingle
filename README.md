@@ -28,10 +28,13 @@
 ## Try your first graph
 
 **What does Station 1 measure?** Open the seven-statement sample bundled with
-AIngle Studio and Córtex. All you need is Docker with Linux containers.
+AIngle Studio and Córtex. Use Docker with Linux containers. The command below uses the
+published image once available. For a local build, check out the matching
+Studio sources beside this repository and run `docker compose -p studio018 up
+--build --pull never -d` from the Studio directory instead.
 
 ```sh
-docker run -d --name aingle-studio --init --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:mode=1777,size=64m -p 127.0.0.1:48188:48188 -v aingle-studio-data:/data apilium/aingle-studio:0.17.0
+docker run -d --name aingle-studio --init --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:mode=1777,size=64m -p 127.0.0.1:48188:48188 -v aingle-studio-data:/data apilium/aingle-studio:0.18.0
 ```
 
 Open [Studio on this computer](http://127.0.0.1:48188/) when the container is
@@ -369,8 +372,8 @@ certificates. QUIC identities are configured separately.
 ├────────────────────────────────────────────────────────────────────────┤
 │                         NETWORK LAYER                                   │
 │   ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌───────────┐ │
-│   │ Kitsune P2P  │  │    CoAP      │  │   Gossip     │  │   mDNS    │ │
-│   │   (QUIC)     │  │   (IoT)      │  │ (Optimized)  │  │ Discovery │ │
+│   │    libp2p    │  │    CoAP      │  │   Gossip     │  │   mDNS    │ │
+│   │  (witnesses) │  │   (IoT)      │  │ (Optimized)  │  │ Discovery │ │
 │   └──────────────┘  └──────────────┘  └──────────────┘  └───────────┘ │
 └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -384,10 +387,10 @@ certificates. QUIC identities are configured separately.
 For the visual walkthrough, [run Studio](#try-your-first-graph). For a native
 Córtex binary, build from the locked workspace or use the
 [release archives](https://github.com/ApiliumCode/aingle/releases).
-Córtex 0.17.0 supports signed Connect records and [revision-scoped agent memory and impact analysis](docs/studio-projection.md) with Studio 0.17.0.
+Córtex 0.18.0 supports signed Connect records and [revision-scoped agent memory and impact analysis](docs/studio-projection.md) with Studio 0.18.0.
 
-For the standalone Córtex 0.17.0 package, run
-`cargo install aingle_cortex --version 0.17.0 --locked`. The package
+Once the standalone Córtex 0.18.0 package is published, run
+`cargo install aingle_cortex --version 0.18.0 --locked`. The package
 includes the same default Internet witness transports as the source build.
 See the [transport inventory](crates/aingle_cortex/src/transport/UPSTREAM.md).
 
@@ -449,13 +452,20 @@ cargo doc --workspace --no-deps --open
 
 ## Platform Components
 
+Córtex runs independently of the retired 0.6 conductor, sandbox and HTTP
+peer directory. Use [witness enrollment](crates/aingle_cortex/WITNESSES.md)
+for signed receipts over libp2p. Direct QUIC peers and Raft initialization
+have their own settings. The [bundle CLI](crates/ai/README.md) retains
+local `app` and `saf` operations. No graph migration is needed for Córtex.
+
 ### Core
 
 | Component | Purpose |
 |-----------|---------|
-| `aingle` | Main conductor and runtime |
+| `aingle_cortex` | Graph API and [libp2p witness groups](crates/aingle_cortex/WITNESSES.md#internet-groups-with-libp2p) |
+| `crates/aingle` | Standalone Wasmer adapter for guest ABI tests |
 | `aingle_minimal` | Ultra-light IoT node (<1MB) |
-| `kitsune_p2p` | P2P networking (QUIC) |
+| `aingle_quic` | Mutual TLS for direct QUIC peers |
 | `aingle_sqlite` | Persistent storage |
 
 ### Intelligence
@@ -617,7 +627,7 @@ We welcome contributions from the community.
 
 Copyright © 2019-2026 Apilium Technologies OÜ
 
-AIngle Community 0.17.0 uses the [Mozilla Public License 2.0](LICENSE).
+AIngle Community 0.18.0 uses the [Mozilla Public License 2.0](LICENSE).
 You can run it in production, embed it in a commercial application or offer a hosted service at any revenue level.
 When distributing executables, tell recipients how to obtain the covered source files and your changes under the MPL.
 Independent files in a larger application can keep their own terms.

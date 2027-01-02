@@ -101,6 +101,60 @@ async fn reasoning_proofs_use_signed_premises_at_the_requested_revision() {
 }
 
 #[tokio::test]
+async fn mutual_subclasses_require_both_signed_directions_at_the_pinned_revision() {
+    let w = Writer::new();
+    let app = router(w.state.clone(), "test".into(), false);
+    let forward = edge("urn:a", SUBCLASS, "urn:b");
+    let reverse = edge("urn:b", SUBCLASS, "urn:a");
+    let support = [
+        temporal::identity(&forward).unwrap(),
+        temporal::identity(&reverse).unwrap(),
+    ];
+    let apply = |change| commit_with_files(&w.state, change, &w.registry, None);
+    let first = apply(w.signed_rows("alice", &w.user, vec![forward], &[]).await)
+        .await
+        .unwrap()
+        .0;
+    let second = apply(w.signed_rows("alice", &w.user, vec![reverse], &[]).await)
+        .await
+        .unwrap()
+        .0;
+    let head = apply(w.signed(&[], &[&support[1]]).await).await.unwrap().0;
+    let query = |target: &str| json!({"op":"reason","base":head,"target":target,"subject":"urn:a"});
+    let path = "studio/temporal";
+    for rev in [&first, &head] {
+        let (status, report) = studio_api(&app, path, Some(&query(rev))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(report["inferences"], json!([]));
+    }
+    let (status, report) = studio_api(&app, path, Some(&query(&second))).await;
+    assert_eq!(status, StatusCode::OK);
+    let equivalence = report["inferences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["predicate"] == EQUIVALENT_CLASS)
+        .unwrap();
+    assert_eq!(equivalence["object"], json!({"node":"urn:b"}));
+    assert_eq!(equivalence["rule"], "owl:equivalentClass");
+    assert_eq!(equivalence["depth"], 1);
+    assert_eq!(
+        equivalence["support"],
+        json!([support[0].to_hex(), support[1].to_hex()])
+    );
+    assert_eq!(equivalence["steps"][0]["premises"], equivalence["support"]);
+    assert_eq!(report["rows"][0]["origin"], first);
+    assert_eq!(report["rows"][1]["origin"], second);
+    let graph = w.state.graph.read().await;
+    assert_eq!(graph.count(), 1);
+    assert_eq!(graph.dag_store().unwrap().action_count(), 4);
+    assert!(graph
+        .get(&TripleId::from_hex(equivalence["id"].as_str().unwrap()).unwrap())
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
 async fn owl_declarations_require_schema_grants_but_instance_types_do_not() {
     let w = Writer::new();
     let mut policy =

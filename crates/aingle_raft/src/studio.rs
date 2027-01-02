@@ -7,7 +7,9 @@
 //! Keep all signed records and never accept a generic snapshot push.
 
 mod checkpoint;
-pub use checkpoint::transfer::{StateTransfer, TransferRequest, MAX_TRANSFER_BYTES};
+pub use checkpoint::transfer::{
+    StateTransfer, TransferOutcome, TransferRequest, MAX_TRANSFER_BYTES,
+};
 
 use crate::{CortexResponse, CortexTypeConfig as C};
 use aingle_graph::{
@@ -521,6 +523,34 @@ mod tests {
         dag.get(&dag.init_or_migrate(0).unwrap()).unwrap().unwrap()
     }
 
+    #[test]
+    fn lab_records_match_their_hashes_and_individual_signatures() {
+        let records: Vec<Arc<Record>> =
+            serde_json::from_str(include_str!("../lab-records.json")).unwrap();
+        assert_eq!(records.len(), 3);
+        let signer = node().public_key_hex();
+        let mut replay = Journal::default();
+        for (i, record) in records.iter().enumerate() {
+            assert_eq!(record.action.compute_hash().to_hex(), record.hash);
+            let key = record.verify_hash(&signer).unwrap();
+            if i == 0 {
+                assert!(record.action.is_genesis());
+                assert!(record.action.signature.is_none());
+                assert_eq!(record.hash, genesis().compute_hash().to_hex());
+                replay.records.push(record.clone());
+                replay.user_required = true;
+            } else {
+                assert!(key.verify(&record.action).unwrap());
+                let proof = UserProof::verify_action(&record.action, &key)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(proof.account, "lab-user");
+                replay.append(record.clone(), &signer).unwrap();
+            }
+        }
+        assert_eq!(replay.live.len(), 2);
+    }
+
     fn record(action: &DagAction) -> Value {
         json!({"format":"aingle-studio-action-v1","signer":node().public_key_hex(),
             "hash":action.compute_hash().to_hex(), "action":action})
@@ -925,6 +955,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_audit_requires_current_authenticated_checkpoint_and_valid_live_dag() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Arc::new(CortexLogStore::open_studio(dir.path()).unwrap());
+        let mut sm = durable(&log).await.unwrap();
+        assert!(sm.verify_checkpoint().await.is_err());
+        let last = revision(&genesis(), 1, true);
+        commit(&mut log, &mut sm, None).await;
+        commit(&mut log, &mut sm, Some(init(&last, 2))).await;
+        sm.checkpoint().await.unwrap();
+        commit(
+            &mut log,
+            &mut sm,
+            Some(json!({"op":"import","record":record(&last)})),
+        )
+        .await;
+        assert!(sm.verify_checkpoint().await.is_err(), "stale checkpoint");
+        sm.checkpoint().await.unwrap();
+        let verified = sm.verify_checkpoint().await.unwrap();
+        assert_eq!(verified["tip"], last.compute_hash().to_hex());
+        assert_eq!(verified["index"], 2);
+        assert_eq!(verified["actions"], 2);
+        assert_eq!(verified["live"], 1);
+        assert_eq!(verified["signer"], node().public_key_hex());
+        let guard = sm.persistence.as_ref().unwrap().publishing.lock().await;
+        assert_eq!(
+            sm.verify_checkpoint().await.unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(guard);
+        let path = dir.path().join("raft_studio_snapshot_0.json");
+        let original = std::fs::read(&path).unwrap();
+        assert_eq!(
+            verified["projection_blake3"],
+            blake3::hash(&original).to_hex().as_str()
+        );
+        std::fs::write(&path, &original[..original.len() - 1]).unwrap();
+        assert!(sm.verify_checkpoint().await.is_err());
+        std::fs::write(&path, original).unwrap();
+        assert_eq!(verified, sm.verify_checkpoint().await.unwrap());
+        sm.journal.write().await.live.clear();
+        assert!(
+            sm.verify_checkpoint().await.is_err(),
+            "divergent in-memory state"
+        );
+        // Even a freshly authenticated file cannot make invalid replay valid.
+        sm.build_snapshot().await.unwrap();
+        assert!(sm.verify_checkpoint().await.is_err(), "forged live set");
+    }
+
+    #[tokio::test]
     async fn checkpoints_reject_identity_changes_wrong_keys_stale_data_and_forgery() {
         use std::fs;
         let dir = tempfile::tempdir().unwrap();
@@ -1077,17 +1157,22 @@ mod tests {
     }
 
     async fn stopped(path: &std::path::Path, pending: bool) -> StudioStateMachine {
+        let last = if pending {
+            reserved("reserve")
+        } else {
+            claim()
+        };
+        stopped_with_last(path, last).await
+    }
+
+    async fn stopped_with_last(path: &std::path::Path, last: Value) -> StudioStateMachine {
         let (mut log, mut sm) = enrolled(path).await;
         let signed = revision(&genesis(), 1, true);
         for op in [
             init(&signed, 2),
             json!({"op":"import","record":record(&signed)}),
             claim(),
-            if pending {
-                reserved("reserve")
-            } else {
-                claim()
-            },
+            last,
         ] {
             commit(&mut log, &mut sm, Some(op)).await;
         }
@@ -1145,7 +1230,14 @@ mod tests {
         assert!(peer(2).verify(nonce, image.clone(), &witness).is_err());
         let mut modified = image.clone();
         modified[0] ^= 1;
-        assert!(target.verify(nonce, modified, &witness).is_err());
+        assert_eq!(
+            target
+                .verify(nonce, modified, &witness)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
         // Even genuine, identical images cannot replace the same log index.
         let stale = target.verify(nonce, image.clone(), &witness).unwrap();
         assert!(stale.install(divergent).await.is_err());
@@ -1157,6 +1249,79 @@ mod tests {
             .await
             .is_err());
         assert!(!dirs[1].path().join("raft-generation-1").exists());
+    }
+
+    #[tokio::test]
+    async fn automatic_transfer_requires_exact_projection_vote_and_tail_for_normal_start() {
+        let dirs = [(); 4].map(|_| tempfile::tempdir().unwrap());
+        let [a, b, c, d] = dirs.each_ref().map(|dir| dir.path());
+        let leader = stopped(a, true).await;
+        let follower = stopped(b, true).await;
+        let current = stopped(c, true).await;
+        // Same log ID, epoch, signer, records and owner, different reservation.
+        let mut other = reserved("reserve");
+        other["reservation"] = json!("c".repeat(64));
+        let divergent = stopped_with_last(d, other).await;
+        let key = rand::random();
+        let peer = |id| StateTransfer::new(id, key).unwrap();
+        let verify = async || {
+            let nonce = rand::random();
+            let [a, b] = peer(3).requests(nonce);
+            let image = peer(1)
+                .export(&leader, a, || async { Ok(()) })
+                .await
+                .unwrap();
+            let witness = peer(2)
+                .export(&follower, b, || async { Ok(()) })
+                .await
+                .unwrap();
+            peer(3).verify(nonce, image, &witness).unwrap()
+        };
+        let error = verify().await.reconcile(divergent).await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("state differs at the same committed index"));
+        assert!(!d.join("raft-generation-1").exists());
+        let manifest = c.join("raft_studio.json");
+        let before = std::fs::read(&manifest).unwrap();
+        assert_eq!(
+            verify().await.reconcile(current).await.unwrap(),
+            TransferOutcome::Current(4)
+        );
+        assert_eq!(std::fs::read(manifest).unwrap(), before);
+        assert!(!c.join("raft-generation-1").exists());
+
+        // A later committed no-op leaves the same signed graph and fence.
+        // Even so, a stale quorum image may never authorize startup.
+        let ahead = tempfile::tempdir().unwrap();
+        let mut local = Arc::new(stopped(ahead.path(), true).await);
+        let mut store = local.persistence.as_ref().unwrap().log.clone();
+        commit(&mut store, &mut local, Some(claim())).await;
+        drop(store);
+        let local = Arc::try_unwrap(local).ok().unwrap();
+        assert!(verify().await.reconcile(local).await.is_err());
+        assert!(!ahead.path().join("raft-generation-1").exists());
+
+        for newer_vote in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let local = stopped(dir.path(), true).await;
+            let mut store = local.persistence.as_ref().unwrap().log.clone();
+            if newer_vote {
+                store
+                    .save_vote(&openraft::alias::VoteOf::<C>::new(2, 3))
+                    .await
+                    .unwrap();
+            } else {
+                let id = openraft::LogId::new(CommittedLeaderId::new(1, 1), 5);
+                store
+                    .append([EntryOf::<C>::new_blank(id)], IOFlushed::noop())
+                    .await
+                    .unwrap();
+            }
+            drop(store);
+            assert!(verify().await.reconcile(local).await.is_err());
+            assert!(!dir.path().join("raft-generation-1").exists());
+        }
     }
 
     #[tokio::test]
@@ -1183,7 +1348,10 @@ mod tests {
             .export(&second, b, || async { Ok(()) })
             .await
             .unwrap();
-        assert!(peer(3).verify(nonce, before, &after).is_err());
+        assert_eq!(
+            peer(3).verify(nonce, before, &after).err().unwrap().kind(),
+            io::ErrorKind::WouldBlock
+        );
         assert!(!c.join("raft-generation-1").exists());
 
         let nonce = rand::random();
@@ -1207,7 +1375,10 @@ mod tests {
             .unwrap();
         assert!(peer(3).verify(nonce, image.clone(), &after).is_err());
         let verified = peer(3).verify(nonce, image, &witness).unwrap();
-        assert_eq!(verified.install(local).await.unwrap(), 5);
+        assert_eq!(
+            verified.reconcile(local).await.unwrap(),
+            TransferOutcome::Installed(5)
+        );
         let store = Arc::new(CortexLogStore::open_studio(c).unwrap());
         let restored = durable(&store).await.unwrap();
         assert_eq!(restored.head().await["reservation"], "b".repeat(64));

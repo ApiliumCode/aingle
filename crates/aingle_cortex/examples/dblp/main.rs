@@ -8,16 +8,31 @@ use snapshot::aggregate;
 mod baseline;
 mod build;
 
-use std::path::Path;
+use clap::Parser;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+enum Command {
+    Build {
+        dir: PathBuf,
+        archive: PathBuf,
+        lines: Option<usize>,
+    },
+    Baseline {
+        archive: PathBuf,
+        lines: usize,
+    },
+    Stats {
+        dir: PathBuf,
+    },
+    Explain {
+        query_dir: PathBuf,
+    },
+}
+
 fn main() {
-    let a: Vec<_> = std::env::args().collect();
-    if a.len() < 3 || (matches!(a[1].as_str(), "build" | "baseline") && a.len() < 4) {
-        eprintln!("Usage: dblp build DIR ARCHIVE [LINES] | baseline ARCHIVE LINES | stats DIR | explain QUERY_DIR");
-        std::process::exit(2);
-    }
-    let dir = Path::new(&a[2]);
-    match a[1].as_str() {
-        "explain" => {
+    match Command::parse() {
+        Command::Explain { query_dir: dir } => {
             let mut files: Vec<_> = std::fs::read_dir(dir)
                 .unwrap()
                 .map(|r| r.unwrap().path())
@@ -33,8 +48,8 @@ fn main() {
                 );
             }
         }
-        "stats" => {
-            let db = snapshot::Snapshot::open(dir).unwrap();
+        Command::Stats { dir } => {
+            let db = snapshot::Snapshot::open(&dir).unwrap();
             eprintln!("digest {}", db.digest);
             eprintln!("{} triples", db.count);
             for &p in db.columns.keys() {
@@ -49,13 +64,12 @@ fn main() {
                 );
             }
         }
-        "baseline" => baseline::run(dir, a[3].parse().unwrap()),
-        "build" => build::run(
+        Command::Baseline { archive, lines } => baseline::run(&archive, lines),
+        Command::Build {
             dir,
-            Path::new(&a[3]),
-            a.get(4).map(|s| s.parse().unwrap()).unwrap_or(usize::MAX),
-        ),
-        _ => panic!("unknown command"),
+            archive,
+            lines,
+        } => build::run(&dir, &archive, lines.unwrap_or(usize::MAX)),
     }
 }
 

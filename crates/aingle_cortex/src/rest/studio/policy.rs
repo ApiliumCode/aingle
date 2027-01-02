@@ -35,11 +35,70 @@ struct Binding {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Grant {
+    #[serde(default)]
+    effect: Effect,
+    #[serde(default)]
+    object: ObjectFilter,
     actions: Vec<Action>,
     subject_prefix: String,
     predicate: String,
     #[serde(default)]
     schema: bool,
+}
+
+// Missing fields have a distinct internal value. A version 2 policy must
+// never acquire an implicit allow or an unbounded destination by omission.
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Effect {
+    #[default]
+    #[serde(skip)]
+    Legacy,
+    Allow,
+    Deny,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ObjectFilter {
+    #[default]
+    #[serde(skip)]
+    Legacy,
+    Any,
+    Literal,
+    NodePrefix(String),
+}
+
+impl Grant {
+    fn valid_for(&self, version: u8) -> bool {
+        if version == 1 {
+            return self.effect == Effect::Legacy && matches!(self.object, ObjectFilter::Legacy);
+        }
+        self.effect != Effect::Legacy
+            && !(self.effect == Effect::Deny && self.schema)
+            && match &self.object {
+                ObjectFilter::Legacy => false,
+                ObjectFilter::Any | ObjectFilter::Literal => true,
+                ObjectFilter::NodePrefix(prefix) => valid_filter(prefix) && prefix != "*",
+            }
+    }
+
+    fn matches(
+        &self,
+        action: &Action,
+        subject: &str,
+        predicate: &str,
+        named: Option<&str>,
+    ) -> bool {
+        self.actions.contains(action)
+            && (self.subject_prefix == "*" || subject.starts_with(&self.subject_prefix))
+            && (self.predicate == "*" || predicate == self.predicate)
+            && match &self.object {
+                ObjectFilter::Legacy | ObjectFilter::Any => true,
+                ObjectFilter::Literal => named.is_none(),
+                ObjectFilter::NodePrefix(prefix) => named.is_some_and(|id| id.starts_with(prefix)),
+            }
+    }
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -50,7 +109,9 @@ pub(super) enum Action {
 }
 
 pub(super) struct Permissions {
-    grants: Vec<Grant>,
+    pub(super) fingerprint: blake3::Hash,
+    denies: Vec<Grant>,
+    allows: Vec<Grant>,
     schema_prefixes: Vec<String>,
 }
 
@@ -68,7 +129,7 @@ fn valid_filter(s: &str) -> bool {
 
 impl Policy {
     fn validate(&self) -> Result<()> {
-        if self.version != 1
+        if !matches!(self.version, 1 | 2)
             || self
                 .schema_prefixes
                 .iter()
@@ -81,7 +142,8 @@ impl Policy {
             if role.name.trim().is_empty()
                 || !names.insert(&role.name)
                 || role.grants.iter().any(|grant| {
-                    !valid_filter(&grant.subject_prefix)
+                    !grant.valid_for(self.version)
+                        || !valid_filter(&grant.subject_prefix)
                         || !valid_filter(&grant.predicate)
                         || !matches!(
                             grant.actions.as_slice(),
@@ -134,14 +196,16 @@ impl Permissions {
             .find(|b| b.account == actor.account && b.key == actor.key)
             .ok_or_else(denied)?;
         let names: HashSet<_> = binding.roles.into_iter().collect();
-        let grants = policy
+        let (denies, allows) = policy
             .roles
             .into_iter()
             .filter(|role| names.contains(&role.name))
             .flat_map(|role| role.grants)
-            .collect();
+            .partition(|grant| grant.effect == Effect::Deny);
         Ok(Self {
-            grants,
+            fingerprint: blake3::hash(&bytes),
+            denies,
+            allows,
             schema_prefixes: policy.schema_prefixes,
         })
     }
@@ -160,12 +224,14 @@ impl Permissions {
                 .schema_prefixes
                 .iter()
                 .any(|prefix| subject.starts_with(prefix) || predicate.starts_with(prefix));
-        if self.grants.iter().any(|grant| {
-            (!schema || grant.schema)
-                && grant.actions.contains(&action)
-                && (grant.subject_prefix == "*" || subject.starts_with(&grant.subject_prefix))
-                && (grant.predicate == "*" || predicate == grant.predicate)
-        }) {
+        // Denials also cover schema operations. No role ordering can bypass them.
+        let matches = |grant: &Grant| grant.matches(&action, subject, predicate, named_object);
+        if !self.denies.iter().any(matches)
+            && self
+                .allows
+                .iter()
+                .any(|grant| (!schema || grant.schema) && matches(grant))
+        {
             Ok(())
         } else {
             Err(denied())
