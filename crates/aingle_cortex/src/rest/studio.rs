@@ -30,6 +30,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod collection;
 mod events;
 pub(crate) mod ha;
 mod policy;
@@ -38,6 +39,7 @@ mod registry;
 pub(crate) mod temporal;
 
 const MAX_CHANGE: usize = 50_000;
+const MAX_STUDIO_BODY: usize = 32 * 1024 * 1024;
 const MAX_EDITABLE_FACTS: usize = GraphDB::MAX_STUDIO_FACTS;
 
 fn invalid() -> Error {
@@ -82,6 +84,10 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
         routes = routes
             .route("/api/v1/studio/ha", get(ha::status))
             .route(
+                "/api/v1/studio/collection/plan",
+                post(collection::plan).layer(axum::Extension(collection::Cache::default())),
+            )
+            .route(
                 "/api/v1/studio/temporal",
                 post(temporal::query).layer(axum::Extension(cache)),
             )
@@ -96,9 +102,12 @@ pub(crate) fn router(state: AppState, token: String, restore: bool) -> Router {
             .route("/api/v1/studio/check/action", post(recovery::check))
             .route("/api/v1/studio/verified-tip", get(verified_tip))
             .route("/api/v1/studio/check", post(check));
+        if std::env::var_os("AINGLE_STUDIO_WARM_PARTITION").is_some() {
+            routes = recovery::warm_routes(routes);
+        }
     }
     routes
-        .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(MAX_STUDIO_BODY))
         .layer(middleware::from_fn(move |request: Request, next: Next| {
             let allowed = request
                 .headers()
@@ -253,6 +262,16 @@ async fn commit_with_files(
         graph.commit_revision(&action, &key.verifying_key())?
     }
     .to_hex();
+    if let Some(policy) = &permissions {
+        // Only identify an authorized revision after signature verification
+        // and commit. Operators can match its signer through the signed DAG.
+        tracing::info!(
+            target: "aingle_cortex::studio_policy",
+            revision = %hash,
+            policy_blake3 = %policy.fingerprint,
+            "Studio revision committed"
+        );
+    }
     if let Some(group) = &state.witness_group {
         group.wake.notify_one();
     }

@@ -456,7 +456,7 @@ impl VizServer {
         log::info!("Starting AIngle Viz server on http://{}", addr);
         log::info!("  - Web UI:    http://{}/", addr);
         log::info!("  - API:       http://{}/api/dag", addr);
-        log::info!("  - WebSocket: ws://{}/ws/updates", addr);
+        log::info!("  - WebSocket: /ws/updates (WSS via HTTPS)");
 
         // Start server
         let listener = tokio::net::TcpListener::bind(addr)

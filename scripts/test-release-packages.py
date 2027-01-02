@@ -61,5 +61,40 @@ class ReleasePackages(unittest.TestCase):
                 check_dependency("aingle_raft", "0.13.0", dependency, packages)
 
 
+    def test_extract_only_regular_files_in_fresh_package(self):
+        import io
+        import tarfile
+        from tempfile import TemporaryDirectory
+        from check_cortex_package import unpack_crate
+
+        def archive(folder, names):
+            path = folder / "test.crate"
+            with tarfile.open(path, "w:gz") as tar:
+                for name in names:
+                    info = tarfile.TarInfo(name)
+                    if name.endswith("/link"):
+                        info.type = tarfile.SYMTYPE
+                        info.linkname = "../outside"
+                    else:
+                        info.size = 4
+                    tar.addfile(info, io.BytesIO(b"data"))
+            return path
+
+        with TemporaryDirectory() as work:
+            folder = Path(work)
+            first = "pkg/src/lib.rs"
+            for bad in ["elsewhere/file", "pkg/../outside", "pkg/link",
+                        "pkg/C:/outside", r"pkg/..\outside", "pkg//file", "/pkg/file",
+                        first, "pkg/SRC/lib.rs", "pkg/src", "pkg/aux.txt"]:
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    unpack_crate(archive(folder, [first, bad]), folder, "pkg")
+                self.assertFalse((folder / "pkg").exists())
+            valid = archive(folder, [first])
+            unpack_crate(valid, folder, "pkg")
+            self.assertEqual((folder / first).read_bytes(), b"data")
+            with self.assertRaises(FileExistsError):
+                unpack_crate(valid, folder, "pkg")
+
+
 if __name__ == "__main__":
     unittest.main()

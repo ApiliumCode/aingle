@@ -1,4 +1,4 @@
-// Copyright 2019-2026 Apilium Technologies OÜ. All rights reserved.
+// Copyright 2019-2026 Apilium Technologies OÃœ. All rights reserved.
 // SPDX-License-Identifier: MPL-2.0
 
 //! One coordinator and one, two or three independent native index processes.
@@ -24,11 +24,14 @@ use tokio::{
 const BIN: &str = env!("CARGO_BIN_EXE_aingle-cortex");
 const TOKEN: &str = "local-coordinator-0123456789abcdef0123456789";
 const INDEX: &str = "local-worker-0123456789abcdef0123456789";
+const LOOKUP: &str = "local-lookup-0123456789abcdef0123456789";
 
 fn process() -> Command {
     let mut cmd = Command::new(BIN);
     cmd.kill_on_drop(true)
         .stdout(Stdio::null())
+        .env_remove("AINGLE_SHARD_LOOKUP_TOKEN")
+        .env_remove("AINGLE_INDEX_SHARD_LOOKUP")
         .env("RAYON_NUM_THREADS", "2")
         .env("TOKIO_WORKER_THREADS", "2")
         .env("RUST_LOG", "error");
@@ -82,10 +85,16 @@ async fn ready(child: &mut Child, port: u16) {
     .unwrap()
 }
 
-async fn exercise(n: usize, iterations: usize, bits: usize) {
+async fn exercise(n: usize, iterations: usize, bits: usize, check_lookups: bool) {
     let root = tempfile::tempdir().unwrap();
     let input = root.path().join("input.nt");
     let expected = fixture(&input, n, bits);
+    if check_lookups {
+        let mut out = fs::OpenOptions::new().append(true).open(&input).unwrap();
+        for i in 0..257 {
+            writeln!(out, "<urn:broad> <urn:many> <urn:value{i}> .").unwrap();
+        }
+    }
     let client = Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(20))
@@ -123,6 +132,10 @@ async fn exercise(n: usize, iterations: usize, bits: usize) {
                 .arg(digest)
                 .env("AINGLE_INDEX_TOKEN", INDEX)
                 .env("AINGLE_INDEX_PARTITION", format!("{slot}/{width}"))
+                .env(
+                    "AINGLE_INDEX_SHARD_LOOKUP",
+                    if width > 1 { "1" } else { "0" },
+                )
                 .spawn()
                 .unwrap();
             ready(&mut worker, ports[slot]).await;
@@ -207,6 +220,9 @@ async fn exercise(n: usize, iterations: usize, bits: usize) {
         let mut cmd = process();
         for slot in 0..width {
             cmd.env(format!("AINGLE_SHARD_TOKEN_{slot}"), INDEX);
+        }
+        if width > 1 {
+            cmd.env("AINGLE_SHARD_LOOKUP_TOKEN", LOOKUP);
         }
         let mut coordinator = cmd
             .arg("--shard-coordinator")
@@ -351,7 +367,11 @@ async fn exercise(n: usize, iterations: usize, bits: usize) {
         }
         let paired = iterations as f64 / start.elapsed().as_secs_f64();
         eprintln!("workers={width} subjects={n} triples={total} requests_per_pass={iterations} median_ms={:.3} p95_ms={:.3} sequential_qps={:.2} paired_qps={:.2} solutions={}", latency[iterations/2],latency[(iterations*95).div_ceil(100)-1],rate,paired,expected["solutions"]);
-        workers[0].kill().await.unwrap();
+        if check_lookups {
+            lookup_then_stop_owner(&client, &dir, &revision, n, &mut workers[0]).await;
+        } else {
+            workers[0].kill().await.unwrap();
+        }
         let failed = request().send().await.unwrap();
         assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
         assert!(failed.bytes().await.unwrap().is_empty());
@@ -362,9 +382,225 @@ async fn exercise(n: usize, iterations: usize, bits: usize) {
     }
 }
 
+// The coordinator must keep serving healthy slots after the first owner stops.
+async fn lookup_then_stop_owner(
+    client: &Client,
+    dir: &Path,
+    revision: &str,
+    n: usize,
+    worker: &mut Child,
+) {
+    let config = dir.join("group.json");
+    let manifest: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    let members = manifest["members"].as_array().unwrap();
+    let width = members.len();
+    let worker_url = format!(
+        "{}/api/v1/indexes/{}/shard-lookup",
+        members[0]["origin"].as_str().unwrap(),
+        members[0]["digest"].as_str().unwrap()
+    );
+    let saved = dir.join("lookup-report.json");
+    let lookup = format!(
+        "http://{}/api/v1/shards/{revision}/lookup",
+        manifest["listen"].as_str().unwrap()
+    );
+    let scoped = |q: &Value| {
+        client
+            .post(&lookup)
+            .header("x-aingle-shard-token", LOOKUP)
+            .json(q)
+    };
+    let subjects = (0..width)
+        .map(|slot| {
+            (0..n)
+                .find(|s| {
+                    aingle_cortex::sparql::native::federation::partition(
+                        &format!("<urn:s{s}>"),
+                        width,
+                    )
+                    .unwrap()
+                        == slot
+                })
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let batch = json!({
+        "subjects":subjects.iter().map(|s| format!("urn:s{s}")).collect::<Vec<_>>(),
+        "predicates":["urn:p0","urn:tag0","urn:missing"]
+    });
+    if width == 1 {
+        assert_eq!(
+            scoped(&batch).send().await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            client
+                .post(&worker_url)
+                .header("x-aingle-index-token", INDEX)
+                .json(&batch)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        worker.kill().await.unwrap();
+        return;
+    }
+    let foreign = json!({"partition":{"slot":0,"width":width},"revision":revision,
+                "nonce":"a".repeat(64),"plan":"b".repeat(64),
+                "query":{"subjects":[format!("urn:s{}",subjects[1])],"predicates":["urn:p0"]}});
+    assert_eq!(
+        client
+            .post(&worker_url)
+            .header("x-aingle-index-token", INDEX)
+            .json(&foreign)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let oversized =
+        scoped(&json!({"subjects":["urn:broad","urn:s0"],"predicates":["urn:many","urn:p0"]}))
+            .send()
+            .await
+            .unwrap();
+    assert_eq!(oversized.status(), StatusCode::BAD_GATEWAY);
+    assert!(oversized.bytes().await.unwrap().is_empty());
+    let absent: Value =
+        scoped(&json!({"subjects":["urn:missing"],"predicates":["urn:p0","urn:p1"]}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    assert_eq!(
+        absent["parts"][0]["rows"],
+        json!([{"subject":"urn:missing","values":[[],[]]}])
+    );
+    assert_eq!(
+        client
+            .post(&lookup)
+            .header("x-aingle-shard-token", TOKEN)
+            .json(&batch)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        scoped(&batch)
+            .header("x-aingle-revision", "stale")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        scoped(&json!({"subjects":["urn:a","urn:a"],"predicates":["urn:p0"]}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let read = async || {
+        scoped(&batch)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let result = read().await;
+    assert_eq!(result["query"], batch);
+    assert_eq!(result["revision"], revision);
+    assert_eq!(result["parts"].as_array().unwrap().len(), width);
+    for (slot, &s) in subjects.iter().enumerate() {
+        let part = &result["parts"][slot];
+        assert_eq!(part["slot"], slot);
+        assert_eq!(part["proof"]["digest"], members[slot]["digest"]);
+        let objects = (0..=s % 3)
+            .map(|i| format!("<urn:o{i}>"))
+            .collect::<Vec<_>>();
+        let literals = if s % 2 == 1 {
+            json!(["\"yes\""])
+        } else {
+            json!([])
+        };
+        assert_eq!(
+            part["rows"],
+            json!([{"subject":format!("urn:s{s}"),"values":[objects,literals,[]]}])
+        );
+    }
+    let query_path = dir.join("lookup-query.json");
+    let verify_lookup = async |input: &Value, response: &Value| {
+        fs::write(&saved, response.to_string()).unwrap();
+        fs::write(&query_path, input.to_string()).unwrap();
+        process()
+            .arg("--verify-shard-lookup")
+            .arg(&config)
+            .arg(revision)
+            .arg(&query_path)
+            .arg(&saved)
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .unwrap()
+            .success()
+    };
+    assert!(verify_lookup(&batch, &result).await);
+    let replay = read().await;
+    for case in 0..6 {
+        let mut bad = result.clone();
+        match case {
+            0 => bad["parts"][0] = replay["parts"][0].clone(),
+            1 => bad["parts"][0]["rows"][0]["values"][0] = json!([]),
+            2 => bad["parts"][0]["proof"] = result["parts"][1]["proof"].clone(),
+            3 => bad["revision"] = json!("a".repeat(64)),
+            4 => {
+                bad["parts"].as_array_mut().unwrap().pop();
+            }
+            _ => bad["parts"].as_array_mut().unwrap().swap(0, 1),
+        }
+        assert!(
+            !verify_lookup(&batch, &bad).await,
+            "accepted mutation {case}"
+        );
+    }
+    let mut other = batch.clone();
+    other["predicates"][0] = json!("urn:other");
+    assert!(!verify_lookup(&other, &result).await);
+    worker.kill().await.unwrap();
+    let failed = scoped(&batch).send().await.unwrap();
+    assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
+    assert!(failed.bytes().await.unwrap().is_empty());
+    let single = json!({"subjects":[format!("urn:s{}",subjects[1])],"predicates":["urn:p0"]});
+    let result: Value = scoped(&single)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(result["parts"].as_array().unwrap().len(), 1);
+    assert_eq!(result["parts"][0]["slot"], 1);
+}
+
 #[tokio::test]
-async fn global_counts_require_every_pinned_partition() {
-    exercise(80, 2, 12).await;
+async fn global_counts_require_every_pinned_partition_and_lookups_only_their_owners() {
+    exercise(80, 2, 12, true).await;
 }
 
 #[tokio::test]
@@ -372,6 +608,6 @@ async fn global_counts_require_every_pinned_partition() {
 async fn measure_one_two_three_workers() {
     // Both families use the same join, with repeated or unique profiles.
     for bits in [12, 17] {
-        exercise(100_000, 40, bits).await;
+        exercise(100_000, 40, bits, false).await;
     }
 }

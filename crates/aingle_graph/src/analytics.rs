@@ -34,11 +34,24 @@ pub struct Ranking {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Component {
-    /// Least vertex ID in the weakly connected component.
+    /// Least vertex ID in the group.
     pub representative: u32,
     pub vertices: usize,
-    /// Number of directed arcs in the component.
+    /// Number of directed arcs with both endpoints in the group.
     pub edges: usize,
+}
+
+#[derive(Debug)]
+pub struct Partition {
+    pub groups: Vec<Component>,
+    /// Canonical representative for every vertex, in vertex ID order.
+    pub membership: Vec<u32>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DirectedDegree {
+    pub incoming: u32,
+    pub outgoing: u32,
 }
 
 #[derive(Debug)]
@@ -199,6 +212,75 @@ impl Network {
         components
     }
 
+    /// Counts on the simple directed projection in vertex ID order. A loop
+    /// contributes one incoming and one outgoing arc to the same vertex.
+    pub fn directed_degrees(&self) -> Vec<DirectedDegree> {
+        let mut degrees = vec![DirectedDegree::default(); self.vertices()];
+        for (u, degree) in degrees.iter_mut().enumerate() {
+            degree.outgoing = self.offsets[u + 1] - self.offsets[u];
+        }
+        for &v in &self.targets {
+            degrees[v as usize].incoming += 1;
+        }
+        degrees
+    }
+
+    /// Iterative Tarjan traversal. O(V + E) time and O(V) auxiliary space,
+    /// without transposing the graph or growing the process call stack.
+    pub fn strong_components(&self) -> Partition {
+        const UNSET: u32 = u32::MAX;
+        let n = self.vertices();
+        let mut labels = vec![UNSET; n];
+        let mut discovered = vec![UNSET; n];
+        let mut low = vec![0; n];
+        let mut clock = 0;
+        let mut active = Vec::new();
+        // Each frame stores the vertex and the next CSR offset to visit.
+        let mut frames = Vec::new();
+        for root in 0..n {
+            if discovered[root] != UNSET {
+                continue;
+            }
+            frames.push((root as u32, self.offsets[root]));
+            while let Some(&mut (vertex, ref mut next)) = frames.last_mut() {
+                let u = vertex as usize;
+                if discovered[u] == UNSET {
+                    discovered[u] = clock;
+                    low[u] = clock;
+                    clock += 1;
+                    active.push(vertex);
+                }
+                if *next < self.offsets[u + 1] {
+                    let target = self.targets[*next as usize];
+                    *next += 1;
+                    let v = target as usize;
+                    if discovered[v] == UNSET {
+                        frames.push((target, self.offsets[v]));
+                    } else if labels[v] == UNSET {
+                        // Only edges into the active stack affect a low link.
+                        low[u] = low[u].min(discovered[v]);
+                    }
+                    continue;
+                }
+                frames.pop();
+                if low[u] == discovered[u] {
+                    while let Some(member) = active.pop() {
+                        labels[member as usize] = vertex;
+                        if member == vertex {
+                            break;
+                        }
+                    }
+                }
+                if let Some(&(parent, _)) = frames.last() {
+                    let p = parent as usize;
+                    low[p] = low[p].min(low[u]);
+                }
+            }
+        }
+        drop((discovered, low, active, frames));
+        self.partition(&labels)
+    }
+
     /// Asynchronous label propagation in vertex order over the undirected
     /// simple projection. Self-links do not vote. A vertex keeps its current
     /// label on a tie, otherwise the smallest tied label wins. This makes
@@ -257,21 +339,34 @@ impl Network {
                 }
             }
         }
-        drop(neighbors);
+        drop((neighbors, counts, touched));
+        let Partition { groups, membership } = self.partition(&labels);
+        Ok(Communities {
+            groups,
+            membership,
+            iterations: rounds,
+            converged,
+        })
+    }
+
+    // Both algorithms assign arbitrary vertex IDs as labels. Visiting
+    // vertices in ascending order makes the first member canonical.
+    fn partition(&self, labels: &[u32]) -> Partition {
+        let n = self.vertices();
         let mut groups = Vec::new();
-        counts.fill(usize::MAX);
+        let mut slots = vec![u32::MAX; n];
         let mut membership = Vec::with_capacity(n);
         for (u, &label) in labels.iter().enumerate() {
-            let slot = &mut counts[label as usize];
-            if *slot == usize::MAX {
-                *slot = groups.len();
+            let slot = &mut slots[label as usize];
+            if *slot == u32::MAX {
+                *slot = groups.len() as u32;
                 groups.push(Component {
                     representative: u as u32,
                     vertices: 0,
                     edges: 0,
                 });
             }
-            let group = &mut groups[*slot];
+            let group = &mut groups[*slot as usize];
             membership.push(group.representative);
             group.vertices += 1;
             group.edges += self.targets[self.outgoing(u)]
@@ -279,12 +374,7 @@ impl Network {
                 .filter(|&&v| labels[v as usize] == label)
                 .count();
         }
-        Ok(Communities {
-            groups,
-            membership,
-            iterations: rounds,
-            converged,
-        })
+        Partition { groups, membership }
     }
 
     /// Directed breadth-first search, breaking equal-length ties by the
@@ -378,6 +468,85 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn strong_components_agree_with_mutual_reachability_on_all_four_vertex_digraphs() {
+        let pairs: Vec<_> = (0..4u32)
+            .flat_map(|u| (0..4u32).map(move |v| (u, v)))
+            .filter(|(u, v)| u != v)
+            .collect();
+        for mask in 0..(1 << pairs.len()) {
+            let edges = pairs
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(i, &(u, v))| (u, v, i));
+            let graph = Network::from_edges(4, edges).unwrap();
+            let result = graph.strong_components();
+            let reachable = |u, v| matches!(graph.shortest_path(u, v, 4).unwrap(), Path::Found(_));
+            for u in 0..4 {
+                let expected = (0..4)
+                    .find(|&v| reachable(u, v) && reachable(v, u))
+                    .unwrap();
+                assert_eq!(
+                    result.membership[u as usize], expected,
+                    "mask {mask}, vertex {u}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strong_components_use_a_heap_stack_on_deep_paths() {
+        let n = 100_000u32;
+        let edges = (1..n).map(|v| (v - 1, v, 0)).chain([(n - 1, 0, 0)]);
+        let graph = Network::from_edges(n as usize, edges).unwrap();
+        assert_eq!(
+            graph.strong_components().groups,
+            vec![Component {
+                representative: 0,
+                vertices: n as usize,
+                edges: n as usize,
+            }]
+        );
+        let empty = Network::from_edges(0, []).unwrap();
+        assert!(empty.strong_components().groups.is_empty());
+        assert!(empty.directed_degrees().is_empty());
+    }
+
+    #[test]
+    fn internal_arc_counts_exclude_bridges_while_degrees_count_each_loop_in_both_directions() {
+        let graph = Network::from_edges(4, [(0, 2, 0), (0, 2, 1), (2, 1, 2), (1, 2, 3), (1, 1, 4)])
+            .unwrap();
+        let groups = graph.strong_components();
+        assert_eq!(groups.membership, [0, 1, 1, 3]);
+        assert_eq!(
+            groups.groups,
+            [
+                Component {
+                    representative: 0,
+                    vertices: 1,
+                    edges: 0
+                },
+                Component {
+                    representative: 1,
+                    vertices: 2,
+                    edges: 3
+                },
+                Component {
+                    representative: 3,
+                    vertices: 1,
+                    edges: 0
+                },
+            ]
+        );
+        let degrees: Vec<_> = graph
+            .directed_degrees()
+            .iter()
+            .map(|d| (d.incoming, d.outgoing))
+            .collect();
+        assert_eq!(degrees, [(0, 1), (2, 2), (2, 1), (0, 0)]);
     }
 
     #[test]

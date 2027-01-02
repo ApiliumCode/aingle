@@ -8,11 +8,12 @@ use aingle_cortex::mcp::oauth::{JwksCache, OAuthConfig};
 use aingle_cortex::{AppState, CortexConfig, CortexServer};
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use jsonwebtoken::{encode, Algorithm, DecodingKey, EncodingKey, Header};
+use jsonwebtoken::{encode, Algorithm, Header};
 use tower::ServiceExt;
 
-const PRIV: &str = include_str!("fixtures/test_rsa_priv.pem");
-const PUB: &str = include_str!("fixtures/test_rsa_pub.pem");
+#[path = "support/oauth_keys.rs"]
+mod oauth_keys;
+
 const ISSUER: &str = "https://auth.test/realms/aingle";
 const RESOURCE: &str = "https://mcp.test/mcp";
 
@@ -34,7 +35,7 @@ fn sign(iss: &str, aud: &str, exp: i64) -> String {
             exp,
             sub: "u",
         },
-        &EncodingKey::from_rsa_pem(PRIV.as_bytes()).unwrap(),
+        &oauth_keys::ekey(),
     )
     .unwrap()
 }
@@ -76,7 +77,7 @@ async fn oauth_bearer_authenticates_mcp_requests() {
         resource: RESOURCE.into(),
         jwks_url: "https://auth.test/certs".into(),
     };
-    let key = DecodingKey::from_rsa_pem(PUB.as_bytes()).unwrap();
+    let key = oauth_keys::dkey();
     let cache = JwksCache::with_key(&cfg.jwks_url, "test-kid", key);
     let mcp = mcp_http_router(
         AppState::new().unwrap(),

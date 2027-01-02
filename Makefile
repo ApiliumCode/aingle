@@ -33,7 +33,7 @@ build-adk: ## Build ADK only
 	cargo build -p adk
 
 build-minimal: ## Build minimal IoT node
-	cargo build --release --features minimal -p aingle
+	cargo build --locked --release -p aingle_minimal
 
 # ============================================================================
 # Testing
@@ -49,7 +49,8 @@ test-adk: ## Run ADK tests
 	cargo test -p adk
 
 test-p2p: ## Run P2P networking tests
-	cargo test -p kitsune_p2p
+	cargo test --locked -p aingle_quic --test peers
+	cargo test --locked -p aingle_cortex --lib rest::witness
 
 # ============================================================================
 # Code Quality
@@ -85,19 +86,19 @@ docs-open: ## Generate and open documentation
 # ============================================================================
 
 run: ## Run AIngle node (default mode)
-	cargo run --bin aingle
+	cargo run --locked -p aingle_cortex --bin aingle-cortex
 
 run-iot: ## Run AIngle node in IoT mode (sub-second confirmation)
 	AINGLE_PUBLISH_INTERVAL_MS=0 \
 	AINGLE_GOSSIP_LOOP_ITERATION_DELAY_MS=100 \
-	cargo run --bin aingle
+	cargo run --locked -p aingle_minimal --bin aingle-minimal
 
 run-minimal: ## Run minimal IoT node
 	cargo build --release -p aingle_minimal && \
 	AINGLE_IOT_MODE=1 ./target/release/aingle-minimal
 
-run-sandbox: ## Run AI sandbox
-	cargo run --bin ai_sandbox
+bundle-help: ## Show local app and SAF bundle commands
+	cargo run --locked --manifest-path crates/ai/Cargo.toml --bin ai -- --help
 
 # ============================================================================
 # Cleaning

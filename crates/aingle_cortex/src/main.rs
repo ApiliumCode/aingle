@@ -8,13 +8,28 @@
 use aingle_cortex::{CortexConfig, CortexServer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer};
 
+// argv[0] is controlled by the parent process. Keep a fixed program slot for
+// the existing cluster and DAG parsers, and retain native paths for offline commands.
+fn command_args(raw: clap_lex::RawArgs) -> Vec<std::ffi::OsString> {
+    let mut cursor = raw.cursor();
+    raw.next_os(&mut cursor);
+    std::iter::once(std::ffi::OsString::from("aingle-cortex"))
+        .chain(raw.remaining(&mut cursor).map(ToOwned::to_owned))
+        .collect()
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args_os().collect();
+    let args = command_args(clap_lex::RawArgs::from_args());
     if args.iter().any(|a| {
         matches!(
             a.to_str(),
-            Some("--shard-revision" | "--shard-coordinator" | "--verify-shard-report")
+            Some(
+                "--shard-revision"
+                    | "--shard-coordinator"
+                    | "--verify-shard-report"
+                    | "--verify-shard-lookup"
+            )
         )
     }) {
         #[cfg(all(feature = "dag", feature = "sparql"))]
@@ -56,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // In MCP mode, stdout is reserved for the JSON-RPC stream, so all logging
     // must be redirected to stderr. Detect the flag before subscriber init.
-    let mcp_mode = std::env::args().any(|a| a == "--mcp");
+    let mcp_mode = args.iter().any(|a| a == "--mcp");
 
     // Initialize logging
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -74,7 +89,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     // Parse command line arguments
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.into_string().map_err(|_| "Expected a UTF-8 argument"))
+        .collect::<Result<_, _>>()?;
     if std::env::var_os("AINGLE_WITNESS_DIR").is_some()
         && (!cfg!(feature = "dag")
             || std::env::var_os("AINGLE_STUDIO_TOKEN").is_some()
@@ -550,6 +568,8 @@ fn print_help() {
     println!("    --native-index DIR DIGEST  Signed read-only RDF projection (requires AINGLE_INDEX_TOKEN)");
     #[cfg(all(feature = "dag", feature = "sparql"))]
     println!("    --shard-revision CONFIG | --shard-coordinator CONFIG REVISION | --verify-shard-report CONFIG REVISION REPORT");
+    #[cfg(all(feature = "dag", feature = "sparql"))]
+    println!("    --verify-shard-lookup CONFIG REVISION QUERY REPORT");
     println!("    --rate-limit-rpm N   Per-client requests per minute (default: 100)");
     println!("    --flush-interval <S> Periodic flush interval in seconds (default: 300, 0=off)");
     println!("    --mcp                Serve MCP over stdio (requires --features mcp)");
@@ -600,4 +620,13 @@ fn print_help() {
     println!("    SPARQL:      http://<host>:<port>/sparql");
     println!("    Health:      http://<host>:<port>/api/v1/health");
     println!("    P2P Status:  http://<host>:<port>/api/v1/p2p/status");
+}
+
+#[test]
+fn command_args_ignores_flags_in_program_name() {
+    let raw = clap_lex::RawArgs::new(["--mcp", "--studio-raft", "config file.json"]);
+    assert_eq!(
+        command_args(raw),
+        ["aingle-cortex", "--studio-raft", "config file.json"]
+    );
 }

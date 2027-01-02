@@ -80,8 +80,9 @@ pub(crate) fn test_passphrase() -> KeystoreApiResult<SharedLockedArray> {
 pub async fn spawn_test_keystore() -> KeystoreApiResult<KeystoreSender> {
     let passphrase = test_passphrase()?;
     // In-memory Lair never opens the configured store file or binds an IPC socket.
+    let dir = tempfile::tempdir()?;
     let config = PwHashLimits::Minimum
-        .with_exec(|| LairServerConfigInner::new(std::env::temp_dir(), passphrase.clone()))
+        .with_exec(|| LairServerConfigInner::new(dir.path(), passphrase.clone()))
         .await?;
     let service =
         InProcKeystore::new(Arc::new(config), create_mem_store_factory(), passphrase).await?;

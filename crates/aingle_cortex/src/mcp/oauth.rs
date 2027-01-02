@@ -154,21 +154,21 @@ pub fn protected_resource_metadata(cfg: &OAuthConfig) -> serde_json::Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use jsonwebtoken::{encode, EncodingKey, Header};
+#[path = "../../tests/support/oauth_keys.rs"]
+mod oauth_keys;
 
-    const PRIV: &str = include_str!("../../tests/fixtures/test_rsa_priv.pem");
-    const PUB: &str = include_str!("../../tests/fixtures/test_rsa_pub.pem");
+#[cfg(test)]
+mod tests {
+    use super::oauth_keys::{dkey, ekey};
+    use super::*;
+    use jsonwebtoken::{encode, Header};
+
     fn cfg() -> OAuthConfig {
         OAuthConfig {
             issuer: "https://auth.test/realms/aingle".into(),
             resource: "https://mcp.test/mcp".into(),
             jwks_url: "https://auth.test/jwks".into(),
         }
-    }
-    fn dkey() -> DecodingKey {
-        DecodingKey::from_rsa_pem(PUB.as_bytes()).unwrap()
     }
 
     #[tokio::test]
@@ -216,7 +216,7 @@ mod tests {
     #[tokio::test]
     async fn refresh_verifies_keys_over_tls_and_rejects_http_redirects() {
         use base64::Engine;
-        use rsa::{pkcs8::DecodePublicKey, traits::PublicKeyParts};
+        use rsa::traits::PublicKeyParts;
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         use tokio::net::TcpListener;
 
@@ -244,7 +244,7 @@ mod tests {
             builder,
         );
 
-        let pk = rsa::PublicKey::from_public_key_pem(PUB).unwrap();
+        let pk = oauth_keys::KEY.to_public_key();
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
         let jwks = serde_json::json!({"keys": [{
             "kid": "test-kid", "kty": "RSA", "n": b64.encode(pk.n_bytes()), "e": b64.encode(pk.e_bytes())
@@ -285,9 +285,6 @@ mod tests {
             .unwrap();
     }
 
-    fn ekey() -> EncodingKey {
-        EncodingKey::from_rsa_pem(PRIV.as_bytes()).unwrap()
-    }
     fn sign(iss: &str, aud: &str, exp: i64) -> String {
         #[derive(serde::Serialize)]
         struct C<'a> {
@@ -358,7 +355,7 @@ mod tests {
                 exp: 4_000_000_000,
                 sub: "u",
             },
-            &EncodingKey::from_rsa_pem(PRIV.as_bytes()).unwrap(),
+            &ekey(),
         )
         .unwrap();
         assert!(
@@ -384,7 +381,7 @@ mod tests {
                 exp: 4_000_000_000,
                 sub: "u",
             },
-            &EncodingKey::from_rsa_pem(PRIV.as_bytes()).unwrap(),
+            &ekey(),
         )
         .unwrap();
         assert!(

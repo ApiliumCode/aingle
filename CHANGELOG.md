@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.0] - 2027-01-02
+
+- Pair Córtex 0.18.0 with aingle_graph 0.11.5, aingle_logic 0.11.2 and aingle_raft 0.13.1.
+
+- Let private Studio standbys prefetch the local applied journal and verify signed increments before promotion. Authoritative Raft reads still require a majority.
+
+- Route signed RDF subject lookups to their owning partitions and verify the full response offline with [separate read credentials](crates/aingle_cortex/examples/shard_build/README.md).
+- Exercise voter recovery, writer failover and automatic rejoin over mutual TLS on three Linux hosts or an isolated container network.
+
+- Let a returning enrolled Studio voter verify its state against both live peers and recover only when behind. See [recovery modes](crates/aingle_raft/STUDIO_RECOVERY.md).
+- Rank inbound and outbound links, locate strongly connected groups and explain mutual class and property equivalence on a pinned revision.
+- Restrict signed edits by destination, apply explicit denials across roles and log the policy digest for committed revisions. See [writer policy v2](docs/studio-policy.md).
+- Retire the legacy 0.6 conductor, sandbox and Kitsune discovery stack. Keep the standalone Wasmer adapter, SAF and hApp packaging and signed DAG. Use WSS for remote WebRTC signaling.
+- Run the node benchmark directly and distinguish failures from successful measurements in CI.
+
 ## [0.17.0] - 2026-12-30
 
 Córtex 0.17.0 uses aingle_graph 0.11.4, aingle_logic 0.11.1, aingle_raft 0.13.0 and the published aingle_wal 0.9.0.

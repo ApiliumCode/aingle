@@ -10,14 +10,26 @@ on:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - 'deny.toml'
-      - '.github/workflows/security.yml'
+      - '.github/workflows/**'
+      - '.github/dependabot.yml'
+      - 'crates/**'
+      - 'examples/**'
+      - 'tools/**'
+      - 'scripts/**'
+      - 'docker-compose.yml'
   pull_request:
     branches: [ main ]
     paths:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - 'deny.toml'
-      - '.github/workflows/security.yml'
+      - '.github/workflows/**'
+      - '.github/dependabot.yml'
+      - 'crates/**'
+      - 'examples/**'
+      - 'tools/**'
+      - 'scripts/**'
+      - 'docker-compose.yml'
   workflow_dispatch:
 
 permissions:
@@ -84,12 +96,27 @@ jobs:
             echo "Independent cargo-vet attestations are not configured." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  regression:
+    name: Package extraction and witness identity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 scripts/test-release-packages.py
+      - name: Check renewal with existing and new TLS identities
+        run: |
+          python3 -m venv "$RUNNER_TEMP/witness-tests"
+          "$RUNNER_TEMP/witness-tests/bin/python" -m pip install --only-binary=:all: cryptography==51.0.1
+          "$RUNNER_TEMP/witness-tests/bin/python" crates/aingle_cortex/tools/test_witness_group.py
+
   # SAST with semgrep
   sast:
     name: Static Analysis
     runs-on: ubuntu-latest
     container:
-      image: semgrep/semgrep
+      image: semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 # 1.189.0
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -107,12 +134,26 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Scan for secrets
+      - name: Scan changes for secrets
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
         uses: trufflesecurity/trufflehog@de08ba546b29b41af0a67d8eb5e2e85f60182a3c # main
         with:
+          # Let the action select before/after for pushes and the actual PR base/head.
           path: ./
-          base: main
-          head: HEAD
+          version: "3.101.0"
+          extra_args: --no-verification
+
+      - name: Check full history for secrets
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -eo pipefail
+          python3 scripts/test_secret_history.py
+          # Exit on scanner errors. The filter handles findings, including the retired test key.
+          docker run --rm --network none --cap-drop ALL -v "$GITHUB_WORKSPACE:/repo:ro" \
+            ghcr.io/trufflesecurity/trufflehog@sha256:690ced359cf0dbb746e191ec3e418e0624aeb7af919944128137ce5220e0bdbf \
+            git file:///repo --branch "$GITHUB_SHA" --no-update --no-verification --json \
+            | python3 scripts/check_secret_history.py
 
   # Manual audit attestations are separate from the mandatory source check.
   # Never manufacture a baseline of exemptions on a runner.

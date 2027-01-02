@@ -146,7 +146,7 @@ setup_env() {
 AINGLE_PUBLISH_INTERVAL_MS=5000
 
 # Logging
-RUST_LOG=info,aingle=debug,kitsune_p2p=debug
+RUST_LOG=info,aingle_cortex=debug,libp2p=debug
 
 # Network tuning for local development
 AINGLE_GOSSIP_LOOP_ITERATION_DELAY_MS=1000
@@ -155,8 +155,6 @@ AINGLE_GOSSIP_PEER_ON_SUCCESS_NEXT_GOSSIP_DELAY_MS=60000
 # Database
 AINGLE_DB_PATH=./data
 
-# Conductor admin port (default)
-AINGLE_ADMIN_PORT=9000
 EOF
         log_success "Created $env_file"
     else
@@ -248,10 +246,10 @@ print_next_steps() {
     echo -e "     ${CYAN}cargo test --workspace${NC}"
     echo ""
     echo "  4. Start a node:"
-    echo -e "     ${CYAN}cargo run --bin aingle${NC}"
+    echo -e "     ${CYAN}cargo run --locked -p aingle_cortex --bin aingle-cortex${NC}"
     echo ""
     echo "For IoT mode (sub-second confirmation):"
-    echo -e "     ${CYAN}source .env.iot && cargo run --bin aingle${NC}"
+    echo -e "     ${CYAN}source .env.iot && cargo run --locked -p aingle_minimal --bin aingle-minimal${NC}"
     echo ""
     echo "Documentation: https://github.com/AIngleLab/aingle"
     echo ""

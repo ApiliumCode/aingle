@@ -23,7 +23,8 @@ class App {
         this.graph = new DagGraph('dag-graph');
 
         // Initialize WebSocket
-        const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const local = ['127.0.0.1', '[::1]', 'localhost'].includes(window.location.hostname);
+        const wsProtocol = local && window.location.protocol === 'http:' ? 'ws:' : 'wss:';
         const wsUrl = `${wsProtocol}//${window.location.host}/ws/updates`;
         this.ws = new WebSocketManager(wsUrl);
 

@@ -1,55 +1,25 @@
-# Core Testing
+# Core testing
 
-This is a small guide for aingle core testing. This should not be used to test your hApp's code, but instead to test aingle's core code. To test hApp code, use [tryorama](https://github.com/ai-host/tryorama).
+Run these checks from the repository root with the supported Rust toolchain.
+The tests use temporary workspaces and local peers.
 
-AIngle's unit tests for aingle core are located just beside the source code. You can open any rust source code file, and it will have at the end its own tests. Also you can find integration tests in the `test` folder in each crate. To know where you should place your tests, follow [Rust's conventions for testing](https://doc.rust-lang.org/book/ch11-03-test-organization.html).
-
-There are tests at different levels of integration, so you can tailor your tests to whatever components or flows you want. For example, there are tests that only call functions for a workflow to validate its procedure, but there are also tests that boot up a conductor and call functions to it simulating a UI.
-
-These tests will be run every time you post a new pull request in CircleCI.
-
-## Requirements
-
-- Having `nix-shell` installed ([instructions](https://nixos.org/download.html)).
-- Having rust and `cargo` installed and in the stable toolchain
-
-## Running tests
-
-First of all, from the root folder, run `nix-shell`.
-
-- To run all tests in from all the crates, run this from the root folder:
-
-```bash
-ai-merge-test
+```sh
+cargo test --locked -p aingle_graph --features dag-sign,sled-backend --lib dag::
+cargo test --locked -p aingle_cortex --lib rest::witness
+cargo test --locked -p aingle_quic --test peers
+cargo test --locked -p aingle_cortex --lib rest::studio
+cargo test --locked -p aingle_cortex --test studio_ha
 ```
 
-You can also use `ai-test` if you don't want to run cargo fmt and cargo clippy, but both of this will be RUN on CircleCI.
+For the offline bundle tools and SQLite stores, run the independent tests.
 
-- To run only one test from your crate, run this command:
-
-```bash
-cd crates/aingle
-cargo test [NAME_OF_THE_TEST_FUNCTION] --lib  --features 'slow_tests build_wasms' -- --nocapture
+```sh
+cargo test --locked --manifest-path crates/ai/Cargo.toml --lib
+cargo test --locked --manifest-path crates/aingle_sqlite/Cargo.toml --lib
+python3 scripts/check_retired_runtime.py
 ```
 
-If the test is located in a crate other than `aingle`, `cd` into its folder instead.
-
-## Adding a test
-
-The simplest way to add a new test is to locate a similar test, copy and paste it, and modify the necessary instructions to test what you want. Don't forget to change its name. Note that these tests are for testing aingle core, and not the wasms themselves. To unit test a wasm, the test should be added to the wasm.
-
-## Adding a custom zome to call from a test
-
-The tests can access and call WASM-compiled zomes that are present in the `test_utils` folder. To add new custom zomes in that folder:
-
-1. Add the zome's source code inside the `crates/test_utils/wasm/wasm_workspace` folder.
-2. In the `crates/test_utils/wasm/src/lib.rs` file:
-- Add the zome's name in TitleCase in the `TestWasm` enum.
-- Add a match arm inside the `impl From<TestWasm> for ZomeName` implementation that points to the folder you have created.
-- Add a new match arm inside the `impl From<TestWasm> for SafWasm` implementation with the same path as all other arms but with the zome's name.
-3. In the `members` property of the `crates/test_utils/wasm/wasm_worskpace/Cargo.toml` file, add the folder name for your zome.
-
-## Examples
-
-- [Call zome functions from your test](https://github.com/ApiliumCode/aingle/blob/develop/crates/aingle/src/core/ribosome/host_fn/commit_entry.rs#L234)
-- [Boot up the conductor and call zome functions](https://github.com/ApiliumCode/aingle/blob/develop/crates/aingle/tests/ser_regression.rs)
+The [Wasmer workspace](../crates/aingle/vendor/README.md) exercises the guest
+ABI separately. The former 0.6 conductor and its sandbox are no longer built.
+Use the [witness guide](../crates/aingle_cortex/WITNESSES.md) for multi-node
+enrollment and recovery checks.

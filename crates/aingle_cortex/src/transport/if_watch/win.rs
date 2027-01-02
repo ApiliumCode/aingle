@@ -47,7 +47,7 @@ impl IfWatcher {
             queue: Default::default(),
             waker: waker.clone(),
             resync: resync.clone(),
-            notif: IpChangeNotification::new(Box::new(move |_, _| {
+            notif: IpChangeNotification::new(Box::new(move || {
                 resync.store(true, Ordering::Relaxed);
                 waker.wake();
             }))?,
@@ -139,22 +139,27 @@ impl std::fmt::Debug for IpChangeNotification {
     }
 }
 
-type IpChangeCallback = Box<dyn Fn(&MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE) + Send>;
+type IpChangeCallback = Box<dyn Fn() + Send + Sync>;
 
 impl IpChangeNotification {
     /// Register for route change notifications
     fn new(cb: IpChangeCallback) -> Result<Self> {
         unsafe extern "system" fn global_callback(
             caller_context: *const c_void,
-            row: *const MIB_IPINTERFACE_ROW,
-            notification_type: MIB_NOTIFICATION_TYPE,
+            _row: *const MIB_IPINTERFACE_ROW,
+            _notification_type: MIB_NOTIFICATION_TYPE,
         ) {
-            (**(caller_context as *const IpChangeCallback))(&*row, notification_type)
+            // SAFETY: Win32 passes back the context registered below, valid until cancellation.
+            // Only signal a resync. The optional OS-owned row need not be dereferenced.
+            (**caller_context.cast::<IpChangeCallback>())()
         }
         let mut handle = HANDLE::default();
         let callback = Box::into_raw(Box::new(cb));
+        // SAFETY: the boxed callback has a stable address until successful cancellation.
+        // On registration failure Win32 retains no context, so reclaim it immediately.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
-            NotifyIpInterfaceChange(
+            if let Err(err) = NotifyIpInterfaceChange(
                 AF_UNSPEC,
                 Some(global_callback),
                 Some(callback as _),
@@ -162,7 +167,10 @@ impl IpChangeNotification {
                 &mut handle as _,
             )
             .ok()
-            .map_err(|err| Error::other(err.to_string()))?;
+            {
+                drop(Box::from_raw(callback));
+                return Err(Error::other(err.to_string()));
+            }
         }
         Ok(Self { callback, handle })
     }
@@ -170,13 +178,21 @@ impl IpChangeNotification {
 
 impl Drop for IpChangeNotification {
     fn drop(&mut self) {
+        // SAFETY: this is the unique registration handle. Only successful cancellation
+        // drains outstanding callbacks. On error Win32 may still access the context.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
             if let Err(err) = CancelMibChangeNotify2(self.handle).ok() {
-                log::error!("error deregistering notification: {}", err);
+                log::error!(
+                    "error deregistering notification, retaining callback: {}",
+                    err
+                );
+                return;
             }
             drop(Box::from_raw(self.callback));
         }
     }
 }
 
+// SAFETY: the callback is Send + Sync and the registration is not thread-affine.
 unsafe impl Send for IpChangeNotification {}

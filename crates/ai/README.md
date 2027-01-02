@@ -16,15 +16,16 @@
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.70%2B-orange.svg" alt="Rust"></a>
 </p>
 
-<p align="center">
-  <a href="#enterprise-solutions">Solutions</a> •
-  <a href="#key-capabilities">Capabilities</a> •
-  <a href="#getting-started">Get Started</a> •
-  <a href="https://apilium.com">Website</a>
-</p>
+# AIngle bundle tools
 
----
+Build the standalone CLI from the repository root. Both commands operate on
+local files and preserve the existing bundle format.
 
-# AIngle CLI
+```sh
+cargo run --locked --manifest-path crates/ai/Cargo.toml --bin ai -- app --help
+cargo run --locked --manifest-path crates/ai/Cargo.toml --bin ai -- saf --help
+```
 
-This crate provides the command-line interface (CLI) for interacting with the AIngle framework, enabling users to manage applications, agents, and data from the terminal.
+The 0.6 conductor and its sandbox have been retired. Use
+[Córtex](../aingle_cortex/WITNESSES.md) for graph services and witness groups.
+Bundle commands do not migrate or start a conductor.

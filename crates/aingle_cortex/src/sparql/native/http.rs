@@ -22,6 +22,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 pub(crate) struct Mount {
     partition: Option<super::federation::Partition>,
+    shard_lookup: bool,
     db: Arc<Snapshot>,
     projection: std::sync::Mutex<Option<(String, Arc<Snapshot>)>>,
     signer: Option<String>,
@@ -86,6 +87,7 @@ pub async fn mount(
     tracing::info!(%expected, triples=db.count, "Registered native RDF index");
     state.native_index = Some(Arc::new(Mount {
         partition,
+        shard_lookup: std::env::var("AINGLE_INDEX_SHARD_LOOKUP").as_deref() == Ok("1"),
         db: Arc::new(db),
         projection: Default::default(),
         signer: std::env::var("AINGLE_STUDIO_PROJECTION_KEY")
@@ -330,6 +332,42 @@ pub(crate) async fn shard_counts(
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         partition.contribute(&mount.db, &mount.action, &key, request)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(result)))
+}
+
+/// Row disclosure requires an explicit opt-in in addition to partitioning.
+/// The immutable base registration never attests to an editable projection.
+pub(crate) async fn shard_lookup(
+    State(state): State<AppState>,
+    Path(digest): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<impl IntoResponse, StatusCode> {
+    let mount = authorize(&state, &digest, &headers)?;
+    let partition = mount
+        .partition
+        .filter(|_| mount.shard_lookup)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if headers.contains_key("x-aingle-revision") {
+        return Err(StatusCode::CONFLICT);
+    }
+    if headers.get_all("x-aingle-index-token").iter().count() != 1 {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let job = json_object::<super::federation::lookup::Job>(&headers, &body, 16 * 1024)?;
+    let key = state.dag_signing_key.clone().ok_or(StatusCode::CONFLICT)?;
+    let permit = mount
+        .slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        job.sign(partition, &mount.db, &mount.action, &key)
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?

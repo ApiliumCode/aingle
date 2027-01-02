@@ -16,11 +16,9 @@ rec {
     export NUM_JOBS=8
     export CARGO_BUILD_JOBS=8
 
-    # alas, we cannot specify --features in the virtual workspace
-    # run the specific slow tests in the aingle crate
-    cargo test --manifest-path=crates/aingle/Cargo.toml --features slow_tests,test_utils,build_wasms,db-encryption -- --nocapture --test-threads 1
-    # run all the remaining cargo tests
-    cargo test --workspace --exclude aingle -- --nocapture --test-threads 1
+    cargo test --locked --manifest-path=crates/ai/Cargo.toml --lib
+    cargo test --locked --manifest-path=crates/aingle_sqlite/Cargo.toml --lib
+    cargo test --locked --workspace -- --nocapture --test-threads 1
     # run all the wasm tests (within wasm) with the conductor mocked
     cargo test --lib --manifest-path=crates/test_utils/wasm/wasm_workspace/Cargo.toml --all-features -- --nocapture --test-threads 1
   '';
@@ -32,7 +30,7 @@ rec {
           --workspace-path=$PWD \
           --log-level=${logLevel}\
         check \
-          --selection-filter="^(aingle|aingle_cli|kitsune_p2p_proxy)$" \
+          --selection-filter="^(aingle_cortex|aingle_cli)$" \
           --disallowed-version-reqs=">=0.1" \
           --allowed-selection-blockers=UnreleasableViaChangelogFrontmatter \
           --allowed-dependency-blockers=UnreleasableViaChangelogFrontmatter \
@@ -80,8 +78,7 @@ rec {
   '';
 
   aiSpeedTest = writeShellScriptBin "ai-speed-test" ''
-    cargo test speed_test_prep --test speed_tests --release --manifest-path=crates/aingle/Cargo.toml --features "build_wasms" -- --ignored
-    cargo test speed_test_all --test speed_tests --release --manifest-path=crates/aingle/Cargo.toml --features "build_wasms" -- --ignored --nocapture
+    cargo test --locked --release -p aingle_cortex --example dblp
   '';
 
   aiFlakyTest = writeShellScriptBin "ai-flaky-test" ''
@@ -90,11 +87,11 @@ rec {
 
     for i in {0..100}
     do
-      cargo test --manifest-path=crates/aingle/Cargo.toml --features slow_tests,build_wasms -- --nocapture
+      cargo test --locked -p aingle_cortex --lib rest::witness
     done
     for i in {0..100}
     do
-      cargo test --workspace --exclude aingle -- --nocapture
+      cargo test --locked --workspace -- --nocapture
     done
     for i in {0..100}
     do

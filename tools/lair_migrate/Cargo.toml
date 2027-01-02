@@ -10,6 +10,7 @@ description = "Offline migration of AIngle Lair keystores"
 
 [dependencies]
 anyhow = "1"
+clap = { version = "4.5", features = ["derive"] }
 lair_keystore = { path = "vendor/lair_keystore" }
 lair_keystore_api = { path = "../../crates/aingle_keystore/vendor/lair_keystore_api" }
 rpassword = "7"

@@ -14,7 +14,7 @@
 │  │ • Full DAG      │  │ • Pruned DAG    │  │ • MinimalNode   │             │
 │  │ • Validation    │  │ • CoAP Transport│  │ • Kaneru Agent  │             │
 │  │ • Websocket API │  │ • Gossip Sync   │  │ • Policy Engine │             │
-│  │ • App Hosting   │  │ • <1MB RAM      │  │ • Learning      │             │
+│  │ • Signed DAG    │  │ • <1MB RAM      │  │ • Learning      │             │
 │  └────────┬────────┘  └────────┬────────┘  └────────┬────────┘             │
 │           │                    │                    │                       │
 │           └────────────────────┼────────────────────┘                       │
@@ -22,8 +22,8 @@
 │                    ┌───────────▼───────────┐                                │
 │                    │    P2P Network        │                                │
 │                    │  ┌─────────────────┐  │                                │
-│                    │  │ Kitsune Protocol │  │                                │
-│                    │  │ (QUIC/WebRTC)   │  │                                │
+│                    │  │ libp2p witnesses │  │                                │
+│                    │  │ Direct QUIC     │  │                                │
 │                    │  └─────────────────┘  │                                │
 │                    │  ┌─────────────────┐  │                                │
 │                    │  │ CoAP Protocol   │  │                                │
@@ -75,70 +75,29 @@ AIngle uses a Directed Acyclic Graph (DAG) instead of a blockchain for data stor
 ## Crate Hierarchy
 
 ```
-aingle (main conductor)
-├── aingle_types           # Core types and traits
-├── aingle_keystore        # Cryptographic key management
-├── aingle_state           # State and database management
-├── aingle_conductor_api   # Conductor HTTP/WebSocket API
-├── aingle_websocket       # WebSocket implementation
-├── aingle_p2p             # Peer-to-peer networking (Kitsune)
-├── aingle_ai              # AI integration layer
-├── aingle_minimal         # Lightweight IoT node
-│   ├── coap              # CoAP transport (RFC 7252)
-│   ├── gossip            # Optimized gossip protocol
-│   └── smart             # SmartNode (with Kaneru agents)
-├── kaneru            # Kaneru agent framework
-└── ineru                  # Neural memory system
+aingle_cortex                  # Graph API, native indexes and federation
+├── aingle_graph               # Semantic graph and signed revisions
+├── aingle_quic                # Direct peer transport with mutual TLS
+├── libp2p                     # Enrolled Internet witnesses
+└── aingle_raft                # Optional replication
+
+aingle_minimal                 # IoT nodes, CoAP and local gossip
 ```
 
-## Data Flow
+## Data flow
 
-### Write Path
+A local edit creates a signed revision linked to its parent. The query index
+reflects the current revision. Earlier revisions remain available for historical
+queries. A withdrawal changes the current view and preserves prior evidence.
 
-```
-Application
-    │
-    ▼
-Conductor API
-    │
-    ▼
-Validation (Sys → App)
-    │
-    ▼
-Local Storage (DAG)
-    │
-    ▼
-Gossip Network
-    │
-    ▼
-Remote Nodes
-```
+An enrolled witness checks the proposed successor before signing its receipt.
+If the local database and its checkpoint are both restored from an old backup,
+detection requires a newer reference held outside the restored machine.
+See [witness groups and recovery](../../crates/aingle_cortex/WITNESSES.md).
 
-### Read Path
-
-```
-Application
-    │
-    ▼
-Conductor API
-    │
-    ▼
-Local Storage
-    │
-    └──► Cache Hit ──► Return
-    │
-    ▼
-Network Query (if not found)
-    │
-    ▼
-Remote Nodes
-    │
-    ▼
-Validation
-    │
-    ▼
-Return to Application
-```
+Remote reads require a grant for the requested scope. Peer discovery alone
+does not authorize reads or writes. A new private group needs an approved
+contact. Neither the old HTTP directory nor the 0.6 conductor is required.
 
 ## IoT Node Architecture (aingle_minimal)
 

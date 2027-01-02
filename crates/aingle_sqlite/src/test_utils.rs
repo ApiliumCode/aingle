@@ -30,6 +30,39 @@ pub fn test_dbs() -> TestDbs {
     TestDbs::new(tempdir)
 }
 
+#[test]
+fn fresh_databases_only_create_the_requested_stores() {
+    let dbs = test_dbs();
+    let root = dbs.tempdir();
+    let cell = fake_cell_id(1);
+    let cache = DbWrite::test(&root, DbKind::Cache(cell.saf_hash().clone())).unwrap();
+    let cell = DbWrite::test(&root, DbKind::Cell(cell)).unwrap();
+    let mut stores: Vec<_> = std::fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    stores.sort();
+    assert_eq!(stores, ["cache", "cell", "conductor", "wasm"]);
+    for (db, tables) in [
+        (cell, "Entry,Header,SgdOp,ValidationReceipt"),
+        (cache, "Entry,Header,SgdOp,ValidationReceipt"),
+        (dbs.conductor(), "ConductorState"),
+        (dbs.wasm(), "EntryDef,SafDef,Wasm"),
+    ] {
+        let actual: String = db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT group_concat(name, ',') FROM (SELECT name FROM sqlite_master
+                 WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(actual, tables, "unexpected tables in {}", db.kind());
+    }
+}
+
 /// A test database in a temp directory
 #[derive(Clone, Shrinkwrap)]
 pub struct TestDb {
@@ -53,35 +86,26 @@ impl TestDb {
 }
 
 #[derive(Clone)]
-/// A container for all three non-cell environments
+/// A container for the conductor and Wasm environments.
 pub struct TestDbs {
     /// A test conductor environment
     conductor: DbWrite,
     /// A test wasm environment
     wasm: DbWrite,
-    /// A test p2p state environment
-    p2p_agent_store: DbWrite,
-    /// A test p2p metrics environment
-    p2p_metrics: DbWrite,
     /// The shared root temp dir for these environments
     tempdir: Arc<TempDir>,
 }
 
 #[allow(missing_docs)]
 impl TestDbs {
-    /// Create all three non-cell environments at once
+    /// Create both environments in a fresh directory.
     pub fn new(tempdir: TempDir) -> Self {
         use DbKind::*;
         let conductor = DbWrite::new(tempdir.path(), Conductor).unwrap();
         let wasm = DbWrite::new(tempdir.path(), Wasm).unwrap();
-        let space = Arc::new(kitsune_p2p_types::bin_types::KitsuneSpace(vec![0; 36]));
-        let p2p_agent_store = DbWrite::new(tempdir.path(), P2pAgentStore(space.clone())).unwrap();
-        let p2p_metrics = DbWrite::new(tempdir.path(), P2pMetrics(space)).unwrap();
         Self {
             conductor,
             wasm,
-            p2p_agent_store,
-            p2p_metrics,
             tempdir: Arc::new(tempdir),
         }
     }
@@ -92,14 +116,6 @@ impl TestDbs {
 
     pub fn wasm(&self) -> DbWrite {
         self.wasm.clone()
-    }
-
-    pub fn p2p_agent_store(&self) -> DbWrite {
-        self.p2p_agent_store.clone()
-    }
-
-    pub fn p2p_metrics(&self) -> DbWrite {
-        self.p2p_metrics.clone()
     }
 
     /// Get the root temp dir for these environments

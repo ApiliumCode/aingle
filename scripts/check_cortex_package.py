@@ -1,9 +1,10 @@
 """Validate the actual registry archives before applying local test overrides."""
 
 import argparse
+import shutil
 import tarfile
 import tomllib
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from check_community_licenses import check_package
 
@@ -25,6 +26,33 @@ def read(path):
         return tomllib.load(stream)
 
 
+def unpack_crate(path, destination, stem):
+    """Validate all names before creating the private, previously absent tree."""
+    files, directories = {}, set()
+    with tarfile.open(path, "r:gz") as archive:
+        for member in archive:
+            parts = member.name.split("/")
+            if (not member.isfile() or len(parts) < 2 or parts[0] != stem
+                    or any(part in {"", ".", ".."} or "\\" in part or ":" in part
+                           or part.endswith((" ", "."))
+                           or PureWindowsPath(part).is_reserved() for part in parts)):
+                raise ValueError(f"Unexpected member in {stem}")
+            key = tuple(part.casefold() for part in parts)
+            parents = [key[:i] for i in range(1, len(key))]
+            if key in files or key in directories or any(parent in files for parent in parents):
+                raise ValueError(f"Conflicting member in {stem}")
+            directories.update(parents)
+            files[key] = (member, parts)
+        if not files:
+            raise ValueError(f"Empty archive for {stem}")
+        (destination / stem).mkdir(mode=0o700)
+        for member, parts in files.values():
+            target = destination.joinpath(*parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(member) as source, target.open("xb") as output:
+                shutil.copyfileobj(source, output)
+
+
 def prepare(directory, destination):
     versions = {}
     for name in (*DEPS, CORTEX):
@@ -37,11 +65,7 @@ def prepare(directory, destination):
         found = [path for path in paths if path.is_file()]
         if not found or any(p.read_bytes() != found[0].read_bytes() for p in found[1:]):
             raise ValueError(f"Missing or conflicting archives for {stem}")
-        with tarfile.open(found[0], "r:gz") as archive:
-            if any(not entry.isfile() or not entry.name.startswith(stem + "/")
-                   or ".." in Path(entry.name).parts for entry in archive):
-                raise ValueError(f"Unexpected member in {stem}")
-            archive.extractall(destination, filter="data")
+        unpack_crate(found[0], destination, stem)
         unpacked = destination / stem
         check_package(unpacked)
         manifest = read(unpacked / "Cargo.toml")
